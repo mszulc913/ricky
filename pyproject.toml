@@ -1,0 +1,98 @@
+[project]
+name = "ricky"
+version = "0.1.0"
+description = "A reachy-mini hosted personal assistant"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "aiohttp>=3.14.1",
+    "numpy>=2.2.6",
+    "onnxruntime>=1.24.4",
+    "structlog>=25.5.0",
+    "reachy-mini"
+]
+keywords = [""]
+
+[project.entry-points."reachy_mini_apps"]
+ricky = "ricky.main:RickyApp"
+
+[project.scripts]
+ricky = "ricky.main:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { "" = "." }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ricky*"]
+
+[tool.setuptools.package-data]
+ricky = ["**/*"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "F",      # pyflakes
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "I",      # isort
+    "N",      # pep8-naming
+    "UP",     # pyupgrade
+    "ANN",    # flake8-annotations
+    "ASYNC",  # flake8-async
+    "B",      # flake8-bugbear
+    "A",      # flake8-builtins
+    "C4",     # flake8-comprehensions
+    "DTZ",    # flake8-datetimez
+    "EM",     # flake8-errmsg
+    "ISC",    # flake8-implicit-str-concat
+    "LOG",    # flake8-logging
+    "G",      # flake8-logging-format
+    "PIE",    # flake8-pie
+    "T20",    # flake8-print
+    "PT",     # flake8-pytest-style
+    "RET",    # flake8-return
+    "SIM",    # flake8-simplify
+    "TID",    # flake8-tidy-imports
+    "TC",     # flake8-type-checking
+    "ARG",    # flake8-unused-arguments
+    "PTH",    # flake8-use-pathlib
+    "PERF",   # perflint
+    "FURB",   # refurb
+    "RUF",    # ruff-specific
+]
+ignore = [
+    "ANN401",  # allow typing.Any
+    "EM101",   # string literal in exception
+    "EM102",   # f-string in exception
+    "G004",    # f-strings in log calls (structlog)
+    "B008",    # function call in default (FastAPI Depends)
+    "ISC001",  # conflicts with formatter
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = []
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-type-checking]
+# Pydantic resolves field annotations at runtime, so TC001 must not push those
+# imports into a type-checking block.
+runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=6.0",
+    "ruff>=0.15.10",
+    "ty>=0.0.24",
+]
