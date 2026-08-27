@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, get_args, get_origin
+from typing import Any, ClassVar, get_args, get_origin
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -16,7 +17,7 @@ class ToolArgs(BaseModel):
 
 
 class Tool[ArgsT: ToolArgs](ABC):
-    name: str
+    name: ClassVar[str]
 
     @property
     @abstractmethod
@@ -41,15 +42,15 @@ class Move(Tool[MoveArgs]):
     name = "move"
 
     def __init__(self, moves: list[str]) -> None:
-        self.moves = moves
+        self._moves = moves
 
     @property
     def description(self) -> str:
-        return f"Perform one of the available movements: {', '.join(self.moves)}"
+        return f"Perform one of the available movements: {', '.join(self._moves)}"
 
     async def _run(self, args: MoveArgs) -> ToolResult:
-        if args.move not in self.moves:
-            raise ValueError(f"'{args.move}' not found")
+        if args.move not in self._moves:
+            return ToolResult(f"'{args.move}' not found", is_error=True)
         return ToolResult(f"Performing movement: {args.move}")
 
 
@@ -65,7 +66,7 @@ class Sleep(Tool[SleepArgs]):
         return "Call this tool to go to sleep (idle mode)."
 
     async def _run(self, args: SleepArgs) -> ToolResult:
-        raise NotImplementedError("Sleep not implemented")
+        raise NotImplementedError
 
 
 class CurrentTimeArgs(ToolArgs):
@@ -75,15 +76,15 @@ class CurrentTimeArgs(ToolArgs):
 class CurrentTime(Tool[CurrentTimeArgs]):
     name = "current_time"
 
-    def __init__(self, timezone: object) -> None:
-        self.timezone = timezone
+    def __init__(self, timezone: ZoneInfo) -> None:
+        self._timezone = timezone
 
     @property
     def description(self) -> str:
         return "Get the current local time."
 
     async def _run(self, args: CurrentTimeArgs) -> ToolResult:
-        raise NotImplementedError("not implemented yet")
+        raise NotImplementedError
 
 
 class WeatherArgs(ToolArgs):
@@ -98,7 +99,7 @@ class Weather(Tool[WeatherArgs]):
         return "Get the current weather for a location."
 
     async def _run(self, args: WeatherArgs) -> ToolResult:
-        raise NotImplementedError("not implemented yet")
+        raise NotImplementedError
 
 
 class WebSearchArgs(ToolArgs):
@@ -109,14 +110,14 @@ class WebSearch(Tool[WebSearchArgs]):
     name = "web_search"
 
     def __init__(self, api_key: str) -> None:
-        self.api_key = api_key
+        self._api_key = api_key
 
     @property
     def description(self) -> str:
         return "Search the web."
 
     async def _run(self, args: WebSearchArgs) -> ToolResult:
-        raise NotImplementedError("not implemented yet")
+        raise NotImplementedError
 
 
 class WebFetchArgs(ToolArgs):
@@ -127,14 +128,14 @@ class WebFetch(Tool[WebFetchArgs]):
     name = "web_fetch"
 
     def __init__(self, api_key: str) -> None:
-        self.api_key = api_key
+        self._api_key = api_key
 
     @property
     def description(self) -> str:
         return "Fetch the contents of a web page."
 
     async def _run(self, args: WebFetchArgs) -> ToolResult:
-        raise NotImplementedError("not implemented yet")
+        raise NotImplementedError
 
 
 def _get_args_type(tool_cls: type) -> type[ToolArgs]:

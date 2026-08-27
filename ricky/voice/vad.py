@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
 
-from ricky.reachy.audio import Frame
+from ricky.robot import AudioFrame
 
 
 class VoiceActivityDetector(ABC):
     @abstractmethod
-    async def is_speech(self, frame: Frame) -> bool: ...
+    async def is_speech(self, frame: AudioFrame) -> bool: ...

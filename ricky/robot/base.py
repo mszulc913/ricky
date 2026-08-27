@@ -9,14 +9,14 @@ PCM = NDArray[np.float32]
 
 
 @dataclass(frozen=True)
-class Frame:
+class AudioFrame:
     pcm: PCM
     doa: float | None = None
 
 
 class AudioDevice(ABC):
     @abstractmethod
-    async def frame(self) -> Frame: ...
+    async def frame(self) -> AudioFrame: ...
 
     @abstractmethod
     def play(self, pcm: PCM) -> None: ...
@@ -28,7 +28,7 @@ class AudioDevice(ABC):
     async def drained(self) -> None: ...
 
 
-class Motion(ABC):
+class MotionDevice(ABC):
     @property
     @abstractmethod
     def moves(self) -> Sequence[str]: ...

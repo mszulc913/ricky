@@ -10,20 +10,20 @@ class WakeDetection:
 
 class WakeWords:
     def __init__(self, phrases: list[str], *, min_remainder_len: int) -> None:
-        self.phrases = tuple(
+        self._phrases = tuple(
             sorted({_normalize(phrase) for phrase in phrases}, key=len, reverse=True)
         )
-        self.min_remainder_len = min_remainder_len
+        self._min_remainder_len = min_remainder_len
 
     def detect(self, text: str) -> WakeDetection:
         utterance = _normalize(text)
-        for phrase in self.phrases:
+        for phrase in self._phrases:
             if utterance == phrase:
                 return WakeDetection(detected=True)
             prefix = f"{phrase} "
             if utterance.startswith(prefix):
                 remainder = utterance.removeprefix(prefix)
-                if len(remainder) < self.min_remainder_len:
+                if len(remainder) < self._min_remainder_len:
                     return WakeDetection(detected=False)
                 return WakeDetection(detected=True, remainder=remainder)
         return WakeDetection(detected=False)

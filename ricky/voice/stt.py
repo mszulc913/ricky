@@ -1,9 +1,9 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from ricky.reachy.audio import Frame
+from ricky.robot import AudioFrame
 
 
 class SpeechToText(ABC):
     @abstractmethod
-    async def transcribe(self, frames: Sequence[Frame]) -> str: ...
+    async def transcribe(self, frames: Sequence[AudioFrame]) -> str: ...

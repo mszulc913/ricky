@@ -1,4 +1,4 @@
-from ricky.reachy.audio import AudioDevice, Motion
+from ricky.robot import AudioDevice, MotionDevice
 from ricky.session.conversation import Conversation
 from ricky.voice.stt import SpeechToText
 from ricky.voice.vad import VoiceActivityDetector
@@ -11,7 +11,7 @@ class VoiceInput:
         audio: AudioDevice,
         vad: VoiceActivityDetector,
         stt: SpeechToText,
-        motion: Motion,
+        motion: MotionDevice,
         conversation: Conversation,
         *,
         wake_words: WakeWords,
@@ -23,5 +23,4 @@ class VoiceInput:
         self._conversation = conversation
         self._wake_words = wake_words
 
-    async def run(self) -> None:
-        raise NotImplementedError("audio capture pipeline not implemented yet")
+    async def run(self) -> None: ...

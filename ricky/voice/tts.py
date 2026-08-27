@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 
-from ricky.reachy.audio import PCM
+from ricky.robot import PCM
 
 
 class TextToSpeech(ABC):

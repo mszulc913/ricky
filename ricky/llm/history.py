@@ -1,2 +1,1 @@
-class History:
-    pass
+class History: ...

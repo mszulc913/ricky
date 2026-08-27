@@ -2,15 +2,15 @@ import argparse
 import asyncio
 
 from ricky.config import Config
+from ricky.input import VoiceInput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.history import History
 from ricky.llm.tools import CurrentTime, Move, Sleep, Weather, WebFetch, WebSearch
 from ricky.logging import get_logger, setup_logging
-from ricky.reachy.audio import AudioDevice, Motion
+from ricky.robot import AudioDevice, MotionDevice
 from ricky.session.conversation import Conversation
-from ricky.session.output import ResponseOutput
-from ricky.voice.input import VoiceInput
+from ricky.session.render import ResponseRenderer
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VoiceActivityDetector
@@ -25,7 +25,7 @@ class RickyApp:
         *,
         config: Config,
         audio: AudioDevice,
-        motion: Motion,
+        motion: MotionDevice,
         tts: TextToSpeech,
         stt: SpeechToText,
         vad: VoiceActivityDetector,
@@ -51,8 +51,8 @@ class RickyApp:
             max_iterations=config.max_iterations,
         )
         self.agent = agent
-        self.output = ResponseOutput(tts, audio, motion)
-        self.conversation = Conversation(agent, history, self.output, motion)
+        self.renderer = ResponseRenderer(tts, audio, motion)
+        self.conversation = Conversation(agent, history, self.renderer, motion)
         self.voice = VoiceInput(
             audio,
             vad,
@@ -74,8 +74,7 @@ class RickyApp:
 
     async def run(self) -> None:
         async with asyncio.TaskGroup() as tg:
-            for task in [self.voice.run]:
-                tg.create_task(task())
+            tg.create_task(self.voice.run())
 
 
 def main() -> None:
