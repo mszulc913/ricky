@@ -33,5 +33,6 @@ Do not commit your changes.
 - Avoid mocking and monkey patching unless genuinely necessary, and justify it where used.
 - Write meaningful tests that guard against real regressions. A test should fail if the behavior it covers breaks, not just exercise a code path for coverage.
 - Use `pytest.mark.parametrize` to cover input variations.
+- Structure every test as arrange / act / assert, separated by blank lines.
 - Repetition between tests is fine; do not abstract test cases away for the sake of DRY.
 - Keep parametrize cases formatted uniformly: every case row follows the same shape, even if some would fit on one line. If ruff would reformat only some rows (e.g., wrap long lines inconsistently), suppress it with `# fmt: off` so all cases share the same pattern.

@@ -1,0 +1,27 @@
+from collections.abc import Sequence
+from typing import Annotated
+from zoneinfo import ZoneInfo
+
+from pydantic import BeforeValidator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
+    phrases = raw.split(",") if isinstance(raw, str) else raw
+    return tuple(sorted({phrase.strip().lower() for phrase in phrases if phrase.strip()}))
+
+
+WakePhrases = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
+
+
+class Config(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="RICKY_", extra="ignore", frozen=True)
+
+    log_level: str = "info"
+    api_url: str = ""
+    api_key: str = ""
+    exa_api_key: str = ""
+    max_iterations: int = 8
+    timezone: ZoneInfo = ZoneInfo("UTC")
+    wake_word_phrases: WakePhrases = ("hey ricky", "hej ricky", "hej riki")
+    wake_min_remainder_len: int = 2

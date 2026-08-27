@@ -7,7 +7,7 @@ import structlog
 from structlog.typing import EventDict, WrappedLogger
 
 
-def get_logger() -> logging.Logger:
+def get_logger() -> structlog.BoundLogger:
     return structlog.get_logger()
 
 
