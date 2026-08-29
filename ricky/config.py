@@ -20,6 +20,7 @@ class Config(BaseSettings):
     log_level: str = "info"
     api_url: str = ""
     api_key: str = ""
+    model: str = ""
     exa_api_key: str = ""
     max_iterations: int = 8
     timezone: ZoneInfo = ZoneInfo("UTC")

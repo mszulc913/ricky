@@ -38,7 +38,7 @@ class OpenRouterProvider(Provider):
         api_key: str,
         model: str,
         *,
-        base_url: str = _DEFAULT_BASE_URL,
+        base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
         max_retries: int = 2,
@@ -47,7 +47,7 @@ class OpenRouterProvider(Provider):
         super().__init__(max_retries=max_retries, backoff=backoff)
         self._api_key = api_key
         self._model = model
-        self._base_url = base_url.rstrip("/")
+        self._base_url = (base_url or _DEFAULT_BASE_URL).rstrip("/")
         self._connect_timeout = connect_timeout
         self._read_timeout = read_timeout
         self._session: aiohttp.ClientSession | None = None

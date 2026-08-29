@@ -2,6 +2,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from typing import Self
 
 from ricky.llm.tools import Tool
 from ricky.llm.types import (
@@ -110,6 +111,12 @@ class Provider(ABC):
     def __init__(self, *, max_retries: int = 2, backoff: float = 1.0) -> None:
         self._max_retries = max_retries
         self._backoff = backoff
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc_info: object) -> None:
+        await self.aclose()
 
     def stream(self, request: Request) -> CompletionStream:
         return CompletionStream(self._with_retries(request))
