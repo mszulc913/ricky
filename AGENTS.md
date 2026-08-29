@@ -18,6 +18,7 @@ To run a single step:
 make lint
 make test
 ```
+Use the commands above instead of `uv run pytest/ruff/ty`
 
 Do not commit your changes.
 

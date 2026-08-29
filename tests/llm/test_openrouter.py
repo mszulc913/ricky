@@ -1,0 +1,695 @@
+import asyncio
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from ricky.llm.openrouter import OpenRouterProvider
+from ricky.llm.provider import CompletionError, Reasoning, Request
+from ricky.llm.tools import Move
+from ricky.llm.types import (
+    Block,
+    Delta,
+    Image,
+    Message,
+    Text,
+    TextDelta,
+    Thinking,
+    ThinkingDelta,
+    ToolCall,
+    Usage,
+)
+
+type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+_USER = Message(role="user", content=[Text("hi")])
+_REQUEST = Request([_USER])
+
+
+def _chunk(delta: dict[str, Any], *, finish_reason: str | None = None) -> dict[str, Any]:
+    return {
+        "id": "chunk_1",
+        "object": "chat.completion.chunk",
+        "model": "test-model",
+        "choices": [{"delta": delta, "finish_reason": finish_reason}],
+    }
+
+
+def _usage_chunk(usage: dict[str, Any]) -> dict[str, Any]:
+    return {"id": "chunk_1", "choices": [], "usage": usage}
+
+
+def _error_chunk(message: str, code: int) -> dict[str, Any]:
+    return {"id": "chunk_1", "error": {"message": message, "code": code}}
+
+
+_OK_CHUNK = _chunk({"content": "Hi"})
+
+
+def _sse(*chunks: dict[str, Any], done: bool = True) -> Reply:
+    return _raw(_sse_text(*chunks, done=done))
+
+
+def _raw(text: str) -> Reply:
+    async def reply(_request: web.Request) -> web.StreamResponse:
+        return web.Response(body=text.encode(), content_type="text/event-stream")
+
+    return reply
+
+
+def _status(code: int, text: str = "boom") -> Reply:
+    async def reply(_request: web.Request) -> web.StreamResponse:
+        return web.Response(status=code, text=text)
+
+    return reply
+
+
+def _stall(delay: float) -> Reply:
+    async def reply(request: web.Request) -> web.StreamResponse:
+        await asyncio.sleep(delay)
+        return await _sse(_OK_CHUNK)(request)
+
+    return reply
+
+
+def _truncated(*chunks: dict[str, Any]) -> Reply:
+    body = _sse_text(*chunks, done=False).encode()
+
+    async def reply(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        # Promising more bytes than we send is what makes the client see a dropped
+        # connection rather than a clean end of stream.
+        response.content_length = len(body) + 1
+        await response.prepare(request)
+        await response.write(body)
+        response.force_close()
+        return response
+
+    return reply
+
+
+def _sse_text(*chunks: dict[str, Any], done: bool = True) -> str:
+    events = [f"data: {json.dumps(chunk)}" for chunk in chunks]
+    if done:
+        events.append("data: [DONE]")
+    return "\n\n".join(events) + "\n\n"
+
+
+@dataclass(frozen=True)
+class Recorded:
+    payload: dict[str, Any]
+    headers: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Result:
+    events: list[Delta | ToolCall]
+    message: Message
+    usage: Usage | None
+
+
+class Harness:
+    def __init__(self, server: TestServer) -> None:
+        self.replies: list[Reply] = [_sse(_OK_CHUNK)]
+        self.requests: list[Recorded] = []
+        self._server = server
+
+    async def collect(
+        self,
+        request: Request = _REQUEST,
+        *,
+        max_retries: int = 0,
+        read_timeout: float = 60.0,
+    ) -> Result:
+        provider = OpenRouterProvider(
+            "test-key",
+            "test-model",
+            base_url=str(self._server.make_url("/v1")),
+            max_retries=max_retries,
+            read_timeout=read_timeout,
+            backoff=0.0,
+        )
+        try:
+            stream = provider.stream(request)
+            events = [event async for event in stream]
+            return Result(events, stream.message, stream.usage)
+        finally:
+            await provider.aclose()
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        self.requests.append(Recorded(await request.json(), dict(request.headers)))
+        # The last reply repeats, so a script only has to spell out the attempts
+        # that differ from the steady state.
+        reply = self.replies[min(len(self.requests) - 1, len(self.replies) - 1)]
+        return await reply(request)
+
+
+@pytest.fixture
+async def harness() -> AsyncIterator[Harness]:
+    app = web.Application()
+    server = TestServer(app)
+    instance = Harness(server)
+    app.router.add_post("/v1/chat/completions", instance.handle)
+    async with server:
+        yield instance
+
+
+@pytest.mark.parametrize(
+    ("messages", "expected"),
+    [
+        pytest.param(
+            [
+                Message(role="system", content=[Text("be brief")]),
+                Message(role="user", content=[Text("hello"), Text(" world")]),
+            ],
+            [
+                {"role": "system", "content": "be brief"},
+                {"role": "user", "content": "hello world"},
+            ],
+            id="roles-and-joined-text",
+        ),
+        pytest.param(
+            [Message(role="user", content=[Text("look"), Image(content_b64="abc123")])],
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "look"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/jpeg;base64,abc123"},
+                        },
+                    ],
+                },
+            ],
+            id="user-images-become-image-url-parts",
+        ),
+        pytest.param(
+            [Message(role="assistant", content=[])],
+            [],
+            id="empty-assistant-message-is-dropped",
+        ),
+        pytest.param(
+            [
+                Message(
+                    role="assistant",
+                    content=[ToolCall(name="move", id="call_1", arguments='{"move": "nod"}')],
+                ),
+            ],
+            [
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "move", "arguments": '{"move": "nod"}'},
+                        },
+                    ],
+                },
+            ],
+            id="tool-call-arguments-stay-a-json-string",
+        ),
+        pytest.param(
+            [Message(role="assistant", content=[Thinking(content="hmm")])],
+            [
+                {"role": "assistant", "content": "", "reasoning": "hmm"},
+            ],
+            id="unsigned-thinking-is-plain-reasoning",
+        ),
+        pytest.param(
+            [
+                Message(
+                    role="assistant",
+                    content=[
+                        Thinking(content="hmm", signature="sig", format="anthropic-claude-v1"),
+                    ],
+                ),
+            ],
+            [
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_details": [
+                        {
+                            "type": "reasoning.text",
+                            "text": "hmm",
+                            "signature": "sig",
+                            "format": "anthropic-claude-v1",
+                        },
+                    ],
+                },
+            ],
+            id="signed-thinking-becomes-reasoning-details",
+        ),
+        pytest.param(
+            [Message(role="tool", content=[Text("ok")], tool_call_id="call_1")],
+            [
+                {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+            ],
+            id="tool-message-maps-call-id",
+        ),
+    ],
+)
+async def test_messages_are_converted(
+    harness: Harness, messages: list[Message], expected: list[dict[str, Any]]
+) -> None:
+    await harness.collect(Request(messages))
+
+    assert harness.requests[0].payload["messages"] == expected
+
+
+async def test_tool_message_without_call_id_is_rejected(harness: Harness) -> None:
+    request = Request([Message(role="tool", content=[Text("ok")])])
+
+    with pytest.raises(ValueError, match="tool_call_id"):
+        await harness.collect(request)
+
+    assert harness.requests == []
+
+
+async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -> None:
+    request = Request([_USER], [Move(["nod"])], tool_choice="auto")
+
+    await harness.collect(request)
+
+    assert harness.requests[0].payload == {
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": True,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "move",
+                    "description": "Perform one of the available movements: nod",
+                    "parameters": {
+                        "properties": {"move": {"title": "Move", "type": "string"}},
+                        "required": ["move"],
+                        "title": "MoveArgs",
+                        "type": "object",
+                    },
+                },
+            }
+        ],
+        "tool_choice": "auto",
+    }
+    assert harness.requests[0].headers["Authorization"] == "Bearer test-key"
+
+
+async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None:
+    request = Request([_USER], tool_choice="none")
+
+    await harness.collect(request)
+
+    assert harness.requests[0].payload == {
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "expected"),
+    [
+        pytest.param(
+            None,
+            None,
+            id="absent",
+        ),
+        pytest.param(
+            Reasoning(),
+            {},
+            id="empty",
+        ),
+        pytest.param(
+            Reasoning(effort="low"),
+            {"effort": "low"},
+            id="effort",
+        ),
+        pytest.param(
+            Reasoning(max_tokens=512),
+            {"max_tokens": 512},
+            id="max-tokens",
+        ),
+        pytest.param(
+            Reasoning(exclude=True),
+            {"exclude": True},
+            id="exclude",
+        ),
+        pytest.param(
+            Reasoning(effort="high", exclude=True),
+            {"effort": "high", "exclude": True},
+            id="effort-and-exclude",
+        ),
+    ],
+)
+async def test_reasoning_params(
+    harness: Harness, reasoning: Reasoning | None, expected: dict[str, Any] | None
+) -> None:
+    await harness.collect(Request([_USER], reasoning=reasoning))
+
+    assert harness.requests[0].payload.get("reasoning") == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected_events", "expected_blocks"),
+    [
+        pytest.param(
+            _sse(_chunk({"content": "Hello"}), _chunk({"content": " world"})),
+            [
+                TextDelta(content="Hello"),
+                TextDelta(content=" world"),
+            ],
+            [
+                Text(content="Hello world"),
+            ],
+            id="text-deltas-assemble-into-one-block",
+        ),
+        pytest.param(
+            _sse(
+                _chunk({"reasoning": "thinking"}),
+                _chunk({"reasoning": " more"}),
+                _chunk({"content": "Hi"}),
+            ),
+            [
+                ThinkingDelta(content="thinking"),
+                ThinkingDelta(content=" more"),
+                TextDelta(content="Hi"),
+            ],
+            [
+                Thinking(content="thinking more"),
+                Text(content="Hi"),
+            ],
+            id="reasoning-deltas-finalize-before-text",
+        ),
+        pytest.param(
+            _sse(
+                _chunk({"reasoning_details": [{"type": "reasoning.text", "text": "hmm"}]}),
+                _chunk(
+                    {
+                        "reasoning_details": [
+                            {
+                                "type": "reasoning.text",
+                                "signature": "sig",
+                                "format": "anthropic-claude-v1",
+                            },
+                        ]
+                    }
+                ),
+                _chunk({"content": "Hi"}),
+            ),
+            [
+                ThinkingDelta(content="hmm"),
+                TextDelta(content="Hi"),
+            ],
+            [
+                Thinking(content="hmm", signature="sig", format="anthropic-claude-v1"),
+                Text(content="Hi"),
+            ],
+            id="trailing-signature-detail-carries-into-block",
+        ),
+        pytest.param(
+            _sse(
+                _chunk(
+                    {
+                        "reasoning_details": [
+                            {
+                                "type": "reasoning.text",
+                                "text": "hmm",
+                                "signature": "sig",
+                                "format": "anthropic-claude-v1",
+                            },
+                        ]
+                    }
+                ),
+                _chunk({"content": "Hi"}),
+            ),
+            [
+                ThinkingDelta(content="hmm"),
+                TextDelta(content="Hi"),
+            ],
+            [
+                Thinking(content="hmm", signature="sig", format="anthropic-claude-v1"),
+                Text(content="Hi"),
+            ],
+            id="detail-with-text-and-signature-keeps-signature",
+        ),
+        pytest.param(
+            _sse(
+                _chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "move"},
+                            },
+                        ]
+                    }
+                ),
+                _chunk({"tool_calls": [{"index": 0, "function": {"arguments": '{"move":'}}]}),
+                _chunk({"tool_calls": [{"index": 0, "function": {"arguments": ' "nod"}'}}]}),
+                _chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 1,
+                                "id": "call_2",
+                                "type": "function",
+                                "function": {"name": "sleep", "arguments": "{}"},
+                            },
+                        ]
+                    }
+                ),
+            ),
+            [
+                ToolCall(name="move", id="call_1", arguments='{"move": "nod"}'),
+                ToolCall(name="sleep", id="call_2", arguments="{}"),
+            ],
+            [
+                ToolCall(name="move", id="call_1", arguments='{"move": "nod"}'),
+                ToolCall(name="sleep", id="call_2", arguments="{}"),
+            ],
+            id="tool-calls-assemble-across-parallel-calls",
+        ),
+        pytest.param(
+            # Some providers (e.g. Gemma on Vertex) send every parallel tool call
+            # with index=0 and no id, so a repeated name is the only boundary signal.
+            _sse(
+                _chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "type": "function",
+                                "function": {"name": "web_search", "arguments": '{"query": "a"}'},
+                            },
+                        ]
+                    }
+                ),
+                _chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "type": "function",
+                                "function": {"name": "web_search", "arguments": '{"query": "b"}'},
+                            },
+                        ]
+                    }
+                ),
+            ),
+            [
+                ToolCall(name="web_search", id="0", arguments='{"query": "a"}'),
+                ToolCall(name="web_search", id="0", arguments='{"query": "b"}'),
+            ],
+            [
+                ToolCall(name="web_search", id="0", arguments='{"query": "a"}'),
+                ToolCall(name="web_search", id="0", arguments='{"query": "b"}'),
+            ],
+            id="parallel-calls-without-id-split-on-repeated-name",
+        ),
+        pytest.param(
+            _raw(
+                ": OPENROUTER PROCESSING\n\n"
+                f"data: {json.dumps(_OK_CHUNK)}\n\n"
+                "data: not-json\n\n"
+                "data: [DONE]\n\n"
+            ),
+            [
+                TextDelta(content="Hi"),
+            ],
+            [
+                Text(content="Hi"),
+            ],
+            id="keepalives-and-malformed-lines-are-skipped",
+        ),
+        pytest.param(
+            _raw(f"data:{json.dumps(_OK_CHUNK)}\n\ndata:[DONE]\n\n"),
+            [
+                TextDelta(content="Hi"),
+            ],
+            [
+                Text(content="Hi"),
+            ],
+            id="data-lines-without-a-space",
+        ),
+    ],
+)
+async def test_stream_emits_events_and_assembles_message(
+    harness: Harness,
+    reply: Reply,
+    expected_events: list[Delta | ToolCall],
+    expected_blocks: list[Block],
+) -> None:
+    harness.replies = [reply]
+
+    result = await harness.collect()
+
+    assert result.events == expected_events
+    assert result.message == Message(role="assistant", content=expected_blocks)
+    assert result.usage is None
+
+
+async def test_usage_chunk_maps_to_port_usage(harness: Harness) -> None:
+    harness.replies = [
+        _sse(
+            _OK_CHUNK,
+            _usage_chunk(
+                {
+                    "prompt_tokens": 194,
+                    "completion_tokens": 2,
+                    "total_tokens": 196,
+                    "cost": 0.9,
+                    "prompt_tokens_details": {"cached_tokens": 12, "cache_write_tokens": 100},
+                }
+            ),
+        )
+    ]
+
+    result = await harness.collect()
+
+    assert result.events == [TextDelta(content="Hi")]
+    assert result.message == Message(role="assistant", content=[Text(content="Hi")])
+    assert result.usage == Usage(
+        prompt_tokens=194, cache_write_tokens=100, cache_read_tokens=12, completion_tokens=2
+    )
+
+
+@pytest.mark.parametrize(
+    ("replies", "max_retries", "expected_hits", "match"),
+    [
+        pytest.param(
+            [_sse(_OK_CHUNK, _error_chunk("overloaded", 502))],
+            2,
+            1,
+            "overloaded",
+            id="mid-stream-error-event-is-not-retried",
+        ),
+        pytest.param(
+            [_sse(_error_chunk("insufficient credits", 402))],
+            2,
+            1,
+            "insufficient credits",
+            id="terminal-error-code-is-not-retried",
+        ),
+        pytest.param(
+            [_sse(_chunk({"content": ""}, finish_reason="error"))],
+            2,
+            1,
+            "finished with error",
+            id="finish-reason-error-is-not-retried",
+        ),
+        pytest.param(
+            [_status(401, "invalid key")],
+            2,
+            1,
+            "401",
+            id="non-retryable-status-is-not-retried",
+        ),
+        pytest.param(
+            [_truncated(_OK_CHUNK)],
+            2,
+            1,
+            "payload is not completed",
+            id="connection-drop-after-first-token-is-not-retried",
+        ),
+        pytest.param(
+            [_sse(_OK_CHUNK, done=False)],
+            2,
+            1,
+            r"without \[DONE\]",
+            id="missing-done-marker-is-not-retried",
+        ),
+        pytest.param(
+            [_status(500)],
+            1,
+            2,
+            "500",
+            id="retryable-status-gives-up-after-max-retries",
+        ),
+        pytest.param(
+            [_sse(_error_chunk("overloaded", 429))],
+            2,
+            3,
+            "overloaded",
+            id="retryable-error-code-gives-up-after-max-retries",
+        ),
+    ],
+)
+async def test_failing_stream_raises_after_expected_attempts(
+    harness: Harness, replies: list[Reply], max_retries: int, expected_hits: int, match: str
+) -> None:
+    harness.replies = replies
+
+    with pytest.raises(CompletionError, match=match):
+        await harness.collect(max_retries=max_retries)
+
+    assert len(harness.requests) == expected_hits
+
+
+@pytest.mark.parametrize(
+    ("replies", "max_retries", "read_timeout", "expected_hits"),
+    [
+        pytest.param(
+            [_sse(_error_chunk("overloaded", 429)), _sse(_OK_CHUNK)],
+            1,
+            60.0,
+            2,
+            id="retryable-error-code",
+        ),
+        pytest.param(
+            [_status(500), _status(500), _sse(_OK_CHUNK)],
+            2,
+            60.0,
+            3,
+            id="retryable-status",
+        ),
+        pytest.param(
+            [_stall(0.3), _sse(_OK_CHUNK)],
+            1,
+            0.05,
+            2,
+            id="read-timeout",
+        ),
+    ],
+)
+async def test_recoverable_failure_is_retried_until_success(
+    harness: Harness,
+    replies: list[Reply],
+    max_retries: int,
+    read_timeout: float,
+    expected_hits: int,
+) -> None:
+    harness.replies = replies
+
+    result = await harness.collect(max_retries=max_retries, read_timeout=read_timeout)
+
+    assert result.events == [TextDelta(content="Hi")]
+    assert len(harness.requests) == expected_hits

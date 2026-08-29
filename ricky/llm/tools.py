@@ -23,6 +23,10 @@ class Tool[ArgsT: ToolArgs](ABC):
     @abstractmethod
     def description(self) -> str: ...
 
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return _get_args_type(type(self)).model_json_schema()
+
     async def run(self, args: dict[str, Any]) -> ToolResult:
         try:
             args_parsed = _get_args_type(type(self)).model_validate(args)

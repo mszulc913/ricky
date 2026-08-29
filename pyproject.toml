@@ -36,6 +36,10 @@ include = ["ricky*"]
 [tool.setuptools.package-data]
 ricky = ["**/*"]
 
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
 [tool.ruff]
 target-version = "py313"
 line-length = 100
@@ -94,6 +98,7 @@ runtime-evaluated-base-classes = ["pydantic.BaseModel"]
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "pytest-asyncio>=1.4.0",
     "pytest-cov>=6.0",
     "ruff>=0.15.10",
     "ty>=0.0.24",

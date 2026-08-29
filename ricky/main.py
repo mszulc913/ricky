@@ -4,8 +4,8 @@ import asyncio
 from ricky.config import Config
 from ricky.input import VoiceInput
 from ricky.llm.agent import Agent
-from ricky.llm.completion import Completion
 from ricky.llm.history import History
+from ricky.llm.provider import Provider
 from ricky.llm.tools import CurrentTime, Move, Sleep, Weather, WebFetch, WebSearch
 from ricky.logging import get_logger, setup_logging
 from ricky.robot import AudioDevice, MotionDevice
@@ -29,7 +29,7 @@ class RickyApp:
         tts: TextToSpeech,
         stt: SpeechToText,
         vad: VoiceActivityDetector,
-        completion: Completion,
+        provider: Provider,
         history: History,
     ) -> None:
         self.config = config
@@ -38,7 +38,7 @@ class RickyApp:
         self.history = history
 
         agent = Agent(
-            completion,
+            provider,
             history,
             [
                 Move(list(motion.moves)),
