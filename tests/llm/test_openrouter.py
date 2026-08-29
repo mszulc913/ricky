@@ -8,8 +8,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from ricky.llm.openrouter import OpenRouterProvider
-from ricky.llm.provider import CompletionError, Reasoning, Request
+from ricky.llm.completion import CompletionError, Reasoning, Request
+from ricky.llm.openrouter import OpenRouterCompletion
 from ricky.llm.tools import Move
 from ricky.llm.types import (
     Block,
@@ -125,7 +125,7 @@ class Harness:
         max_retries: int = 0,
         read_timeout: float = 60.0,
     ) -> Result:
-        provider = OpenRouterProvider(
+        completion = OpenRouterCompletion(
             "test-key",
             "test-model",
             base_url=str(self._server.make_url("/v1")),
@@ -134,11 +134,11 @@ class Harness:
             backoff=0.0,
         )
         try:
-            stream = provider.stream(request)
+            stream = completion.stream(request)
             events = [event async for event in stream]
             return Result(events, stream.message, stream.usage)
         finally:
-            await provider.aclose()
+            await completion.aclose()
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests.append(Recorded(await request.json(), dict(request.headers)))

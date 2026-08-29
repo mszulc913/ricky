@@ -4,9 +4,9 @@ from typing import Any
 import aiohttp
 from pydantic import BaseModel, Field, ValidationError
 
-from ricky.llm.provider import (
+from ricky.llm.completion import (
+    Completion,
     CompletionError,
-    Provider,
     Reasoning,
     Request,
     RetryableError,
@@ -32,7 +32,7 @@ _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _SSE_DATA_PREFIX = "data:"
 
 
-class OpenRouterProvider(Provider):
+class OpenRouterCompletion(Completion):
     def __init__(
         self,
         api_key: str,

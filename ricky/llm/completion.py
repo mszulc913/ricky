@@ -107,7 +107,7 @@ class CompletionStream:
             self._format = None
 
 
-class Provider(ABC):
+class Completion(ABC):
     def __init__(self, *, max_retries: int = 2, backoff: float = 1.0) -> None:
         self._max_retries = max_retries
         self._backoff = backoff
@@ -121,7 +121,7 @@ class Provider(ABC):
     def stream(self, request: Request) -> CompletionStream:
         return CompletionStream(self._with_retries(request))
 
-    # Optional hook: only providers holding resources need to override it.
+    # Optional hook: only backends holding resources need to override it.
     async def aclose(self) -> None:  # noqa: B027
         pass
 

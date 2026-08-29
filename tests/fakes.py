@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Sequence
 
 import numpy as np
 
-from ricky.llm.provider import Provider, Request
+from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
 from ricky.robot import PCM, AudioDevice, AudioFrame, MotionDevice
 from ricky.voice.stt import SpeechToText
@@ -100,7 +100,7 @@ class FakeVoiceActivityDetector(VAD):
     def reset(self) -> None: ...
 
 
-class FakeProvider(Provider):
+class FakeCompletion(Completion):
     def __init__(self, turns: Sequence[Sequence[Event]] = ()) -> None:
         super().__init__(max_retries=0, backoff=0.0)
         self._turns = deque(turns)

@@ -3,8 +3,8 @@ import asyncio
 from ricky.config import Config
 from ricky.input import VoiceInput
 from ricky.llm.agent import Agent
+from ricky.llm.completion import Completion
 from ricky.llm.history import History
-from ricky.llm.provider import Provider
 from ricky.llm.tools import CurrentTime, Move, Sleep, Weather, WebFetch, WebSearch
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.session.conversation import Conversation
@@ -21,15 +21,15 @@ class Assistant:
         config: Config,
         *,
         audio: AudioDevice,
+        completion: Completion,
         motion: MotionDevice,
         stt: SpeechToText,
         tts: TextToSpeech,
         vad: VAD,
-        provider: Provider,
     ) -> None:
         self._history = History()
         self._agent = Agent(
-            provider,
+            completion,
             self._history,
             [
                 Move(list(motion.moves)),

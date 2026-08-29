@@ -7,8 +7,8 @@ from reachy_mini.apps.app import ReachyMiniApp
 
 from ricky.assistant import Assistant
 from ricky.config import Config
-from ricky.llm.openrouter import OpenRouterProvider
-from ricky.llm.provider import Provider
+from ricky.llm.completion import Completion
+from ricky.llm.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger, setup_logging
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
@@ -32,15 +32,15 @@ class RickyApp(ReachyMiniApp):
 
 
 async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
-    async with _build_provider(config) as provider:
+    async with _build_completion(config) as completion:
         assistant = Assistant(
             config,
             audio=_build_audio(reachy_mini),
+            completion=completion,
             motion=_build_motion(reachy_mini),
             stt=_build_stt(config),
             tts=_build_tts(config),
             vad=_build_vad(config),
-            provider=provider,
         )
         await _run_until_stopped(assistant, stop_event)
 
@@ -66,8 +66,8 @@ async def _stopped(stop_event: threading.Event) -> None:
         await asyncio.sleep(_STOP_POLL_INTERVAL)
 
 
-def _build_provider(config: Config) -> Provider:
-    return OpenRouterProvider(config.api_key, config.model, base_url=config.api_url)
+def _build_completion(config: Config) -> Completion:
+    return OpenRouterCompletion(config.api_key, config.model, base_url=config.api_url)
 
 
 def _build_audio(reachy_mini: ReachyMini) -> AudioDevice:
