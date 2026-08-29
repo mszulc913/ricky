@@ -11,6 +11,7 @@ PCM = NDArray[np.float32]
 @dataclass(frozen=True)
 class AudioFrame:
     pcm: PCM
+    sample_rate: int = 16000
     doa: float | None = None
 
 

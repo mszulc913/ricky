@@ -72,10 +72,11 @@ class FakeMotionDevice(MotionDevice):
 
 class FakeSpeechToText(SpeechToText):
     def __init__(self, transcripts: Sequence[str] = ()) -> None:
+        super().__init__()
         self._transcripts = deque(transcripts)
         self.transcribed: list[int] = []
 
-    async def transcribe(self, frames: Sequence[AudioFrame]) -> str:
+    async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
         self.transcribed.append(len(frames))
         return self._transcripts.popleft() if self._transcripts else ""
 

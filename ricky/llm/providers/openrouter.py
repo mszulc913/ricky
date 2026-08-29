@@ -25,10 +25,10 @@ from ricky.llm.types import (
     UsageEvent,
 )
 from ricky.logging import get_logger
+from ricky.openrouter import OpenRouterClient, is_retryable_status
 
 logger = get_logger()
 
-_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _SSE_DATA_PREFIX = "data:"
 
 
@@ -45,32 +45,22 @@ class OpenRouterCompletion(Completion):
         backoff: float = 1.0,
     ) -> None:
         super().__init__(max_retries=max_retries, backoff=backoff)
-        self._api_key = api_key
         self._model = model
-        self._base_url = (base_url or _DEFAULT_BASE_URL).rstrip("/")
-        self._connect_timeout = connect_timeout
-        self._read_timeout = read_timeout
-        self._session: aiohttp.ClientSession | None = None
+        self._client = OpenRouterClient(
+            api_key,
+            base_url=base_url,
+            connect_timeout=connect_timeout,
+            read_timeout=read_timeout,
+        )
 
     async def _attempt(self, request: Request) -> AsyncIterator[Event]:
         payload = _build_payload(self._model, request)
-        timeout = aiohttp.ClientTimeout(
-            total=None,
-            connect=self._connect_timeout,
-            sock_connect=self._connect_timeout,
-            sock_read=self._read_timeout,
-        )
         try:
-            async with self._get_session().post(
-                f"{self._base_url}/chat/completions",
-                json=payload,
-                headers=self._headers(),
-                timeout=timeout,
-            ) as response:
+            async with self._client.post("chat/completions", json=payload) as response:
                 if response.status != 200:
                     body = await response.text()
                     message = f"status {response.status}: {body}"
-                    if _is_retryable_status(response.status):
+                    if is_retryable_status(response.status):
                         raise RetryableError(message)
                     raise CompletionError(message)
                 async for event in _parse_stream(response):
@@ -79,17 +69,7 @@ class OpenRouterCompletion(Completion):
             raise RetryableError(str(e)) from e
 
     async def aclose(self) -> None:
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
-
-    def _get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
-        return self._session
-
-    def _headers(self) -> dict[str, str]:
-        return {"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"}
+        await self._client.aclose()
 
 
 class _WireError(BaseModel):
@@ -328,10 +308,6 @@ def _is_terminal_error(code: int | str | None) -> bool:
                 return False
         case _:
             return False
-
-
-def _is_retryable_status(status: int) -> bool:
-    return status in (408, 429) or status >= 500
 
 
 def _to_usage(usage: _WireUsage) -> Usage:

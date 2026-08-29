@@ -9,7 +9,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from ricky.llm.completion import CompletionError, Reasoning, Request
-from ricky.llm.openrouter import OpenRouterCompletion
+from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.llm.tools import Move
 from ricky.llm.types import (
     Block,

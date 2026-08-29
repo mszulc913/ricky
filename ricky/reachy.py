@@ -8,10 +8,11 @@ from reachy_mini.apps.app import ReachyMiniApp
 from ricky.assistant import Assistant
 from ricky.config import Config
 from ricky.llm.completion import Completion
-from ricky.llm.openrouter import OpenRouterCompletion
+from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger, setup_logging
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
+from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD, SileroVAD
 
@@ -32,13 +33,16 @@ class RickyApp(ReachyMiniApp):
 
 
 async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
-    async with _build_completion(config) as completion:
+    async with (
+        _build_completion(config) as completion,
+        _build_stt(config) as stt,
+    ):
         assistant = Assistant(
             config,
             audio=_build_audio(reachy_mini),
             completion=completion,
             motion=_build_motion(reachy_mini),
-            stt=_build_stt(config),
+            stt=stt,
             tts=_build_tts(config),
             vad=_build_vad(config),
         )
@@ -79,7 +83,7 @@ def _build_motion(reachy_mini: ReachyMini) -> MotionDevice:
 
 
 def _build_stt(config: Config) -> SpeechToText:
-    raise NotImplementedError("speech-to-text backend not integrated yet")
+    return OpenRouterSpeechToText(config.api_key, config.stt_model, base_url=config.api_url)
 
 
 def _build_tts(config: Config) -> TextToSpeech:
