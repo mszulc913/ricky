@@ -11,7 +11,7 @@ from ricky.session.conversation import Conversation
 from ricky.session.render import ResponseRenderer
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
-from ricky.voice.vad import VoiceActivityDetector
+from ricky.voice.vad import VAD
 from ricky.voice.wake_words import WakeWords
 
 
@@ -24,7 +24,7 @@ class Assistant:
         motion: MotionDevice,
         stt: SpeechToText,
         tts: TextToSpeech,
-        vad: VoiceActivityDetector,
+        vad: VAD,
         provider: Provider,
     ) -> None:
         self._history = History()

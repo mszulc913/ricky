@@ -1,7 +1,7 @@
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.session.conversation import Conversation
 from ricky.voice.stt import SpeechToText
-from ricky.voice.vad import VoiceActivityDetector
+from ricky.voice.vad import VAD
 from ricky.voice.wake_words import WakeWords
 
 
@@ -9,7 +9,7 @@ class VoiceInput:
     def __init__(
         self,
         audio: AudioDevice,
-        vad: VoiceActivityDetector,
+        vad: VAD,
         stt: SpeechToText,
         motion: MotionDevice,
         conversation: Conversation,

@@ -13,7 +13,7 @@ from ricky.logging import get_logger, setup_logging
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
-from ricky.voice.vad import VoiceActivityDetector
+from ricky.voice.vad import VAD, SileroVAD
 
 logger = get_logger()
 
@@ -86,5 +86,5 @@ def _build_tts(config: Config) -> TextToSpeech:
     raise NotImplementedError("text-to-speech backend not integrated yet")
 
 
-def _build_vad(config: Config) -> VoiceActivityDetector:
-    raise NotImplementedError("voice activity detection backend not integrated yet")
+def _build_vad(config: Config) -> VAD:
+    return SileroVAD(threshold=config.vad_threshold)

@@ -26,3 +26,4 @@ class Config(BaseSettings):
     timezone: ZoneInfo = ZoneInfo("UTC")
     wake_word_phrases: WakePhrases = ("hey ricky", "hej ricky", "hej riki")
     wake_min_remainder_len: int = 2
+    vad_threshold: float = 0.5

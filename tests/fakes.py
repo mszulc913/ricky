@@ -9,7 +9,7 @@ from ricky.llm.types import Event
 from ricky.robot import PCM, AudioDevice, AudioFrame, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
-from ricky.voice.vad import VoiceActivityDetector
+from ricky.voice.vad import VAD
 
 FRAME_SAMPLES = 160
 
@@ -90,12 +90,14 @@ class FakeTextToSpeech(TextToSpeech):
         return np.full(len(text) * self._samples_per_char, 0.1, dtype=np.float32)
 
 
-class FakeVoiceActivityDetector(VoiceActivityDetector):
+class FakeVoiceActivityDetector(VAD):
     def __init__(self, threshold: float = 0.01) -> None:
         self._threshold = threshold
 
     async def is_speech(self, frame: AudioFrame) -> bool:
         return bool(np.max(np.abs(frame.pcm)) > self._threshold)
+
+    def reset(self) -> None: ...
 
 
 class FakeProvider(Provider):
