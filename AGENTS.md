@@ -28,6 +28,7 @@ Do not commit your changes.
 - Annotate function signatures, but not variables, unless the annotation improves readability.
 - Do not write docstrings or comments that restate the code. Comment only what the code cannot say itself: a hidden constraint, a non-obvious invariant, or a workaround for a specific bug.
 - Order each file top to bottom: public API first, private helpers below.
+- Keep related things together: similar items sit next to each other and every row in the block follows the same shape, so adding one more does not add cognitive load. A trailing comma forces one item per line; if ruff would still reformat only some rows of a uniform block (e.g., wrap long lines inconsistently), suppress it with `# fmt: off`.
 - Get loggers from `ricky.logging`: `logger = get_logger()` at module level, never `structlog.get_logger()` directly. Pass context as keyword arguments rather than interpolating it into the message.
 - Do not duct-tape. If something needs refactoring, say so rather than threading a special case through the call chain to make the current task pass.
 
@@ -40,4 +41,7 @@ Do not commit your changes.
 - Structure every test as arrange / act / assert, separated by blank lines.
 - Compare floats with `pytest.approx`, not `abs(a - b) < tol`
 - Repetition between tests is fine; do not abstract test cases away for the sake of DRY.
-- Keep parametrize cases formatted uniformly: every case row follows the same shape, even if some would fit on one line. If ruff would reformat only some rows (e.g., wrap long lines inconsistently), suppress it with `# fmt: off` so all cases share the same pattern.
+
+## New rules
+
+- When the user corrects you, or states a preference this file does not cover, consider asking the user to introduce it as a new rule here.

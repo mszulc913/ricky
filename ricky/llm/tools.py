@@ -1,9 +1,18 @@
+import json
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
 from typing import Any, ClassVar, get_args, get_origin
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+
+from ricky.integrations.web.fetch import FetchError, PageFetcher
+from ricky.integrations.web.search import SearchEngine, SearchError
+
+# A fetched page stays in the conversation history for every later turn, so one huge
+# page must not eat the context budget. ≈1K tokens.
+_MAX_CHARACTERS = 4_000
 
 
 @dataclass
@@ -31,7 +40,7 @@ class Tool[ArgsT: ToolArgs](ABC):
         try:
             args_parsed = _get_args_type(type(self)).model_validate(args)
         except ValidationError as e:
-            return ToolResult(f"Invalid arguments: {e}", is_error=True)
+            return ToolResult(_error(f"Invalid arguments: {e}"), is_error=True)
         return await self._run(args_parsed)
 
     @abstractmethod
@@ -54,8 +63,8 @@ class Move(Tool[MoveArgs]):
 
     async def _run(self, args: MoveArgs) -> ToolResult:
         if args.move not in self._moves:
-            return ToolResult(f"'{args.move}' not found", is_error=True)
-        return ToolResult(f"Performing movement: {args.move}")
+            return ToolResult(_error(f"'{args.move}' not found"), is_error=True)
+        return ToolResult(json.dumps({"move": args.move}))
 
 
 class SleepArgs(ToolArgs):
@@ -106,6 +115,18 @@ class Weather(Tool[WeatherArgs]):
         raise NotImplementedError
 
 
+# TODO: move it to History
+class UrlAllowlist:
+    def __init__(self, urls: Iterable[str] = ()) -> None:
+        self._urls = {url for url in urls if url}
+
+    def add(self, urls: Iterable[str]) -> None:
+        self._urls.update(url for url in urls if url)
+
+    def allows(self, url: str) -> bool:
+        return url in self._urls
+
+
 class WebSearchArgs(ToolArgs):
     query: str
 
@@ -113,15 +134,24 @@ class WebSearchArgs(ToolArgs):
 class WebSearch(Tool[WebSearchArgs]):
     name = "web_search"
 
-    def __init__(self, api_key: str) -> None:
-        self._api_key = api_key
+    def __init__(self, engine: SearchEngine, allowlist: UrlAllowlist) -> None:
+        self._engine = engine
+        self._allowlist = allowlist
 
     @property
     def description(self) -> str:
-        return "Search the web."
+        return (
+            "Search the web. Returns titles, URLs and short excerpts; "
+            f"use {WebFetch.name} to read a page in full."
+        )
 
     async def _run(self, args: WebSearchArgs) -> ToolResult:
-        raise NotImplementedError
+        try:
+            results = await self._engine.search(args.query)
+        except SearchError as e:
+            return ToolResult(_error(f"Search failed: {e}"), is_error=True)
+        self._allowlist.add(result.url for result in results)
+        return ToolResult(json.dumps({"results": [asdict(result) for result in results]}))
 
 
 class WebFetchArgs(ToolArgs):
@@ -131,15 +161,43 @@ class WebFetchArgs(ToolArgs):
 class WebFetch(Tool[WebFetchArgs]):
     name = "web_fetch"
 
-    def __init__(self, api_key: str) -> None:
-        self._api_key = api_key
+    def __init__(
+        self,
+        fetcher: PageFetcher,
+        allowlist: UrlAllowlist,
+        max_characters: int = _MAX_CHARACTERS,
+    ) -> None:
+        self._fetcher = fetcher
+        self._allowlist = allowlist
+        self._max_characters = max_characters
 
     @property
     def description(self) -> str:
-        return "Fetch the contents of a web page."
+        return f"Fetch the contents of a web page returned by {WebSearch.name}."
 
     async def _run(self, args: WebFetchArgs) -> ToolResult:
-        raise NotImplementedError
+        if not self._allowlist.allows(args.url):
+            return ToolResult(
+                _error(f"'{args.url}' was not returned by {WebSearch.name}"), is_error=True
+            )
+        try:
+            page = await self._fetcher.fetch(args.url, self._max_characters)
+        except FetchError as e:
+            return ToolResult(_error(f"Fetch failed: {e}"), is_error=True)
+        return ToolResult(
+            json.dumps(
+                {
+                    "url": page.url,
+                    "title": page.title,
+                    "text": page.text,
+                    "truncated": page.truncated,
+                }
+            )
+        )
+
+
+def _error(message: str) -> str:
+    return json.dumps({"error": message})
 
 
 def _get_args_type(tool_cls: type) -> type[ToolArgs]:

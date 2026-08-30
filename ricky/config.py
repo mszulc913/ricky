@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import Annotated
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BeforeValidator
@@ -26,6 +26,9 @@ class Config(BaseSettings):
     tts_voice: str = "en_paul_neutral"
     tts_sample_rate: int = 16_000
     exa_api_key: str = ""
+    search_provider: Literal["ddgs", "exa"] = "ddgs"
+    fetch_provider: Literal["ddgs", "exa"] = "ddgs"
+    search_max_results: int = 5
     max_iterations: int = 8
     session_timeout: float = 120.0
     turn_grace: float = 60.0

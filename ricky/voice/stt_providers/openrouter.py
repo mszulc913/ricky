@@ -8,12 +8,14 @@ import aiohttp
 import numpy as np
 from pydantic import BaseModel, ValidationError
 
+from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
-from ricky.openrouter import OpenRouterClient, is_retryable_status
 from ricky.robot import PCM, AudioFrame
 from ricky.voice.stt import RetryableTranscriptionError, SpeechToText, TranscriptionError
 
 logger = get_logger()
+
+_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 class OpenRouterSpeechToText(SpeechToText):
@@ -30,17 +32,21 @@ class OpenRouterSpeechToText(SpeechToText):
     ) -> None:
         super().__init__(max_retries=max_retries, backoff=backoff)
         self._model = model
-        self._client = OpenRouterClient(
-            api_key,
-            base_url=base_url,
-            connect_timeout=connect_timeout,
-            read_timeout=read_timeout,
+        self._session = aiohttp.ClientSession(
+            base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            timeout=aiohttp.ClientTimeout(
+                total=None,  # no overall deadline; sock_read bounds silence, not duration
+                connect=connect_timeout,
+                sock_connect=connect_timeout,
+                sock_read=read_timeout,
+            ),
         )
 
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
         payload = _build_payload(self._model, _encode_audio(frames))
         try:
-            async with self._client.post("audio/transcriptions", json=payload) as response:
+            async with self._session.post("audio/transcriptions", json=payload) as response:
                 if response.status != 200:
                     body = await response.text()
                     message = f"status {response.status}: {body}"
@@ -64,7 +70,7 @@ class OpenRouterSpeechToText(SpeechToText):
         return transcription.text
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        await self._session.close()
 
 
 class _WireUsage(BaseModel):

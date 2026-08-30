@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.13.4",
     "pydantic-settings>=2.7",
     "miniaudio>=1.71",
+    "ddgs>=9.16",
 ]
 keywords = [""]
 
