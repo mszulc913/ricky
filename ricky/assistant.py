@@ -42,7 +42,14 @@ class Assistant:
             max_iterations=config.max_iterations,
         )
         self._renderer = ResponseRenderer(tts, audio, motion)
-        self._conversation = Conversation(self._agent, self._history, self._renderer, motion)
+        self._conversation = Conversation(
+            self._agent,
+            self._history,
+            self._renderer,
+            motion,
+            session_timeout=config.session_timeout,
+            turn_grace=config.turn_grace,
+        )
         self._voice = VoiceInput(
             audio,
             vad,
@@ -56,5 +63,5 @@ class Assistant:
         )
 
     async def run(self) -> None:
-        async with asyncio.TaskGroup() as tg:
+        async with self._conversation, asyncio.TaskGroup() as tg:
             tg.create_task(self._voice.run())

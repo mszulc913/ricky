@@ -1,5 +1,4 @@
-from collections.abc import AsyncIterator
-
+from ricky.llm.agent import Turn
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.tts import TextToSpeech
 
@@ -10,4 +9,4 @@ class ResponseRenderer:
         self._audio = audio
         self._motion = motion
 
-    async def render(self, turn: AsyncIterator[object]) -> None: ...
+    async def render(self, turn: Turn) -> None: ...
