@@ -27,6 +27,8 @@ class Config(BaseSettings):
     tts_sample_rate: int = 16_000
     exa_api_key: str = ""
     max_iterations: int = 8
+    session_timeout: float = 120.0
+    turn_grace: float = 60.0
     timezone: ZoneInfo = ZoneInfo("UTC")
     wake_word_phrases: WakePhrases = ("hey ricky", "hej ricky", "hej riki")
     wake_min_remainder_len: int = 2
