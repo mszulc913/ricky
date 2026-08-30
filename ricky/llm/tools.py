@@ -22,6 +22,7 @@ _TIME_FORMAT = "%d %a %Y, %H:%M"
 class ToolResult:
     result: str
     is_error: bool = False
+    ends_session: bool = False
 
 
 class ToolArgs(BaseModel):
@@ -79,10 +80,13 @@ class Sleep(Tool[SleepArgs]):
 
     @property
     def description(self) -> str:
-        return "Call this tool to go to sleep (idle mode)."
+        return (
+            "Call this tool to go to sleep (idle mode). Say goodbye before calling it: "
+            "nothing you say afterwards is heard until the wake word wakes you up again."
+        )
 
-    async def _run(self, args: SleepArgs) -> ToolResult:
-        raise NotImplementedError
+    async def _run(self, args: SleepArgs) -> ToolResult:  # noqa: ARG002
+        return ToolResult("Going to sleep.", ends_session=True)
 
 
 class CurrentTimeArgs(ToolArgs):

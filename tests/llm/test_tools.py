@@ -11,7 +11,6 @@ from ricky.llm.tools import (
     CurrentTime,
     Move,
     Sleep,
-    SleepArgs,
     ToolResult,
     UrlAllowlist,
     WebFetch,
@@ -24,11 +23,6 @@ TIME_FORMAT = "%d %a %Y, %H:%M"
 
 class NodOnly(Move):
     pass
-
-
-class SleepStub(Sleep):
-    async def _run(self, args: SleepArgs) -> ToolResult:  # noqa: ARG002
-        return ToolResult('{"status": "sleeping"}')
 
 
 def test_run_returns_result_for_valid_args() -> None:
@@ -69,15 +63,23 @@ def test_run_rejects_moves_the_device_does_not_have(moves: list[str], requested:
 
 
 def test_run_validates_empty_args_models() -> None:
-    result = asyncio.run(SleepStub().run({}))
+    result = asyncio.run(Sleep().run({}))
 
-    assert result == ToolResult('{"status": "sleeping"}')
+    assert not result.is_error
 
 
 def test_run_resolves_args_type_through_subclass() -> None:
     result = asyncio.run(NodOnly(["nod"]).run({"move": "nod"}))
 
     assert json.loads(result.result) == {"move": "nod"}
+
+
+def test_sleep_ends_the_session() -> None:
+    tool = Sleep()
+
+    result = asyncio.run(tool.run({}))
+
+    assert result == ToolResult("Going to sleep.", ends_session=True)
 
 
 @pytest.mark.parametrize(
