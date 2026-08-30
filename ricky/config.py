@@ -22,6 +22,9 @@ class Config(BaseSettings):
     api_key: str = ""
     model: str = ""
     stt_model: str = ""
+    tts_model: str = "mistralai/voxtral-mini-tts-2603"
+    tts_voice: str = "en_paul_neutral"
+    tts_sample_rate: int = 16_000
     exa_api_key: str = ""
     max_iterations: int = 8
     timezone: ZoneInfo = ZoneInfo("UTC")
