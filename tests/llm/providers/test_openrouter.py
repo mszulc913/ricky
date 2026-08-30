@@ -142,8 +142,9 @@ class Harness:
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests.append(Recorded(await request.json(), dict(request.headers)))
-        # The last reply repeats, so a script only has to spell out the attempts
-        # that differ from the steady state.
+        # Requests pick replies in order; once the script runs out, the last
+        # reply serves every further request, so a script only lists the replies
+        # before the final, repeating one.
         reply = self.replies[min(len(self.requests) - 1, len(self.replies) - 1)]
         return await reply(request)
 

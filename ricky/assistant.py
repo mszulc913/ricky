@@ -2,10 +2,20 @@ import asyncio
 
 from ricky.config import Config
 from ricky.input import VoiceInput
+from ricky.integrations.web.fetch import PageFetcher
+from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.history import History
-from ricky.llm.tools import CurrentTime, Move, Sleep, Weather, WebFetch, WebSearch
+from ricky.llm.tools import (
+    CurrentTime,
+    Move,
+    Sleep,
+    UrlAllowlist,
+    Weather,
+    WebFetch,
+    WebSearch,
+)
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.session.conversation import Conversation
 from ricky.session.render import ResponseRenderer
@@ -22,19 +32,22 @@ class Assistant:
         *,
         audio: AudioDevice,
         completion: Completion,
+        fetch: PageFetcher,
         motion: MotionDevice,
+        search: SearchEngine,
         stt: SpeechToText,
         tts: TextToSpeech,
         vad: VAD,
     ) -> None:
         self._history = History()
+        allowlist = UrlAllowlist()
         self._agent = Agent(
             completion,
             self._history,
             [
                 Move(list(motion.moves)),
-                WebSearch(config.exa_api_key),
-                WebFetch(config.exa_api_key),
+                WebSearch(search, allowlist),
+                WebFetch(fetch, allowlist),
                 Weather(),
                 CurrentTime(config.timezone),
                 Sleep(),

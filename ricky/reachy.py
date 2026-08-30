@@ -7,6 +7,10 @@ from reachy_mini.apps.app import ReachyMiniApp
 
 from ricky.assistant import Assistant
 from ricky.config import Config
+from ricky.integrations.web.fetch import PageFetcher
+from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
+from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
+from ricky.integrations.web.search import SearchEngine
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger, setup_logging
@@ -38,12 +42,16 @@ async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.
         _build_completion(config) as completion,
         _build_stt(config) as stt,
         _build_tts(config) as tts,
+        _build_search(config) as search,
+        _build_fetch(config) as fetch,
     ):
         assistant = Assistant(
             config,
             audio=_build_audio(reachy_mini),
             completion=completion,
             motion=_build_motion(reachy_mini),
+            search=search,
+            fetch=fetch,
             stt=stt,
             tts=tts,
             vad=_build_vad(config),
@@ -86,6 +94,28 @@ def _build_motion(reachy_mini: ReachyMini) -> MotionDevice:
 
 def _build_stt(config: Config) -> SpeechToText:
     return OpenRouterSpeechToText(config.api_key, config.stt_model, base_url=config.api_url)
+
+
+def _build_search(config: Config) -> SearchEngine:
+    match config.search_provider:
+        case "exa" if config.exa_api_key:
+            return ExaSearchEngine(config.exa_api_key, max_results=config.search_max_results)
+        case "exa":
+            logger.warning("exa search selected without an api key", fallback="ddgs")
+            return DdgsSearchEngine(max_results=config.search_max_results)
+        case _:
+            return DdgsSearchEngine(max_results=config.search_max_results)
+
+
+def _build_fetch(config: Config) -> PageFetcher:
+    match config.fetch_provider:
+        case "exa" if config.exa_api_key:
+            return ExaPageFetcher(config.exa_api_key)
+        case "exa":
+            logger.warning("exa fetch selected without an api key", fallback="ddgs")
+            return DdgsPageFetcher()
+        case _:
+            return DdgsPageFetcher()
 
 
 def _build_tts(config: Config) -> TextToSpeech:

@@ -4,6 +4,8 @@ from collections.abc import AsyncIterator, Sequence
 
 import numpy as np
 
+from ricky.integrations.web.fetch import Page, PageFetcher
+from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
 from ricky.robot import PCM, AudioDevice, AudioFrame, MotionDevice
@@ -100,6 +102,41 @@ class FakeVoiceActivityDetector(VAD):
         return bool(np.max(np.abs(frame.pcm)) > self._threshold)
 
     def reset(self) -> None: ...
+
+
+class FakeSearchEngine(SearchEngine):
+    def __init__(
+        self,
+        results: Sequence[SearchResult] = (),
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        super().__init__(max_retries=0, backoff=0.0)
+        self._results = list(results)
+        self._error = error
+        self.queries: list[str] = []
+
+    async def _attempt(self, query: str) -> list[SearchResult]:
+        self.queries.append(query)
+        if self._error is not None:
+            raise self._error
+        return self._results
+
+
+class FakePageFetcher(PageFetcher):
+    def __init__(self, page: Page | None = None, *, error: Exception | None = None) -> None:
+        super().__init__(max_retries=0, backoff=0.0)
+        self._page = page
+        self._error = error
+        self.urls: list[str] = []
+
+    async def _attempt(self, url: str, max_characters: int) -> Page:  # noqa: ARG002
+        self.urls.append(url)
+        if self._error is not None:
+            raise self._error
+        if self._page is None:
+            raise AssertionError("no scripted page")
+        return self._page
 
 
 class FakeCompletion(Completion):

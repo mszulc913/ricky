@@ -4,10 +4,11 @@ import aiohttp
 import miniaudio
 import numpy as np
 
-from ricky.openrouter import OpenRouterClient, is_retryable_status
+from ricky.http import api_base, is_retryable_status
 from ricky.robot import PCM
 from ricky.voice.tts import RetryableSynthesisError, TextToSpeech, TextToSpeechError
 
+_DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _RESPONSE_FORMAT = "mp3"
 
 
@@ -29,16 +30,20 @@ class OpenRouterTextToSpeech(TextToSpeech):
         self._voice = voice
         self._model = model
         self._sample_rate = sample_rate
-        self._client = OpenRouterClient(
-            api_key,
-            base_url=base_url,
-            connect_timeout=connect_timeout,
-            read_timeout=read_timeout,
+        self._session = aiohttp.ClientSession(
+            base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            timeout=aiohttp.ClientTimeout(
+                total=None,  # no overall deadline; sock_read bounds silence, not duration
+                connect=connect_timeout,
+                sock_connect=connect_timeout,
+                sock_read=read_timeout,
+            ),
         )
 
     async def _attempt(self, text: str) -> PCM:
         try:
-            async with self._client.post(
+            async with self._session.post(
                 "audio/speech",
                 json={
                     "input": text,
@@ -59,7 +64,7 @@ class OpenRouterTextToSpeech(TextToSpeech):
         return await asyncio.to_thread(_decode, audio, self._sample_rate)
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        await self._session.close()
 
 
 def _decode(audio: bytes, sample_rate: int) -> PCM:
