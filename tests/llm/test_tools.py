@@ -1,11 +1,14 @@
 import asyncio
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from ricky.integrations.web.fetch import FetchError, Page
 from ricky.integrations.web.search import SearchError, SearchResult
 from ricky.llm.tools import (
+    CurrentTime,
     Move,
     Sleep,
     SleepArgs,
@@ -15,6 +18,8 @@ from ricky.llm.tools import (
     WebSearch,
 )
 from tests.fakes import FakePageFetcher, FakeSearchEngine
+
+TIME_FORMAT = "%d %a %Y, %H:%M"
 
 
 class NodOnly(Move):
@@ -73,6 +78,58 @@ def test_run_resolves_args_type_through_subclass() -> None:
     result = asyncio.run(NodOnly(["nod"]).run({"move": "nod"}))
 
     assert json.loads(result.result) == {"move": "nod"}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param({}, id="argument-omitted"),
+        pytest.param({"timezone": None}, id="argument-null"),
+    ],
+)
+def test_current_time_falls_back_to_the_local_timezone(args: dict) -> None:
+    warsaw = ZoneInfo("Europe/Warsaw")
+    tool = CurrentTime(warsaw)
+
+    result = asyncio.run(tool.run(args))
+
+    expected = datetime.now(tz=warsaw).strftime(TIME_FORMAT)
+    assert result == ToolResult(expected)
+
+
+def test_current_time_uses_the_requested_timezone() -> None:
+    tokyo = ZoneInfo("Asia/Tokyo")
+    tool = CurrentTime(ZoneInfo("Europe/Warsaw"))
+
+    result = asyncio.run(tool.run({"timezone": "Asia/Tokyo"}))
+
+    expected = datetime.now(tz=tokyo).strftime(TIME_FORMAT)
+    assert result == ToolResult(expected)
+
+
+@pytest.mark.parametrize(
+    "timezone",
+    [
+        pytest.param("Mars/Olympus_Mons", id="unknown-zone"),
+        pytest.param("CEST", id="abbreviation"),
+        pytest.param("../../etc/passwd", id="path-traversal"),
+    ],
+)
+def test_current_time_rejects_unusable_timezones(timezone: str) -> None:
+    tool = CurrentTime(ZoneInfo("UTC"))
+
+    result = asyncio.run(tool.run({"timezone": timezone}))
+
+    assert result.is_error
+    assert timezone in json.loads(result.result)["error"]
+
+
+def test_current_time_names_the_local_timezone_in_its_description() -> None:
+    tool = CurrentTime(ZoneInfo("Europe/Warsaw"))
+
+    description = tool.description
+
+    assert "Europe/Warsaw" in description
 
 
 def test_url_allowlist_allows_seeded_urls() -> None:

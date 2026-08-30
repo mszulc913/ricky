@@ -2,8 +2,9 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any, ClassVar, get_args, get_origin
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -13,6 +14,8 @@ from ricky.integrations.web.search import SearchEngine, SearchError
 # A fetched page stays in the conversation history for every later turn, so one huge
 # page must not eat the context budget. ≈1K tokens.
 _MAX_CHARACTERS = 4_000
+
+_TIME_FORMAT = "%d %a %Y, %H:%M"
 
 
 @dataclass
@@ -83,7 +86,7 @@ class Sleep(Tool[SleepArgs]):
 
 
 class CurrentTimeArgs(ToolArgs):
-    pass
+    timezone: str | None = None
 
 
 class CurrentTime(Tool[CurrentTimeArgs]):
@@ -94,10 +97,21 @@ class CurrentTime(Tool[CurrentTimeArgs]):
 
     @property
     def description(self) -> str:
-        return "Get the current local time."
+        return (
+            "Get the current time, on a 24-hour clock. Pass an IANA timezone name "
+            f"(e.g. 'Asia/Tokyo') to ask about another place; omit the argument "
+            f"for the local time here ({self._timezone.key})."
+        )
 
     async def _run(self, args: CurrentTimeArgs) -> ToolResult:
-        raise NotImplementedError
+        if args.timezone is None:
+            timezone = self._timezone
+        else:
+            try:
+                timezone = ZoneInfo(args.timezone)
+            except (ZoneInfoNotFoundError, ValueError):
+                return ToolResult(_error(f"Unknown timezone '{args.timezone}'"), is_error=True)
+        return ToolResult(datetime.now(tz=timezone).strftime(_TIME_FORMAT))
 
 
 class WeatherArgs(ToolArgs):
