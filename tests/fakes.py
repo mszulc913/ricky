@@ -83,10 +83,11 @@ class FakeSpeechToText(SpeechToText):
 
 class FakeTextToSpeech(TextToSpeech):
     def __init__(self, samples_per_char: int = 4) -> None:
+        super().__init__()
         self._samples_per_char = samples_per_char
         self.synthesized: list[str] = []
 
-    async def synthesize(self, text: str) -> PCM:
+    async def _attempt(self, text: str) -> PCM:
         self.synthesized.append(text)
         return np.full(len(text) * self._samples_per_char, 0.1, dtype=np.float32)
 

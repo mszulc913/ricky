@@ -14,6 +14,7 @@ from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.tts import TextToSpeech
+from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import VAD, SileroVAD
 
 logger = get_logger()
@@ -36,6 +37,7 @@ async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.
     async with (
         _build_completion(config) as completion,
         _build_stt(config) as stt,
+        _build_tts(config) as tts,
     ):
         assistant = Assistant(
             config,
@@ -43,7 +45,7 @@ async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.
             completion=completion,
             motion=_build_motion(reachy_mini),
             stt=stt,
-            tts=_build_tts(config),
+            tts=tts,
             vad=_build_vad(config),
         )
         await _run_until_stopped(assistant, stop_event)
@@ -87,7 +89,13 @@ def _build_stt(config: Config) -> SpeechToText:
 
 
 def _build_tts(config: Config) -> TextToSpeech:
-    raise NotImplementedError("text-to-speech backend not integrated yet")
+    return OpenRouterTextToSpeech(
+        config.api_key,
+        config.tts_voice,
+        config.tts_model,
+        config.tts_sample_rate,
+        base_url=config.api_url,
+    )
 
 
 def _build_vad(config: Config) -> VAD:
