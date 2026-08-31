@@ -52,6 +52,18 @@ class Message:
 
 
 @dataclass(frozen=True)
+class PerformMove:
+    move: str
+
+
+@dataclass(frozen=True)
+class EndSession: ...
+
+
+Effect = PerformMove | EndSession
+
+
+@dataclass(frozen=True)
 class Usage:
     prompt_tokens: int  # includes cache tokens
     cache_write_tokens: int
@@ -69,6 +81,6 @@ class UsageEvent:
 
 
 Event = Delta | ToolCall | UsageEvent
-
+TurnEvent = Delta | ToolCall | Effect
 
 ToolChoice = Literal["auto", "none"]

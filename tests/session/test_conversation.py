@@ -1,22 +1,28 @@
 import asyncio
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 
 import pytest
 
 from ricky.llm.agent import Agent, Turn
 from ricky.llm.history import History
+from ricky.llm.types import TurnEvent
 from ricky.session.conversation import Conversation, ConversationState
-from ricky.session.render import ResponseRenderer
+from ricky.session.render import Renderer
 from tests.fakes import FakeMotionDevice
+from tests.helpers import until
 
 TIMEOUT = 0.05
-POLL_LIMIT = 2000
-POLL_INTERVAL = 0.001
+
+
+async def no_events() -> AsyncIterator[TurnEvent]:
+    return
+    yield
 
 
 class FakeTurn(Turn):
     def __init__(self, *, ended_session: bool = False) -> None:
+        super().__init__(no_events())
         self.ended_session = ended_session
 
 
@@ -46,18 +52,18 @@ class FakeHistory(History):
         self.sessions_closed += 1
 
 
-class FakeRenderer(ResponseRenderer):
+class FakeRenderer(Renderer):
     def __init__(self, blockers: Sequence[asyncio.Event | None] = ()) -> None:
         self.blockers = deque(blockers)
-        self.rendered: list[Turn] = []
-        self.cancelled: list[Turn] = []
-        self.events: list[str] = []
+        self.rendered: list[AsyncIterable[TurnEvent]] = []
+        self.cancelled: list[AsyncIterable[TurnEvent]] = []
+        self.calls: list[str] = []
         self.failure: BaseException | None = None
         self.cancel_failure: BaseException | None = None
 
-    async def render(self, turn: Turn) -> None:
-        self.rendered.append(turn)
-        self.events.append("start")
+    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+        self.rendered.append(events)
+        self.calls.append("start")
         blocker = self.blockers.popleft() if self.blockers else None
         try:
             if self.failure is not None:
@@ -65,8 +71,8 @@ class FakeRenderer(ResponseRenderer):
             if blocker is not None:
                 await blocker.wait()
         except asyncio.CancelledError:
-            self.cancelled.append(turn)
-            self.events.append("cancelled")
+            self.cancelled.append(events)
+            self.calls.append("cancelled")
             if self.cancel_failure is not None:
                 # a TaskGroup cancelled while a child was failing raises a group,
                 # not a bare CancelledError
@@ -74,7 +80,7 @@ class FakeRenderer(ResponseRenderer):
                     "render", [asyncio.CancelledError(), self.cancel_failure]
                 ) from None
             raise
-        self.events.append("done")
+        self.calls.append("done")
 
 
 def build(
@@ -91,14 +97,6 @@ def build(
         agent, history, renderer, motion, session_timeout=timeout, turn_grace=grace
     )
     return conversation, agent, history, renderer, motion
-
-
-async def until(predicate: Callable[[], bool]) -> None:
-    for _ in range(POLL_LIMIT):
-        if predicate():
-            return
-        await asyncio.sleep(POLL_INTERVAL)
-    raise AssertionError("condition never met")
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -162,7 +160,7 @@ async def test_interrupt_cancels_in_flight_render() -> None:
     conversation, _, _, renderer, _ = build(blockers=[asyncio.Event()])
 
     conversation.submit("hello")
-    await until(lambda: renderer.events == ["start"])
+    await until(lambda: renderer.calls == ["start"])
     conversation.interrupt()
 
     assert conversation.state is ConversationState.LISTENING
@@ -175,7 +173,7 @@ async def test_submit_after_interrupt_marks_user_message_interrupted() -> None:
     conversation, _, history, renderer, _ = build(blockers=[asyncio.Event()])
 
     conversation.submit("first")
-    await until(lambda: renderer.events == ["start"])
+    await until(lambda: renderer.calls == ["start"])
     conversation.interrupt()
     conversation.submit("second")
     await until(lambda: conversation.state is ConversationState.LISTENING)
@@ -190,15 +188,15 @@ async def test_renders_are_serialized_across_repeated_interrupts() -> None:
     conversation, _, _, renderer, _ = build(blockers=[asyncio.Event(), asyncio.Event()])
 
     conversation.submit("first")
-    await until(lambda: renderer.events == ["start"])
+    await until(lambda: renderer.calls == ["start"])
     conversation.interrupt()
     conversation.submit("second")
-    await until(lambda: renderer.events == ["start", "cancelled", "start"])
+    await until(lambda: renderer.calls == ["start", "cancelled", "start"])
     conversation.interrupt()
     conversation.submit("third")
     await until(lambda: conversation.state is ConversationState.LISTENING)
 
-    assert renderer.events == ["start", "cancelled", "start", "cancelled", "start", "done"]
+    assert renderer.calls == ["start", "cancelled", "start", "cancelled", "start", "done"]
 
     await conversation.aclose()
 
@@ -270,13 +268,13 @@ async def test_close_cancels_in_flight_render_and_closes_session() -> None:
     conversation, _, history, renderer, motion = build(blockers=[asyncio.Event()])
 
     conversation.submit("hello")
-    await until(lambda: renderer.events == ["start"])
+    await until(lambda: renderer.calls == ["start"])
     await conversation.aclose()
 
     assert conversation.state is ConversationState.IDLE
     assert not motion.awake
     assert history.sessions_closed == 1
-    assert renderer.events == ["start", "cancelled"]
+    assert renderer.calls == ["start", "cancelled"]
 
 
 async def test_context_manager_closes_the_session() -> None:
@@ -333,7 +331,7 @@ async def test_interrupt_during_render_failure_is_contained() -> None:
     renderer.cancel_failure = RuntimeError("tts failed")
 
     conversation.submit("hello")
-    await until(lambda: renderer.events == ["start"])
+    await until(lambda: renderer.calls == ["start"])
     conversation.interrupt()
 
     await until(lambda: len(renderer.cancelled) == 1)

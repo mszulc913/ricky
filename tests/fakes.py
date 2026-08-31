@@ -25,6 +25,10 @@ class FakeAudioDevice(AudioDevice):
         self._frames = deque(frames)
         self.played: list[PCM] = []
         self.stops = 0
+        self.drains: list[float] = []
+        # Seconds still to play. Zero keeps drained() instant; raise it to pace a test.
+        self.backlog = 0.0
+        self._progress = asyncio.Event()
 
     async def frame(self) -> AudioFrame:
         await asyncio.sleep(0)
@@ -37,7 +41,15 @@ class FakeAudioDevice(AudioDevice):
     def stop(self) -> None:
         self.stops += 1
 
-    async def drained(self) -> None:
+    def release(self, backlog: float = 0.0) -> None:
+        self.backlog = backlog
+        self._progress.set()
+
+    async def drained(self, *, keep: float = 0.0) -> None:
+        self.drains.append(keep)
+        while self.backlog > keep:
+            self._progress.clear()
+            await self._progress.wait()
         await asyncio.sleep(0)
 
 

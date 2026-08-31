@@ -18,7 +18,12 @@ from ricky.llm.tools import (
 )
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.session.conversation import Conversation
-from ricky.session.render import ResponseRenderer
+from ricky.session.render import (
+    BroadcastRenderer,
+    ConsoleRenderer,
+    MotionRenderer,
+    SpeechRenderer,
+)
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
@@ -54,7 +59,13 @@ class Assistant:
             ],
             max_iterations=config.max_iterations,
         )
-        self._renderer = ResponseRenderer(tts, audio, motion)
+        self._renderer = BroadcastRenderer(
+            [
+                SpeechRenderer(tts, audio),
+                MotionRenderer(motion),
+                ConsoleRenderer(),
+            ]
+        )
         self._conversation = Conversation(
             self._agent,
             self._history,

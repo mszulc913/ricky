@@ -1,0 +1,67 @@
+import re
+from collections.abc import AsyncIterable, Iterator
+
+from ricky.llm.types import TextDelta, TurnEvent
+from ricky.robot import AudioDevice
+from ricky.session.render.base import Renderer
+from ricky.voice.tts import TextToSpeech
+
+# a fragment shorter than this is not worth its own tts request
+_MIN_SENTENCE_CHARS = 12
+# only latin terminators are ambiguous ("3.14"), so only they require whitespace after
+_SENTENCE_END = re.compile(r"[.!?…]+(?=\s)|[。！？]+")  # noqa: RUF001
+# caps how much synthesis a barge-in can throw away unheard
+_LOOKAHEAD_SECONDS = 3.0
+
+
+class SpeechRenderer(Renderer):
+    def __init__(self, tts: TextToSpeech, audio: AudioDevice) -> None:
+        self._tts = tts
+        self._audio = audio
+
+    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+        sentences = _SentenceBuffer()
+        try:
+            async for event in events:
+                if isinstance(event, TextDelta):
+                    for sentence in sentences.feed(event.content):
+                        await self._speak(sentence)
+            if tail := sentences.drain():
+                await self._speak(tail)
+            await self._audio.drained()
+        except BaseException:
+            self._audio.stop()
+            raise
+
+    async def _speak(self, sentence: str) -> None:
+        await self._audio.drained(keep=_LOOKAHEAD_SECONDS)
+        self._audio.play(await self._tts.synthesize(sentence))
+
+
+class _SentenceBuffer:
+    def __init__(self) -> None:
+        self._buffer = ""
+
+    def feed(self, text: str) -> Iterator[str]:
+        self._buffer += text
+        while (end := self._boundary()) is not None:
+            if sentence := self._cut(end):
+                yield sentence
+
+    def drain(self) -> str:
+        sentence, self._buffer = self._buffer.strip(), ""
+        return sentence
+
+    def _boundary(self) -> int | None:
+        match = _SENTENCE_END.search(self._buffer, _MIN_SENTENCE_CHARS - 1)
+        newline = self._buffer.find("\n", _MIN_SENTENCE_CHARS - 1)
+
+        if match is not None and (newline == -1 or match.start() < newline):
+            return match.end()
+        if newline != -1:
+            return newline + 1
+        return None
+
+    def _cut(self, end: int) -> str:
+        sentence, self._buffer = self._buffer[:end].strip(), self._buffer[end:].lstrip()
+        return sentence

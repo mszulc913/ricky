@@ -16,6 +16,7 @@ from ricky.llm.tools import (
     WebFetch,
     WebSearch,
 )
+from ricky.llm.types import EndSession, PerformMove
 from tests.fakes import FakePageFetcher, FakeSearchEngine
 
 TIME_FORMAT = "%d %a %Y, %H:%M"
@@ -30,6 +31,18 @@ def test_run_returns_result_for_valid_args() -> None:
 
     assert json.loads(result.result) == {"move": "nod"}
     assert not result.is_error
+
+
+def test_move_asks_the_renderers_to_perform_it() -> None:
+    result = asyncio.run(Move(["nod", "shake"]).run({"move": "nod"}))
+
+    assert result.effects == (PerformMove(move="nod"),)
+
+
+def test_rejected_move_has_no_effects() -> None:
+    result = asyncio.run(Move(["nod"]).run({"move": "dance"}))
+
+    assert result.effects == ()
 
 
 @pytest.mark.parametrize(
@@ -79,7 +92,7 @@ def test_sleep_ends_the_session() -> None:
 
     result = asyncio.run(tool.run({}))
 
-    assert result == ToolResult("Going to sleep.", ends_session=True)
+    assert result == ToolResult("Going to sleep.", effects=(EndSession(),))
 
 
 @pytest.mark.parametrize(

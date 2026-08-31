@@ -1,0 +1,192 @@
+import asyncio
+
+import pytest
+
+from ricky.llm.types import TextDelta, ToolCall
+from ricky.session.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
+from tests.fakes import FakeAudioDevice, FakeTextToSpeech
+from tests.helpers import gated_stream, stream, until
+
+FIRST = "The first sentence is here."
+SECOND = "And the second one follows."
+
+
+def sentences(text: str) -> list[str]:
+    buffer = _SentenceBuffer()
+    return list(buffer.feed(text))
+
+
+async def test_speaks_each_sentence_as_it_completes() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+
+    await SpeechRenderer(tts, audio).render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+
+    assert tts.synthesized == [FIRST, SECOND]
+    assert len(audio.played) == 2
+
+
+async def test_speaks_before_the_model_has_finished() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    gate = asyncio.Event()
+    events = [TextDelta(content=f"{FIRST} ")]
+
+    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    await until(lambda: tts.synthesized == [FIRST])
+
+    gate.set()
+    await task
+
+
+async def test_sentences_split_across_deltas_are_reassembled() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    deltas = [TextDelta(content=chunk) for chunk in ("The first sen", "tence is he", "re. ")]
+
+    await SpeechRenderer(tts, audio).render(stream(deltas))
+
+    assert tts.synthesized == [FIRST]
+
+
+async def test_the_tail_is_spoken_when_the_stream_ends() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+
+    await SpeechRenderer(tts, audio).render(stream([TextDelta(content="No terminator here")]))
+
+    assert tts.synthesized == ["No terminator here"]
+
+
+async def test_non_text_events_are_ignored() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    events = [ToolCall(name="move", id="1", arguments="{}")]
+
+    await SpeechRenderer(tts, audio).render(stream(events))
+
+    assert tts.synthesized == []
+    assert audio.played == []
+
+
+async def test_playback_is_awaited_before_returning() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+
+    await SpeechRenderer(tts, audio).render(stream([TextDelta(content=FIRST)]))
+
+    assert audio.drains[-1] == 0.0
+
+
+async def test_cancellation_silences_the_speaker() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    gate = asyncio.Event()
+    events = [TextDelta(content=f"{FIRST} ")]
+
+    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    await until(lambda: tts.synthesized == [FIRST])
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert audio.stops == 1
+    assert 0.0 not in audio.drains
+
+
+async def test_synthesis_stays_within_the_lookahead_of_the_speaker() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    audio.backlog = _LOOKAHEAD_SECONDS + 1.0
+    gate = asyncio.Event()
+    events = [TextDelta(content=f"{FIRST} {SECOND} ")]
+
+    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    await until(lambda: audio.drains == [_LOOKAHEAD_SECONDS])
+
+    # the speaker is behind, so not a single sentence has been paid for yet
+    assert tts.synthesized == []
+
+    audio.release()
+    gate.set()
+    await task
+
+    assert tts.synthesized == [FIRST, SECOND]
+
+
+async def test_a_barge_in_while_the_speaker_is_behind_wastes_no_synthesis() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    audio.backlog = _LOOKAHEAD_SECONDS + 1.0
+    gate = asyncio.Event()
+    events = [TextDelta(content=f"{FIRST} {SECOND} ")]
+
+    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    await until(lambda: audio.drains == [_LOOKAHEAD_SECONDS])
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert tts.synthesized == []
+    assert audio.stops == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            f"{FIRST} {SECOND} ",
+            [FIRST, SECOND],
+            id="one-per-terminator",
+        ),
+        pytest.param(
+            "Sure thing, here you go:\nfirst item",
+            ["Sure thing, here you go:"],
+            id="newline-ends-a-sentence",
+        ),
+        pytest.param(
+            "Pi is roughly 3.14 and that is that. ",
+            ["Pi is roughly 3.14 and that is that."],
+            id="decimal-point-is-not-a-terminator",
+        ),
+        pytest.param(
+            "Hi. Thanks for asking me. ",
+            ["Hi. Thanks for asking me."],
+            id="short-fragment-merges-with-what-follows",
+        ),
+        pytest.param(
+            "Are you sure about that? Yes, quite sure. ",
+            ["Are you sure about that?", "Yes, quite sure."],
+            id="question-mark-terminates",
+        ),
+        pytest.param(
+            "The first sentence is here.",
+            [],
+            id="terminator-at-the-end-waits-for-the-next-character",
+        ),
+        pytest.param(
+            "今天天气非常好我们一起去公园散步。明天可能会下雨所以要记得带上雨伞。",
+            ["今天天气非常好我们一起去公园散步。", "明天可能会下雨所以要记得带上雨伞。"],
+            id="cjk-terminators-need-no-trailing-space",
+        ),
+    ],
+)
+def test_sentence_buffer_splits(text: str, expected: list[str]) -> None:
+    assert sentences(text) == expected
+
+
+def test_sentence_buffer_looks_past_a_whitespace_only_boundary() -> None:
+    buffer = _SentenceBuffer()
+
+    spoken = list(buffer.feed(f"{' ' * 12}\nHello there. Next one is here. "))
+
+    assert spoken == ["Hello there.", "Next one is here."]
+
+
+def test_sentence_buffer_holds_unpunctuated_text_until_drained() -> None:
+    buffer = _SentenceBuffer()
+    text = ("word " * 60).strip()
+
+    spoken = list(buffer.feed(text))
+
+    assert spoken == []
+    assert buffer.drain() == text
+
+
+def test_sentence_buffer_drain_empties_the_tail() -> None:
+    buffer = _SentenceBuffer()
+    list(buffer.feed("A trailing fragment"))
+
+    assert buffer.drain() == "A trailing fragment"
+    assert buffer.drain() == ""

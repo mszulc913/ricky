@@ -1,12 +1,22 @@
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 
 from ricky.llm.completion import Completion
 from ricky.llm.history import History
 from ricky.llm.tools import Tool
+from ricky.llm.types import EndSession, TurnEvent
 
 
 class Turn:
-    ended_session: bool
+    def __init__(self, events: AsyncIterator[TurnEvent]) -> None:
+        self._events = events
+        self.ended_session = False
+
+    async def __aiter__(self) -> AsyncIterator[TurnEvent]:
+        async for event in self._events:
+            if isinstance(event, EndSession):
+                self.ended_session = True
+            else:
+                yield event
 
 
 class Agent:
