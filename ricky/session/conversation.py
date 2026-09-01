@@ -8,7 +8,7 @@ from ricky.llm.agent import Agent
 from ricky.llm.history import History
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
-from ricky.session.render import ResponseRenderer
+from ricky.session.render import Renderer
 
 logger = get_logger()
 
@@ -24,7 +24,7 @@ class Conversation:
         self,
         agent: Agent,
         history: History,
-        renderer: ResponseRenderer,
+        renderer: Renderer,
         motion: MotionDevice,
         *,
         session_timeout: float,

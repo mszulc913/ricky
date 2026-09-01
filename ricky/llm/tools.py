@@ -1,6 +1,6 @@
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, ClassVar, get_args, get_origin
@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
+from ricky.llm.types import Effect, EndSession, PerformMove
 
 # A fetched page stays in the conversation history for every later turn, so one huge
 # page must not eat the context budget. ≈1K tokens.
@@ -22,7 +23,8 @@ _TIME_FORMAT = "%d %a %Y, %H:%M"
 class ToolResult:
     result: str
     is_error: bool = False
-    ends_session: bool = False
+    # Only ``result`` and ``is_error`` reach the model; effects are for the renderers.
+    effects: Sequence[Effect] = ()
 
 
 class ToolArgs(BaseModel):
@@ -68,7 +70,7 @@ class Move(Tool[MoveArgs]):
     async def _run(self, args: MoveArgs) -> ToolResult:
         if args.move not in self._moves:
             return ToolResult(_error(f"'{args.move}' not found"), is_error=True)
-        return ToolResult(json.dumps({"move": args.move}))
+        return ToolResult(json.dumps({"move": args.move}), effects=(PerformMove(move=args.move),))
 
 
 class SleepArgs(ToolArgs):
@@ -86,7 +88,7 @@ class Sleep(Tool[SleepArgs]):
         )
 
     async def _run(self, args: SleepArgs) -> ToolResult:  # noqa: ARG002
-        return ToolResult("Going to sleep.", ends_session=True)
+        return ToolResult("Going to sleep.", effects=(EndSession(),))
 
 
 class CurrentTimeArgs(ToolArgs):

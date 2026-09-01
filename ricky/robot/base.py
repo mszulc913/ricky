@@ -25,8 +25,9 @@ class AudioDevice(ABC):
     @abstractmethod
     def stop(self) -> None: ...
 
+    # Returns once at most `keep` seconds of audio are still queued.
     @abstractmethod
-    async def drained(self) -> None: ...
+    async def drained(self, *, keep: float = 0.0) -> None: ...
 
 
 class MotionDevice(ABC):
