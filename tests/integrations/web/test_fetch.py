@@ -57,8 +57,12 @@ async def test_fetch_caps_the_page_text(length: int, expected_length: int, trunc
 
     result = await fetcher.fetch("https://example.com/", 8)
 
-    assert result.text == "x" * expected_length
-    assert result.truncated is truncated
+    assert result == Page(
+        url="https://example.com/",
+        title="Example",
+        text="x" * expected_length,
+        truncated=truncated,
+    )
 
 
 async def test_retryable_error_is_retried_until_success() -> None:

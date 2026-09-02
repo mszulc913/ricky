@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, ClassVar, get_args, get_origin
+from typing import Any, ClassVar, Self, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -23,8 +23,11 @@ _TIME_FORMAT = "%d %a %Y, %H:%M"
 class ToolResult:
     result: str
     is_error: bool = False
-    # Only ``result`` and ``is_error`` reach the model; effects are for the renderers.
     effects: Sequence[Effect] = ()
+
+    @classmethod
+    def error(cls, message: str) -> Self:
+        return cls(json.dumps({"error": message}), is_error=True)
 
 
 class ToolArgs(BaseModel):
@@ -46,7 +49,7 @@ class Tool[ArgsT: ToolArgs](ABC):
         try:
             args_parsed = _get_args_type(type(self)).model_validate(args)
         except ValidationError as e:
-            return ToolResult(_error(f"Invalid arguments: {e}"), is_error=True)
+            return ToolResult.error(f"Invalid arguments: {e}")
         return await self._run(args_parsed)
 
     @abstractmethod
@@ -69,7 +72,7 @@ class Move(Tool[MoveArgs]):
 
     async def _run(self, args: MoveArgs) -> ToolResult:
         if args.move not in self._moves:
-            return ToolResult(_error(f"'{args.move}' not found"), is_error=True)
+            return ToolResult.error(f"'{args.move}' not found")
         return ToolResult(json.dumps({"move": args.move}), effects=(PerformMove(move=args.move),))
 
 
@@ -116,7 +119,7 @@ class CurrentTime(Tool[CurrentTimeArgs]):
             try:
                 timezone = ZoneInfo(args.timezone)
             except (ZoneInfoNotFoundError, ValueError):
-                return ToolResult(_error(f"Unknown timezone '{args.timezone}'"), is_error=True)
+                return ToolResult.error(f"Unknown timezone '{args.timezone}'")
         return ToolResult(datetime.now(tz=timezone).strftime(_TIME_FORMAT))
 
 
@@ -169,7 +172,7 @@ class WebSearch(Tool[WebSearchArgs]):
         try:
             results = await self._engine.search(args.query)
         except SearchError as e:
-            return ToolResult(_error(f"Search failed: {e}"), is_error=True)
+            return ToolResult.error(f"Search failed: {e}")
         self._allowlist.add(result.url for result in results)
         return ToolResult(json.dumps({"results": [asdict(result) for result in results]}))
 
@@ -197,13 +200,11 @@ class WebFetch(Tool[WebFetchArgs]):
 
     async def _run(self, args: WebFetchArgs) -> ToolResult:
         if not self._allowlist.allows(args.url):
-            return ToolResult(
-                _error(f"'{args.url}' was not returned by {WebSearch.name}"), is_error=True
-            )
+            return ToolResult.error(f"'{args.url}' was not returned by {WebSearch.name}")
         try:
             page = await self._fetcher.fetch(args.url, self._max_characters)
         except FetchError as e:
-            return ToolResult(_error(f"Fetch failed: {e}"), is_error=True)
+            return ToolResult.error(f"Fetch failed: {e}")
         return ToolResult(
             json.dumps(
                 {
@@ -214,10 +215,6 @@ class WebFetch(Tool[WebFetchArgs]):
                 }
             )
         )
-
-
-def _error(message: str) -> str:
-    return json.dumps({"error": message})
 
 
 def _get_args_type(tool_cls: type) -> type[ToolArgs]:

@@ -1,5 +1,13 @@
+from collections.abc import Sequence
+
+from ricky.llm.types import Message
+
+
 class History:
-    def add_user_message(self, text: str, *, interrupted: bool = False) -> None: ...
+    def messages(self) -> Sequence[Message]:
+        return ()
+
+    def add_message(self, message: Message) -> None: ...
 
     def start_session(self) -> None: ...
 

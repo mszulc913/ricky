@@ -152,9 +152,15 @@ class FakePageFetcher(PageFetcher):
 
 
 class FakeCompletion(Completion):
-    def __init__(self, turns: Sequence[Sequence[Event]] = ()) -> None:
+    def __init__(
+        self,
+        turns: Sequence[Sequence[Event]] = (),
+        *,
+        error: Exception | None = None,
+    ) -> None:
         super().__init__(max_retries=0, backoff=0.0)
         self._turns = deque(turns)
+        self._error = error
         self.requests: list[Request] = []
         self.closed = False
 
@@ -164,6 +170,9 @@ class FakeCompletion(Completion):
             raise AssertionError(f"no scripted turn for request {len(self.requests)}")
         for event in self._turns.popleft():
             yield event
+        # The error lands after the scripted events, so a turn can fail mid-stream.
+        if self._error is not None:
+            raise self._error
 
     async def aclose(self) -> None:
         self.closed = True

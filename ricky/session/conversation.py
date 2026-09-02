@@ -1,11 +1,13 @@
 import asyncio
 import time
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from enum import StrEnum
 from typing import Self
 
 from ricky.llm.agent import Agent
 from ricky.llm.history import History
+from ricky.llm.types import EndSession, Message, Text, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
 from ricky.session.render import Renderer
@@ -17,6 +19,18 @@ class ConversationState(StrEnum):
     IDLE = "idle"
     LISTENING = "listening"
     RESPONDING = "responding"
+
+
+class Turn:
+    def __init__(self, events: AsyncIterator[TurnEvent]) -> None:
+        self._events = events
+        self.ended_session = False
+
+    async def __aiter__(self) -> AsyncIterator[TurnEvent]:
+        async for event in self._events:
+            if isinstance(event, EndSession):
+                self.ended_session = True
+            yield event
 
 
 class Conversation:
@@ -40,7 +54,6 @@ class Conversation:
         self._draining: asyncio.Task[None] | None = None
         self._deadline: float | None = None
         self._expiry: asyncio.Task[None] | None = None
-        self._interrupted = False
 
     @property
     def state(self) -> ConversationState:
@@ -53,8 +66,7 @@ class Conversation:
     def submit(self, text: str) -> None:
         self.interrupt()
         self.wake()
-        self._history.add_user_message(text, interrupted=self._interrupted)
-        self._interrupted = False
+        self._history.add_message(Message(role="user", content=[Text(content=text)]))
         self._response = asyncio.create_task(self._respond(self._draining))
 
     def interrupt(self) -> None:
@@ -63,7 +75,6 @@ class Conversation:
         self._draining = asyncio.create_task(self._drain(self._response, self._draining))
         self._response.cancel()
         self._response = None
-        self._interrupted = True
 
     def wake(self) -> None:
         if self._deadline is None:
@@ -112,8 +123,8 @@ class Conversation:
         if draining is not None:
             await draining
 
+        turn = Turn(self._agent.turn())
         try:
-            turn = self._agent.turn()
             await self._renderer.render(turn)
         except Exception:
             logger.exception("response failed")
@@ -152,4 +163,3 @@ class Conversation:
         self._motion.sleep()
         self._history.close_session()
         self._deadline = None
-        self._interrupted = False
