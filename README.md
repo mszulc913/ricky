@@ -1,6 +1,9 @@
 # Ricky
 
-An AI assistant controlling [reachy-mini](https://reachymini.net/).
+A home buddy living on a [Reachy Mini](https://pollen-robotics.com/reachy-mini/).
+
+`ricky` is not an OpenClaw-style everything-assistant. It is small, it lives on
+a shelf, and it is useful without trying to run your life.
 
 Wake word → speech-to-text → LLM agent with tools → speech and motion on the robot.
 
