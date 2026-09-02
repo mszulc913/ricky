@@ -17,12 +17,12 @@ def sentences(text: str) -> list[str]:
 
 
 async def test_speaks_each_sentence_as_it_completes() -> None:
-    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
 
     await SpeechRenderer(tts, audio).render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
     assert tts.synthesized == [FIRST, SECOND]
-    assert len(audio.played) == 2
+    assert [len(pcm) for pcm in audio.played] == [len(FIRST), len(SECOND)]
 
 
 async def test_speaks_before_the_model_has_finished() -> None:
@@ -69,7 +69,7 @@ async def test_playback_is_awaited_before_returning() -> None:
 
     await SpeechRenderer(tts, audio).render(stream([TextDelta(content=FIRST)]))
 
-    assert audio.drains[-1] == 0.0
+    assert audio.drains == [_LOOKAHEAD_SECONDS, 0.0]
 
 
 async def test_cancellation_silences_the_speaker() -> None:

@@ -15,6 +15,21 @@ type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 URL = "https://pollen-robotics.com/reachy-mini/"
 
+RESULTS = [
+    SearchResult(
+        title="Reachy Mini",
+        url=URL,
+        snippet="A small humanoid robot. … Made by Pollen Robotics.",
+        published="2026-01-01",
+    ),
+    SearchResult(
+        title="Docs",
+        url="https://docs.example.com/",
+        snippet="",
+    ),
+]
+PAGE = Page(url=URL, title="Reachy Mini", text="# Reachy Mini\nA small humanoid robot.")
+
 
 def body(payload: dict[str, Any]) -> Reply:
     async def reply(_request: web.Request) -> web.StreamResponse:
@@ -198,19 +213,7 @@ async def harness() -> AsyncIterator[Harness]:
 async def test_search_returns_results(harness: Harness) -> None:
     results = await harness.search()
 
-    assert results == [
-        SearchResult(
-            title="Reachy Mini",
-            url=URL,
-            snippet="A small humanoid robot. … Made by Pollen Robotics.",
-            published="2026-01-01",
-        ),
-        SearchResult(
-            title="Docs",
-            url="https://docs.example.com/",
-            snippet="",
-        ),
-    ]
+    assert results == RESULTS
 
 
 async def test_search_request_carries_query_and_auth(harness: Harness) -> None:
@@ -238,7 +241,7 @@ async def test_blank_query_skips_the_request(harness: Harness) -> None:
 async def test_fetch_returns_page(harness: Harness) -> None:
     page = await harness.fetch()
 
-    assert page == Page(url=URL, title="Reachy Mini", text="# Reachy Mini\nA small humanoid robot.")
+    assert page == PAGE
 
 
 async def test_fetch_request_carries_url_text_limit_and_auth(harness: Harness) -> None:
@@ -261,7 +264,7 @@ async def test_crawl_timeouts_are_retried(harness: Harness, tag: str) -> None:
 
     page = await harness.fetch(max_retries=1)
 
-    assert page.text.startswith("# Reachy Mini")
+    assert page == PAGE
     assert len(harness.contents_requests) == 2
 
 
@@ -313,7 +316,7 @@ async def test_search_retryable_status_is_retried(harness: Harness, code: int) -
 
     results = await harness.search(max_retries=1)
 
-    assert len(results) == 2
+    assert results == RESULTS
     assert len(harness.search_requests) == 2
 
 
@@ -331,7 +334,7 @@ async def test_search_dropped_connection_is_retried(harness: Harness) -> None:
 
     results = await harness.search(max_retries=1)
 
-    assert len(results) == 2
+    assert results == RESULTS
     assert len(harness.search_requests) == 2
 
 
@@ -349,7 +352,7 @@ async def test_search_read_timeout_is_retried(harness: Harness) -> None:
 
     results = await harness.search(max_retries=1, read_timeout=0.05)
 
-    assert len(results) == 2
+    assert results == RESULTS
     assert len(harness.search_requests) == 2
 
 
@@ -366,7 +369,7 @@ async def test_fetch_retryable_status_is_retried(harness: Harness, code: int) ->
 
     page = await harness.fetch(max_retries=1)
 
-    assert page.text.startswith("# Reachy Mini")
+    assert page == PAGE
     assert len(harness.contents_requests) == 2
 
 
@@ -401,7 +404,7 @@ async def test_fetch_dropped_connection_is_retried(harness: Harness) -> None:
 
     page = await harness.fetch(max_retries=1)
 
-    assert page.text.startswith("# Reachy Mini")
+    assert page == PAGE
     assert len(harness.contents_requests) == 2
 
 
@@ -419,5 +422,5 @@ async def test_fetch_read_timeout_is_retried(harness: Harness) -> None:
 
     page = await harness.fetch(max_retries=1, read_timeout=0.05)
 
-    assert page.text.startswith("# Reachy Mini")
+    assert page == PAGE
     assert len(harness.contents_requests) == 2

@@ -37,6 +37,7 @@ Do not commit your changes.
 - Define helpers above the tests, not below: they are the vocabulary the tests are written in, so they have to be read first.
 - Avoid mocking and monkey patching unless genuinely necessary, and justify it where used.
 - Write meaningful tests that guard against real regressions. A test should fail if the behavior it covers breaks, not just exercise a code path for coverage.
+- Assert everything the test claims: the whole object, not one field; the whole list, not one element.
 - Use `pytest.mark.parametrize` to cover input variations.
 - Structure every test as arrange / act / assert, separated by blank lines.
 - Compare floats with `pytest.approx`, not `abs(a - b) < tol`

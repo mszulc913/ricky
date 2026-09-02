@@ -26,23 +26,10 @@ class NodOnly(Move):
     pass
 
 
-def test_run_returns_result_for_valid_args() -> None:
+def test_run_returns_the_move_and_asks_the_renderers_to_perform_it() -> None:
     result = asyncio.run(Move(["nod", "shake"]).run({"move": "nod"}))
 
-    assert json.loads(result.result) == {"move": "nod"}
-    assert not result.is_error
-
-
-def test_move_asks_the_renderers_to_perform_it() -> None:
-    result = asyncio.run(Move(["nod", "shake"]).run({"move": "nod"}))
-
-    assert result.effects == (PerformMove(move="nod"),)
-
-
-def test_rejected_move_has_no_effects() -> None:
-    result = asyncio.run(Move(["nod"]).run({"move": "dance"}))
-
-    assert result.effects == ()
+    assert result == ToolResult(json.dumps({"move": "nod"}), effects=(PerformMove(move="nod"),))
 
 
 @pytest.mark.parametrize(
@@ -57,7 +44,8 @@ def test_run_reports_validation_errors(args: dict) -> None:
     result = asyncio.run(Move(["nod"]).run(args))
 
     assert result.is_error
-    assert json.loads(result.result)["error"]
+    assert result.effects == ()
+    assert json.loads(result.result)["error"].startswith("Invalid arguments:")
 
 
 @pytest.mark.parametrize(
@@ -71,14 +59,7 @@ def test_run_reports_validation_errors(args: dict) -> None:
 def test_run_rejects_moves_the_device_does_not_have(moves: list[str], requested: str) -> None:
     result = asyncio.run(Move(moves).run({"move": requested}))
 
-    assert result.is_error
-    assert requested in json.loads(result.result)["error"]
-
-
-def test_run_validates_empty_args_models() -> None:
-    result = asyncio.run(Sleep().run({}))
-
-    assert not result.is_error
+    assert result == ToolResult(json.dumps({"error": f"'{requested}' not found"}), is_error=True)
 
 
 def test_run_resolves_args_type_through_subclass() -> None:
@@ -135,8 +116,9 @@ def test_current_time_rejects_unusable_timezones(timezone: str) -> None:
 
     result = asyncio.run(tool.run({"timezone": timezone}))
 
-    assert result.is_error
-    assert timezone in json.loads(result.result)["error"]
+    assert result == ToolResult(
+        json.dumps({"error": f"Unknown timezone '{timezone}'"}), is_error=True
+    )
 
 
 def test_current_time_names_the_local_timezone_in_its_description() -> None:
@@ -235,8 +217,7 @@ def test_web_search_reports_no_results() -> None:
 
     result = asyncio.run(WebSearch(engine, UrlAllowlist()).run({"query": "reachy mini"}))
 
-    assert json.loads(result.result) == {"results": []}
-    assert not result.is_error
+    assert result == ToolResult(json.dumps({"results": []}))
 
 
 def test_web_search_reports_backend_errors() -> None:
@@ -280,9 +261,12 @@ def test_web_fetch_caps_the_page_text(length: int, expected_length: int, truncat
         WebFetch(fetcher, allowlist, max_characters=8).run({"url": "https://example.com/"})
     )
 
-    payload = json.loads(result.result)
-    assert len(payload["text"]) == expected_length
-    assert payload["truncated"] is truncated
+    assert json.loads(result.result) == {
+        "url": "https://example.com/",
+        "title": "Example",
+        "text": "x" * expected_length,
+        "truncated": truncated,
+    }
 
 
 def test_web_fetch_denies_urls_the_search_did_not_return() -> None:

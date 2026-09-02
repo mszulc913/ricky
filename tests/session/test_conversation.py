@@ -4,9 +4,9 @@ from collections.abc import AsyncIterable, AsyncIterator, Sequence
 
 import pytest
 
-from ricky.llm.agent import Agent, Turn
+from ricky.llm.agent import Agent
 from ricky.llm.history import History
-from ricky.llm.types import TurnEvent
+from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
 from ricky.session.conversation import Conversation, ConversationState
 from ricky.session.render import Renderer
 from tests.fakes import FakeMotionDevice
@@ -15,35 +15,36 @@ from tests.helpers import until
 TIMEOUT = 0.05
 
 
-async def no_events() -> AsyncIterator[TurnEvent]:
-    return
-    yield
-
-
-class FakeTurn(Turn):
-    def __init__(self, *, ended_session: bool = False) -> None:
-        super().__init__(no_events())
-        self.ended_session = ended_session
-
-
 class FakeAgent(Agent):
-    def __init__(self, turns: Sequence[Turn] = ()) -> None:
+    def __init__(self, turns: Sequence[Sequence[TurnEvent]] = ()) -> None:
         self._turns = deque(turns)
         self.turn_count = 0
 
-    def turn(self) -> Turn:
+    async def turn(self) -> AsyncIterator[TurnEvent]:
         self.turn_count += 1
-        return self._turns.popleft() if self._turns else FakeTurn()
+        events = self._turns.popleft() if self._turns else ()
+        for event in events:
+            yield event
 
 
 class FakeHistory(History):
     def __init__(self) -> None:
-        self.user_messages: list[tuple[str, bool]] = []
+        self.added: list[Message] = []
         self.sessions_started = 0
         self.sessions_closed = 0
 
-    def add_user_message(self, text: str, *, interrupted: bool = False) -> None:
-        self.user_messages.append((text, interrupted))
+    @property
+    def user_texts(self) -> list[str]:
+        return [
+            block.content
+            for message in self.added
+            if message.role == "user"
+            for block in message.content
+            if isinstance(block, Text)
+        ]
+
+    def add_message(self, message: Message) -> None:
+        self.added.append(message)
 
     def start_session(self) -> None:
         self.sessions_started += 1
@@ -56,6 +57,7 @@ class FakeRenderer(Renderer):
     def __init__(self, blockers: Sequence[asyncio.Event | None] = ()) -> None:
         self.blockers = deque(blockers)
         self.rendered: list[AsyncIterable[TurnEvent]] = []
+        self.received: list[TurnEvent] = []
         self.cancelled: list[AsyncIterable[TurnEvent]] = []
         self.calls: list[str] = []
         self.failure: BaseException | None = None
@@ -68,6 +70,8 @@ class FakeRenderer(Renderer):
         try:
             if self.failure is not None:
                 raise self.failure
+            async for event in events:
+                self.received.append(event)
             if blocker is not None:
                 await blocker.wait()
         except asyncio.CancelledError:
@@ -84,7 +88,7 @@ class FakeRenderer(Renderer):
 
 
 def build(
-    turns: Sequence[Turn] = (),
+    turns: Sequence[Sequence[TurnEvent]] = (),
     blockers: Sequence[asyncio.Event | None] = (),
     timeout: float = TIMEOUT,
     grace: float = TIMEOUT,
@@ -135,7 +139,7 @@ async def test_submit_runs_agent_turn_and_returns_to_listening() -> None:
     await until(lambda: conversation.state is ConversationState.LISTENING)
 
     assert agent.turn_count == 1
-    assert history.user_messages == [("hello", False)]
+    assert history.user_texts == ["hello"]
     assert history.sessions_started == 1
     assert motion.awake
     assert len(renderer.rendered) == 1
@@ -169,7 +173,7 @@ async def test_interrupt_cancels_in_flight_render() -> None:
     await conversation.aclose()
 
 
-async def test_submit_after_interrupt_marks_user_message_interrupted() -> None:
+async def test_submit_after_interrupt_starts_a_new_render() -> None:
     conversation, _, history, renderer, _ = build(blockers=[asyncio.Event()])
 
     conversation.submit("first")
@@ -178,7 +182,7 @@ async def test_submit_after_interrupt_marks_user_message_interrupted() -> None:
     conversation.submit("second")
     await until(lambda: conversation.state is ConversationState.LISTENING)
 
-    assert history.user_messages == [("first", False), ("second", True)]
+    assert history.user_texts == ["first", "second"]
     assert len(renderer.rendered) == 2
 
     await conversation.aclose()
@@ -290,7 +294,7 @@ async def test_context_manager_closes_the_session() -> None:
 
 
 async def test_ended_session_turn_closes_session() -> None:
-    conversation, _, history, _, motion = build(turns=[FakeTurn(ended_session=True)])
+    conversation, _, history, _, motion = build(turns=[[EndSession()]])
 
     conversation.submit("go to sleep")
     await until(lambda: conversation.state is ConversationState.IDLE)
@@ -299,6 +303,16 @@ async def test_ended_session_turn_closes_session() -> None:
     assert not motion.awake
     assert history.sessions_started == 1
     assert history.sessions_closed == 1
+
+
+async def test_end_session_reaches_the_renderer() -> None:
+    events = [TextDelta(content="bye"), EndSession()]
+    conversation, _, _, renderer, _ = build(turns=[events])
+
+    conversation.submit("go to sleep")
+    await until(lambda: conversation.state is ConversationState.IDLE)
+
+    assert renderer.received == events
 
 
 @pytest.mark.parametrize(
@@ -321,7 +335,7 @@ async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
     conversation.submit("again")
     await until(lambda: len(renderer.rendered) == 2)
 
-    assert history.user_messages == [("hello", False), ("again", False)]
+    assert history.user_texts == ["hello", "again"]
 
     await conversation.aclose()
 
