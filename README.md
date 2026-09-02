@@ -1,4 +1,4 @@
-# Ricky
+# ricky
 
 A home buddy living on a [Reachy Mini](https://pollen-robotics.com/reachy-mini/).
 
