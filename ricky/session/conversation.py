@@ -5,6 +5,7 @@ from contextlib import suppress
 from enum import StrEnum
 from typing import Self
 
+from ricky.config import SessionConfig
 from ricky.llm.agent import Agent
 from ricky.llm.history import History
 from ricky.llm.types import EndSession, Message, Text, TurnEvent
@@ -41,15 +42,13 @@ class Conversation:
         renderer: Renderer,
         motion: MotionDevice,
         *,
-        session_timeout: float,
-        turn_grace: float,
+        config: SessionConfig,
     ) -> None:
         self._agent = agent
         self._history = history
         self._renderer = renderer
         self._motion = motion
-        self._session_timeout = session_timeout
-        self._turn_grace = turn_grace
+        self._config = config
         self._response: asyncio.Task[None] | None = None
         self._draining: asyncio.Task[None] | None = None
         self._deadline: float | None = None
@@ -110,9 +109,9 @@ class Conversation:
                 await asyncio.sleep(remaining)
             elif self._response is not None and not self._response.done():
                 # wait(), not await: an interrupted response would cancel us too.
-                # A turn still running past the deadline gets turn_grace seconds,
+                # A turn still running past the deadline gets the grace period,
                 # then it is cut off.
-                done, _ = await asyncio.wait({self._response}, timeout=self._turn_grace)
+                done, _ = await asyncio.wait({self._response}, timeout=self._config.turn_grace)
                 if not done:
                     self.interrupt()
             else:
@@ -152,7 +151,7 @@ class Conversation:
             logger.exception("response teardown failed")
 
     def _extend(self) -> None:
-        self._deadline = time.monotonic() + self._session_timeout
+        self._deadline = time.monotonic() + self._config.timeout
 
     def _close_session(self) -> None:
         if self._deadline is None:

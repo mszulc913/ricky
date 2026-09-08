@@ -4,6 +4,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Sequence
 
 import pytest
 
+from ricky.config import SessionConfig
 from ricky.llm.agent import Agent
 from ricky.llm.history import History
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
@@ -98,7 +99,11 @@ def build(
     renderer = FakeRenderer(blockers)
     motion = FakeMotionDevice()
     conversation = Conversation(
-        agent, history, renderer, motion, session_timeout=timeout, turn_grace=grace
+        agent,
+        history,
+        renderer,
+        motion,
+        config=SessionConfig(timeout=timeout, turn_grace=grace),
     )
     return conversation, agent, history, renderer, motion
 

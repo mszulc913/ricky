@@ -22,10 +22,16 @@ make check
 uv run ricky run
 ```
 
-Configuration comes from `RICKY_`-prefixed environment variables (see `ricky/config.py`):
+Configuration comes from `RICKY_`-prefixed environment variables, grouped by
+concern (see `ricky/config.py`):
 
 ```bash
 RICKY_API_URL=https://openrouter.ai/api/v1
 RICKY_API_KEY=...
-RICKY_MODEL=...
+RICKY_LLM_MODEL=...
+RICKY_STT_MODEL=...
+RICKY_TTS_VOICE=en_paul_neutral
+RICKY_WEB_SEARCH_PROVIDER=ddgs
+RICKY_SESSION_TIMEOUT=120
+RICKY_VOICE_WAKE_PHRASES="hey ricky,hej riki"
 ```

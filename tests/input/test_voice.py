@@ -1,0 +1,322 @@
+import asyncio
+from collections.abc import Callable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+
+import pytest
+
+from ricky.config import VoiceConfig
+from ricky.input import VoiceInput
+from ricky.robot import AudioFrame
+from ricky.session.conversation import Conversation, ConversationState
+from ricky.voice.stt import TranscriptionError
+from ricky.voice.wake_words import WakeWords
+from tests.fakes import (
+    FakeAudioDevice,
+    FakeMotionDevice,
+    FakeSpeechToText,
+    FakeVoiceActivityDetector,
+    silence_frame,
+    speech_frame,
+)
+from tests.helpers import until
+
+# The scripted frames are only the start of the stream: the device keeps handing out
+# silence once they run out, so a recording always closes on its own and the counts
+# below include the silence that closed it.
+FRAME_SECONDS = 0.01
+PREROLL_FRAMES = 3
+SILENCE_FRAMES = 5
+BARGE_IN_FRAMES = 3
+MAX_UTTERANCE_FRAMES = 20
+# Accumulated frame durations drift by an epsilon, so a threshold sitting exactly on a
+# frame boundary would decide the last frame by rounding. The preroll is a capacity, so
+# it sits half a frame above the frames it holds; the rest are thresholds, so they sit
+# half a frame below the frame that has to trip them.
+PREROLL = (PREROLL_FRAMES + 0.5) * FRAME_SECONDS
+SILENCE = (SILENCE_FRAMES - 0.5) * FRAME_SECONDS
+BARGE_IN = (BARGE_IN_FRAMES - 0.5) * FRAME_SECONDS
+MAX_UTTERANCE = (MAX_UTTERANCE_FRAMES - 0.5) * FRAME_SECONDS
+PHRASES = ["hey ricky"]
+STALE_ANGLE = 0.7
+
+
+@dataclass(frozen=True)
+class Interactions:
+    submitted: tuple[str, ...] = ()
+    wakes: int = 0
+    keep_alives: int = 0
+    interrupts: int = 0
+
+
+class FakeConversation(Conversation):
+    def __init__(self, state: ConversationState = ConversationState.IDLE) -> None:
+        self.current = state
+        self.submitted: list[str] = []
+        self.wakes = 0
+        self.keep_alives = 0
+        self.interrupts = 0
+
+    @property
+    def interactions(self) -> Interactions:
+        return Interactions(tuple(self.submitted), self.wakes, self.keep_alives, self.interrupts)
+
+    @property
+    def state(self) -> ConversationState:
+        return self.current
+
+    def submit(self, text: str) -> None:
+        self.submitted.append(text)
+        self.current = ConversationState.LISTENING
+
+    def interrupt(self) -> None:
+        self.interrupts += 1
+        self.current = ConversationState.LISTENING
+
+    def wake(self) -> None:
+        self.wakes += 1
+        self.current = ConversationState.LISTENING
+
+    def keep_alive(self) -> None:
+        self.keep_alives += 1
+
+
+@dataclass
+class Harness:
+    voice: VoiceInput
+    audio: FakeAudioDevice
+    stt: FakeSpeechToText
+    conversation: FakeConversation
+    motion: FakeMotionDevice
+
+
+def build(
+    *,
+    frames: Sequence[AudioFrame],
+    transcripts: Sequence[str | Exception] = (),
+    state: ConversationState = ConversationState.IDLE,
+    max_utterance: float = MAX_UTTERANCE,
+) -> Harness:
+    audio = FakeAudioDevice(frames)
+    stt = FakeSpeechToText(transcripts)
+    conversation = FakeConversation(state)
+    motion = FakeMotionDevice()
+    voice = VoiceInput(
+        audio,
+        FakeVoiceActivityDetector(),
+        stt,
+        motion,
+        conversation,
+        wake_words=WakeWords(PHRASES, min_remainder_len=2),
+        config=VoiceConfig(
+            preroll_seconds=PREROLL,
+            silence_seconds=SILENCE,
+            barge_in_seconds=BARGE_IN,
+            max_utterance_seconds=max_utterance,
+        ),
+    )
+    return Harness(voice, audio, stt, conversation, motion)
+
+
+async def run_until(voice: VoiceInput, predicate: Callable[[], bool]) -> None:
+    task = asyncio.create_task(voice.run())
+    try:
+        await until(predicate)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+async def test_wake_word_alone_wakes_the_session_without_submitting() -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["Hey Ricky"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
+
+
+async def test_wake_word_with_a_command_submits_the_remainder() -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["Hey Ricky what time is it?"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(
+        submitted=("what time is it?",), wakes=1, keep_alives=2
+    )
+
+
+async def test_speech_without_the_wake_word_is_dropped_while_idle() -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["what time is it?"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(keep_alives=2)
+
+
+async def test_an_awake_session_submits_without_a_wake_word() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["and the weather?"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(
+        submitted=("and the weather?",), keep_alives=2
+    )
+
+
+async def test_an_empty_transcript_submits_nothing() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3, transcripts=[""], state=ConversationState.LISTENING
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(keep_alives=2)
+
+
+async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -> None:
+    frames = [silence_frame()] * 4 + [speech_frame()] * 2
+    harness = build(frames=frames, transcripts=["hey ricky go"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    # the preroll ends on the frame that opened the recording, so only one speech
+    # frame and the closing silence are added to it
+    assert harness.stt.transcribed == [PREROLL_FRAMES + 1 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("go",), wakes=1, keep_alives=1
+    )
+
+
+async def test_a_short_gap_does_not_end_the_utterance() -> None:
+    gap = SILENCE_FRAMES - 2
+    frames = [speech_frame()] * 2 + [silence_frame()] * gap + [speech_frame()] * 2
+    harness = build(frames=frames, transcripts=["hey ricky go on"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.stt.transcribed == [1 + len(frames) - 1 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("go on",), wakes=1, keep_alives=3
+    )
+
+
+async def test_two_utterances_in_one_session_are_submitted_separately() -> None:
+    frames = [speech_frame()] * 2 + [silence_frame()] * 7 + [speech_frame()] * 2
+    harness = build(
+        frames=frames,
+        transcripts=["first", "second"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 2)
+
+    # the second recording carries its own preroll, not the tail of the first
+    assert harness.stt.transcribed == [
+        1 + 1 + SILENCE_FRAMES,
+        PREROLL_FRAMES + 1 + SILENCE_FRAMES,
+    ]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("first", "second"), keep_alives=2
+    )
+
+
+async def test_speech_keeps_the_session_alive() -> None:
+    harness = build(
+        frames=[speech_frame()] * 4,
+        transcripts=["keep going"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    # the frame that opened the recording arrives as preroll, the other three through it
+    assert harness.conversation.interactions == Interactions(
+        submitted=("keep going",), keep_alives=3
+    )
+
+
+@pytest.mark.parametrize("doa", [0.0, 1.5, 3.0])
+async def test_the_head_turns_towards_the_frame_that_opened_the_recording(doa: float) -> None:
+    frames = [silence_frame(doa=STALE_ANGLE)] * 4 + [speech_frame(doa=doa)] * 2
+    harness = build(frames=frames, transcripts=["hey ricky go"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.motion.angles == [doa]
+
+
+async def test_the_head_does_not_move_without_a_direction() -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.motion.angles == []
+
+
+async def test_sustained_speech_interrupts_a_response() -> None:
+    harness = build(
+        frames=[speech_frame()] * 4,
+        transcripts=["stop talking"],
+        state=ConversationState.RESPONDING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(
+        submitted=("stop talking",), keep_alives=1, interrupts=1
+    )
+    # the barge-in was only confirmed on the third frame, yet none of them were lost
+    assert harness.stt.transcribed == [BARGE_IN_FRAMES + 1 + SILENCE_FRAMES]
+
+
+async def test_a_brief_noise_does_not_interrupt_a_response() -> None:
+    burst = BARGE_IN_FRAMES - 1
+    frames = [speech_frame()] * burst + [silence_frame()] * 2 + [speech_frame()] * burst
+    harness = build(
+        frames=frames,
+        transcripts=["stop talking"],
+        state=ConversationState.RESPONDING,
+    )
+
+    # long enough that a recording opened by either burst would have closed by now
+    await run_until(harness.voice, lambda: harness.audio.served > len(frames) + SILENCE_FRAMES)
+
+    assert harness.conversation.interactions == Interactions()
+    assert harness.stt.transcribed == []
+
+
+async def test_a_long_utterance_is_cut_off_and_submitted() -> None:
+    cut_after = 10
+    harness = build(
+        frames=[speech_frame()] * cut_after,
+        transcripts=["hey ricky go"],
+        max_utterance=(cut_after - 0.5) * FRAME_SECONDS,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.stt.transcribed == [cut_after]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("go",), wakes=1, keep_alives=cut_after - 1
+    )
+
+
+async def test_a_failed_transcription_is_dropped_and_listening_continues() -> None:
+    frames = [speech_frame()] * 3 + [silence_frame()] * 6 + [speech_frame()] * 3
+    transcripts = [TranscriptionError("stt is down"), "hey ricky go"]
+    harness = build(frames=frames, transcripts=transcripts)
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 2)
+
+    assert harness.stt.transcribed == [
+        1 + 2 + SILENCE_FRAMES,
+        PREROLL_FRAMES + 2 + SILENCE_FRAMES,
+    ]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("go",), wakes=1, keep_alives=4
+    )

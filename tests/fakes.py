@@ -20,10 +20,15 @@ def silence_frame(doa: float | None = None) -> AudioFrame:
     return AudioFrame(pcm=np.zeros(FRAME_SAMPLES, dtype=np.float32), doa=doa)
 
 
+def speech_frame(doa: float | None = None) -> AudioFrame:
+    return AudioFrame(pcm=np.full(FRAME_SAMPLES, 0.5, dtype=np.float32), doa=doa)
+
+
 class FakeAudioDevice(AudioDevice):
     def __init__(self, frames: Sequence[AudioFrame] = ()) -> None:
         self._frames = deque(frames)
         self.played: list[PCM] = []
+        self.served = 0
         self.stops = 0
         self.waited: list[float] = []
         # Seconds still to play. Zero keeps pace() instant; raise it to pace a test.
@@ -32,6 +37,7 @@ class FakeAudioDevice(AudioDevice):
 
     async def frame(self) -> AudioFrame:
         await asyncio.sleep(0)
+        self.served += 1
         # A real microphone never runs dry; it keeps delivering silence.
         return self._frames.popleft() if self._frames else silence_frame()
 
@@ -85,14 +91,19 @@ class FakeMotionDevice(MotionDevice):
 
 
 class FakeSpeechToText(SpeechToText):
-    def __init__(self, transcripts: Sequence[str] = ()) -> None:
-        super().__init__()
+    def __init__(self, transcripts: Sequence[str | Exception] = ()) -> None:
+        super().__init__(max_retries=0, backoff=0.0)
         self._transcripts = deque(transcripts)
         self.transcribed: list[int] = []
 
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
         self.transcribed.append(len(frames))
-        return self._transcripts.popleft() if self._transcripts else ""
+        if not self._transcripts:
+            return ""
+        transcript = self._transcripts.popleft()
+        if isinstance(transcript, Exception):
+            raise transcript
+        return transcript
 
 
 class FakeTextToSpeech(TextToSpeech):
