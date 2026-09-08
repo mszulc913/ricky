@@ -34,7 +34,7 @@ class SpeechRenderer(Renderer):
             raise
 
     async def _speak(self, sentence: str) -> None:
-        await self._audio.drained(keep=_LOOKAHEAD_SECONDS)
+        await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
         self._audio.play(await self._tts.synthesize(sentence))
 
 
