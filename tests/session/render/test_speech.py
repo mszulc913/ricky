@@ -69,7 +69,7 @@ async def test_playback_is_awaited_before_returning() -> None:
 
     await SpeechRenderer(tts, audio).render(stream([TextDelta(content=FIRST)]))
 
-    assert audio.drains == [_LOOKAHEAD_SECONDS, 0.0]
+    assert audio.waited == [_LOOKAHEAD_SECONDS, 0.0]
 
 
 async def test_cancellation_silences_the_speaker() -> None:
@@ -84,7 +84,7 @@ async def test_cancellation_silences_the_speaker() -> None:
         await task
 
     assert audio.stops == 1
-    assert 0.0 not in audio.drains
+    assert 0.0 not in audio.waited
 
 
 async def test_synthesis_stays_within_the_lookahead_of_the_speaker() -> None:
@@ -94,7 +94,7 @@ async def test_synthesis_stays_within_the_lookahead_of_the_speaker() -> None:
     events = [TextDelta(content=f"{FIRST} {SECOND} ")]
 
     task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
-    await until(lambda: audio.drains == [_LOOKAHEAD_SECONDS])
+    await until(lambda: audio.waited == [_LOOKAHEAD_SECONDS])
 
     # the speaker is behind, so not a single sentence has been paid for yet
     assert tts.synthesized == []
@@ -113,7 +113,7 @@ async def test_a_barge_in_while_the_speaker_is_behind_wastes_no_synthesis() -> N
     events = [TextDelta(content=f"{FIRST} {SECOND} ")]
 
     task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
-    await until(lambda: audio.drains == [_LOOKAHEAD_SECONDS])
+    await until(lambda: audio.waited == [_LOOKAHEAD_SECONDS])
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

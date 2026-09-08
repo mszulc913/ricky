@@ -12,6 +12,7 @@ PCM = NDArray[np.float32]
 class AudioFrame:
     pcm: PCM
     sample_rate: int = 16000
+    # 0 is hard left, pi/2 dead ahead, pi hard right
     doa: float | None = None
 
 
@@ -25,9 +26,14 @@ class AudioDevice(ABC):
     @abstractmethod
     def stop(self) -> None: ...
 
-    # Returns once at most `keep` seconds of audio are still queued.
     @abstractmethod
-    async def drained(self, *, keep: float = 0.0) -> None: ...
+    async def wait_until_near_finish(self, seconds: float) -> None:
+        # Returns once the speaker is less than `seconds` from finishing, so a
+        # caller can queue ahead without piling up audio an interruption wastes.
+        ...
+
+    async def drained(self) -> None:
+        await self.wait_until_near_finish(0.0)
 
 
 class MotionDevice(ABC):
@@ -48,7 +54,9 @@ class MotionDevice(ABC):
     def stop_thinking(self) -> None: ...
 
     @abstractmethod
-    def look_towards(self, angle: float) -> None: ...
+    def look_towards(self, angle: float) -> None:
+        # Takes an AudioFrame.doa angle, in that same frame.
+        ...
 
     @abstractmethod
     def play(self, move: str) -> None: ...
