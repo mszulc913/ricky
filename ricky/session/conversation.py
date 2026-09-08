@@ -8,7 +8,7 @@ from typing import Self
 from ricky.config import SessionConfig
 from ricky.llm.agent import Agent
 from ricky.llm.history import History
-from ricky.llm.types import EndSession, Message, Text, TurnEvent
+from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
 from ricky.session.render import Renderer
@@ -65,8 +65,7 @@ class Conversation:
     def submit(self, text: str) -> None:
         self.interrupt()
         self.wake()
-        self._history.add_message(Message(role="user", content=[Text(content=text)]))
-        self._response = asyncio.create_task(self._respond(self._draining))
+        self._response = asyncio.create_task(self._respond(text, self._draining))
 
     def interrupt(self) -> None:
         if self._response is None or self._response.done():
@@ -118,16 +117,22 @@ class Conversation:
                 self._close_session()
                 return
 
-    async def _respond(self, draining: asyncio.Task[None] | None) -> None:
+    async def _respond(self, text: str, draining: asyncio.Task[None] | None) -> None:
         if draining is not None:
             await draining
 
-        turn = Turn(self._agent.turn())
+        events = self._agent.turn(text)
+        turn = Turn(events)
         try:
             await self._renderer.render(turn)
         except Exception:
             logger.exception("response failed")
             return
+        finally:
+            # An `async for` left early does not close what it was iterating, so the
+            # generator stays parked at its yield until the loop finalizes it at some
+            # later tick. Closing it here keeps that teardown inside the turn.
+            await events.aclose()
 
         if turn.ended_session:
             self._close_session()

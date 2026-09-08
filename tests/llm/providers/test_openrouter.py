@@ -26,8 +26,8 @@ from ricky.llm.types import (
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
-USER = Message(role="user", content=[Text("hi")])
-REQUEST = Request([USER])
+USER_MESSAGE = Message(role="user", content=[Text("hi")])
+REQUEST = Request([USER_MESSAGE])
 
 
 def chunk(delta: dict[str, Any], *, finish_reason: str | None = None) -> dict[str, Any]:
@@ -274,7 +274,7 @@ async def test_tool_message_without_call_id_is_rejected(harness: Harness) -> Non
 
 
 async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -> None:
-    request = Request([USER], [Move(["nod"])], tool_choice="auto")
+    request = Request([USER_MESSAGE], [Move(["nod"])], tool_choice="auto")
 
     await harness.collect(request)
 
@@ -303,7 +303,7 @@ async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -
 
 
 async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None:
-    request = Request([USER], tool_choice="none")
+    request = Request([USER_MESSAGE], tool_choice="none")
 
     await harness.collect(request)
 
@@ -352,7 +352,7 @@ async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None
 async def test_reasoning_params(
     harness: Harness, reasoning: Reasoning | None, expected: dict[str, Any] | None
 ) -> None:
-    await harness.collect(Request([USER], reasoning=reasoning))
+    await harness.collect(Request([USER_MESSAGE], reasoning=reasoning))
 
     assert harness.requests[0].payload.get("reasoning") == expected
 

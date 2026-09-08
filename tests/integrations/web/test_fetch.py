@@ -12,7 +12,7 @@ PAGE = Page(
 )
 
 
-class ScriptedPageFetcher(PageFetcher):
+class FakeScriptedPageFetcher(PageFetcher):
     def __init__(
         self,
         attempts: Sequence[Exception | Page],
@@ -35,7 +35,7 @@ class ScriptedPageFetcher(PageFetcher):
 
 
 async def test_page_is_returned_unchanged() -> None:
-    fetcher = ScriptedPageFetcher([PAGE])
+    fetcher = FakeScriptedPageFetcher([PAGE])
 
     page = await fetcher.fetch("https://pollen-robotics.com/reachy-mini/", 1_000)
 
@@ -53,7 +53,7 @@ async def test_page_is_returned_unchanged() -> None:
 )
 async def test_fetch_caps_the_page_text(length: int, expected_length: int, truncated: bool) -> None:
     page = Page(url="https://example.com/", title="Example", text="x" * length)
-    fetcher = ScriptedPageFetcher([page])
+    fetcher = FakeScriptedPageFetcher([page])
 
     result = await fetcher.fetch("https://example.com/", 8)
 
@@ -66,7 +66,7 @@ async def test_fetch_caps_the_page_text(length: int, expected_length: int, trunc
 
 
 async def test_retryable_error_is_retried_until_success() -> None:
-    fetcher = ScriptedPageFetcher([RetryableFetchError("timeout"), PAGE])
+    fetcher = FakeScriptedPageFetcher([RetryableFetchError("timeout"), PAGE])
 
     page = await fetcher.fetch("https://pollen-robotics.com/reachy-mini/", 1_000)
 
@@ -75,16 +75,16 @@ async def test_retryable_error_is_retried_until_success() -> None:
 
 
 async def test_terminal_error_is_not_retried() -> None:
-    fetcher = ScriptedPageFetcher([FetchError("unsupported url")])
+    fetcher = FakeScriptedPageFetcher([FetchError("unsupported url")])
 
-    with pytest.raises(FetchError, match="ScriptedPageFetcher request failed: unsupported url"):
+    with pytest.raises(FetchError, match="FakeScriptedPageFetcher request failed: unsupported url"):
         await fetcher.fetch("https://example.com/", 1_000)
 
     assert len(fetcher.urls) == 1
 
 
 async def test_exhausted_retries_raise() -> None:
-    fetcher = ScriptedPageFetcher([RetryableFetchError("timeout")], max_retries=2)
+    fetcher = FakeScriptedPageFetcher([RetryableFetchError("timeout")], max_retries=2)
 
     with pytest.raises(FetchError, match="request failed"):
         await fetcher.fetch("https://example.com/", 1_000)

@@ -19,7 +19,7 @@ RESULTS = [
 ]
 
 
-class ScriptedSearchEngine(SearchEngine):
+class FakeScriptedSearchEngine(SearchEngine):
     def __init__(
         self,
         attempts: Sequence[Exception | list[SearchResult]],
@@ -42,7 +42,7 @@ class ScriptedSearchEngine(SearchEngine):
 
 
 async def test_results_are_returned_unchanged() -> None:
-    engine = ScriptedSearchEngine([RESULTS])
+    engine = FakeScriptedSearchEngine([RESULTS])
 
     results = await engine.search("reachy mini")
 
@@ -51,7 +51,7 @@ async def test_results_are_returned_unchanged() -> None:
 
 
 async def test_blank_query_skips_the_request() -> None:
-    engine = ScriptedSearchEngine([RESULTS])
+    engine = FakeScriptedSearchEngine([RESULTS])
 
     results = await engine.search("   ")
 
@@ -60,7 +60,7 @@ async def test_blank_query_skips_the_request() -> None:
 
 
 async def test_retryable_error_is_retried_until_success() -> None:
-    engine = ScriptedSearchEngine([RetryableSearchError("overloaded"), RESULTS])
+    engine = FakeScriptedSearchEngine([RetryableSearchError("overloaded"), RESULTS])
 
     results = await engine.search("reachy mini")
 
@@ -69,16 +69,16 @@ async def test_retryable_error_is_retried_until_success() -> None:
 
 
 async def test_terminal_error_is_not_retried() -> None:
-    engine = ScriptedSearchEngine([SearchError("bad request")])
+    engine = FakeScriptedSearchEngine([SearchError("bad request")])
 
-    with pytest.raises(SearchError, match="ScriptedSearchEngine request failed: bad request"):
+    with pytest.raises(SearchError, match="FakeScriptedSearchEngine request failed: bad request"):
         await engine.search("reachy mini")
 
     assert len(engine.queries) == 1
 
 
 async def test_exhausted_retries_raise() -> None:
-    engine = ScriptedSearchEngine([RetryableSearchError("overloaded")], max_retries=2)
+    engine = FakeScriptedSearchEngine([RetryableSearchError("overloaded")], max_retries=2)
 
     with pytest.raises(SearchError, match="request failed"):
         await engine.search("reachy mini")

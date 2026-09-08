@@ -1,6 +1,6 @@
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Self, get_args, get_origin
@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
+from ricky.llm.history import UrlAllowlist
 from ricky.llm.types import Effect, EndSession, PerformMove
 
 # A fetched page stays in the conversation history for every later turn, so one huge
@@ -138,18 +139,6 @@ class Weather(Tool[WeatherArgs]):
         raise NotImplementedError
 
 
-# TODO: move it to History
-class UrlAllowlist:
-    def __init__(self, urls: Iterable[str] = ()) -> None:
-        self._urls = {url for url in urls if url}
-
-    def add(self, urls: Iterable[str]) -> None:
-        self._urls.update(url for url in urls if url)
-
-    def allows(self, url: str) -> bool:
-        return url in self._urls
-
-
 class WebSearchArgs(ToolArgs):
     query: str
 
@@ -157,9 +146,8 @@ class WebSearchArgs(ToolArgs):
 class WebSearch(Tool[WebSearchArgs]):
     name = "web_search"
 
-    def __init__(self, engine: SearchEngine, allowlist: UrlAllowlist) -> None:
+    def __init__(self, engine: SearchEngine) -> None:
         self._engine = engine
-        self._allowlist = allowlist
 
     @property
     def description(self) -> str:
@@ -173,7 +161,6 @@ class WebSearch(Tool[WebSearchArgs]):
             results = await self._engine.search(args.query)
         except SearchError as e:
             return ToolResult.error(f"Search failed: {e}")
-        self._allowlist.add(result.url for result in results)
         return ToolResult(json.dumps({"results": [asdict(result) for result in results]}))
 
 
@@ -217,7 +204,7 @@ class WebFetch(Tool[WebFetchArgs]):
         )
 
 
-def _get_args_type(tool_cls: type) -> type[ToolArgs]:
+def _get_args_type[ArgsT: ToolArgs](tool_cls: type[Tool[ArgsT]]) -> type[ArgsT]:
     for base in tool_cls.__mro__:
         for orig_base in getattr(base, "__orig_bases__", ()):
             if get_origin(orig_base) is Tool:

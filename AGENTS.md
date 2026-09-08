@@ -26,7 +26,7 @@ Do not commit your changes.
 
 - Write modern, idiomatic Python: `list` instead of `List`, `match` statements where they read better than an `if`/`elif` chain, `pathlib` instead of `os.path`.
 - Annotate function signatures, but not variables, unless the annotation improves readability.
-- Do not write docstrings or comments that restate the code. Comment only what the code cannot say itself: a hidden constraint, a non-obvious invariant, or a workaround for a specific bug.
+- Do not add comments to code unless asked.
 - Order each file top to bottom: public API first, private helpers below.
 - Keep related things together: similar items sit next to each other and every row in the block follows the same shape, so adding one more does not add cognitive load. A trailing comma forces one item per line; if ruff would still reformat only some rows of a uniform block (e.g., wrap long lines inconsistently), suppress it with `# fmt: off`.
 - Get loggers from `ricky.logging`: `logger = get_logger()` at module level, never `structlog.get_logger()` directly. Pass context as keyword arguments rather than interpolating it into the message.

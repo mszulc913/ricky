@@ -11,7 +11,6 @@ from ricky.llm.tools import (
     CurrentTime,
     Move,
     Sleep,
-    UrlAllowlist,
     Weather,
     WebFetch,
     WebSearch,
@@ -45,14 +44,13 @@ class Assistant:
         vad: VAD,
     ) -> None:
         self._history = History()
-        allowlist = UrlAllowlist()
         self._agent = Agent(
             completion,
             self._history,
             [
                 Move(list(motion.moves)),
-                WebSearch(search, allowlist),
-                WebFetch(fetch, allowlist),
+                WebSearch(search),
+                WebFetch(fetch, self._history.urls),
                 Weather(),
                 CurrentTime(config.timezone),
                 Sleep(),

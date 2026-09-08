@@ -17,7 +17,6 @@ from ricky.llm.types import (
     Event,
     Image,
     Message,
-    Text,
     TextDelta,
     Thinking,
     ThinkingDelta,
@@ -219,7 +218,7 @@ def _convert_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
 
 
 def _convert_plain_message(message: Message) -> dict[str, Any]:
-    text = _text_content(message)
+    text = message.text
     images = [block for block in message.content if isinstance(block, Image)]
     if message.role != "user" or not images:
         return {"role": message.role, "content": text}
@@ -234,7 +233,7 @@ def _convert_plain_message(message: Message) -> dict[str, Any]:
 
 
 def _convert_assistant(message: Message) -> dict[str, Any] | None:
-    text = _text_content(message)
+    text = message.text
     tool_calls = [block for block in message.content if isinstance(block, ToolCall)]
     thinking = [block for block in message.content if isinstance(block, Thinking)]
     if not text and not tool_calls and not thinking:
@@ -262,13 +261,13 @@ def _convert_assistant(message: Message) -> dict[str, Any] | None:
 
 def _convert_tool_message(message: Message) -> dict[str, Any]:
     if message.tool_call_id is None:
-        raise ValueError(f"tool message is missing tool_call_id: {_text_content(message)!r}")
+        raise ValueError(f"tool message is missing tool_call_id: {message.text!r}")
     if any(isinstance(block, Image) for block in message.content):
         logger.warning("dropping image blocks in tool result message")
     return {
         "role": "tool",
         "tool_call_id": message.tool_call_id,
-        "content": _text_content(message),
+        "content": message.text,
     }
 
 
@@ -279,10 +278,6 @@ def _reasoning_detail(thinking: Thinking) -> dict[str, Any]:
     if thinking.format:
         detail["format"] = thinking.format
     return detail
-
-
-def _text_content(message: Message) -> str:
-    return "".join(block.content for block in message.content if isinstance(block, Text))
 
 
 def _convert_tools(tools: Sequence[Tool]) -> list[dict[str, Any]]:

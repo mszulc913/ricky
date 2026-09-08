@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterable, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterable, Sequence
+from dataclasses import dataclass
 
 import pytest
 
@@ -16,47 +17,32 @@ from tests.helpers import until
 TIMEOUT = 0.05
 
 
+RECORDED_ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="recorded")])
+
+
 class FakeAgent(Agent):
     def __init__(self, turns: Sequence[Sequence[TurnEvent]] = ()) -> None:
         self._turns = deque(turns)
-        self.turn_count = 0
+        self.texts: list[str] = []
+        self.closed = 0
 
-    async def turn(self) -> AsyncIterator[TurnEvent]:
-        self.turn_count += 1
+    async def turn(self, text: str) -> AsyncGenerator[TurnEvent]:
+        self.texts.append(text)
         events = self._turns.popleft() if self._turns else ()
-        for event in events:
-            yield event
-
-
-class FakeHistory(History):
-    def __init__(self) -> None:
-        self.added: list[Message] = []
-        self.sessions_started = 0
-        self.sessions_closed = 0
-
-    @property
-    def user_texts(self) -> list[str]:
-        return [
-            block.content
-            for message in self.added
-            if message.role == "user"
-            for block in message.content
-            if isinstance(block, Text)
-        ]
-
-    def add_message(self, message: Message) -> None:
-        self.added.append(message)
-
-    def start_session(self) -> None:
-        self.sessions_started += 1
-
-    def close_session(self) -> None:
-        self.sessions_closed += 1
+        try:
+            for event in events:
+                yield event
+        except GeneratorExit:
+            self.closed += 1
+            raise
 
 
 class FakeRenderer(Renderer):
-    def __init__(self, blockers: Sequence[asyncio.Event | None] = ()) -> None:
+    def __init__(
+        self, blockers: Sequence[asyncio.Event | None] = (), *, stop_after: int | None = None
+    ) -> None:
         self.blockers = deque(blockers)
+        self.stop_after = stop_after
         self.rendered: list[AsyncIterable[TurnEvent]] = []
         self.received: list[TurnEvent] = []
         self.cancelled: list[AsyncIterable[TurnEvent]] = []
@@ -69,10 +55,14 @@ class FakeRenderer(Renderer):
         self.calls.append("start")
         blocker = self.blockers.popleft() if self.blockers else None
         try:
-            if self.failure is not None:
-                raise self.failure
             async for event in events:
                 self.received.append(event)
+                if self.stop_after is not None and len(self.received) >= self.stop_after:
+                    break
+            # after the events, not before: a renderer that dies without ever reading
+            # the turn is not a failure shape the broadcast can produce
+            if self.failure is not None:
+                raise self.failure
             if blocker is not None:
                 await blocker.wait()
         except asyncio.CancelledError:
@@ -88,15 +78,25 @@ class FakeRenderer(Renderer):
         self.calls.append("done")
 
 
+@dataclass
+class Harness:
+    conversation: Conversation
+    agent: FakeAgent
+    history: History
+    renderer: FakeRenderer
+    motion: FakeMotionDevice
+
+
 def build(
     turns: Sequence[Sequence[TurnEvent]] = (),
     blockers: Sequence[asyncio.Event | None] = (),
     timeout: float = TIMEOUT,
     grace: float = TIMEOUT,
-) -> tuple[Conversation, FakeAgent, FakeHistory, FakeRenderer, FakeMotionDevice]:
+    stop_after: int | None = None,
+) -> Harness:
     agent = FakeAgent(turns)
-    history = FakeHistory()
-    renderer = FakeRenderer(blockers)
+    history = History(system_prompt="")
+    renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
     conversation = Conversation(
         agent,
@@ -105,219 +105,235 @@ def build(
         motion,
         config=SessionConfig(timeout=timeout, turn_grace=grace),
     )
-    return conversation, agent, history, renderer, motion
+    return Harness(conversation, agent, history, renderer, motion)
 
 
 async def test_new_conversation_is_idle() -> None:
-    conversation, *_ = build()
+    harness = build()
 
-    assert conversation.state is ConversationState.IDLE
+    assert harness.conversation.state is ConversationState.IDLE
 
 
-async def test_wake_starts_session_once() -> None:
-    conversation, _, history, _, motion = build()
+async def test_waking_an_open_session_does_not_restart_it() -> None:
+    harness = build()
 
-    conversation.wake()
-    conversation.wake()
+    harness.conversation.wake()
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    harness.conversation.wake()
 
-    assert conversation.state is ConversationState.LISTENING
-    assert motion.awake
-    assert history.sessions_started == 1
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.motion.awake
+    assert harness.history.messages() == (RECORDED_ASSISTANT_MESSAGE,)
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_keep_alive_without_session_is_ignored() -> None:
-    conversation, _, history, _, motion = build()
+    harness = build()
 
-    conversation.keep_alive()
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    harness.conversation.keep_alive()
 
-    assert conversation.state is ConversationState.IDLE
-    assert not motion.awake
-    assert history.sessions_started == 0
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.history.messages() == (RECORDED_ASSISTANT_MESSAGE,)
 
 
 async def test_submit_runs_agent_turn_and_returns_to_listening() -> None:
-    conversation, agent, history, renderer, motion = build()
+    harness = build()
 
-    conversation.submit("hello")
-    await until(lambda: conversation.state is ConversationState.LISTENING)
+    harness.conversation.submit("hello")
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
-    assert agent.turn_count == 1
-    assert history.user_texts == ["hello"]
-    assert history.sessions_started == 1
-    assert motion.awake
-    assert len(renderer.rendered) == 1
+    assert harness.agent.texts == ["hello"]
+    assert harness.motion.awake
+    assert len(harness.renderer.rendered) == 1
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_state_is_responding_while_render_in_flight() -> None:
     release = asyncio.Event()
-    conversation, *_ = build(blockers=[release])
+    harness = build(blockers=[release])
 
-    conversation.submit("hello")
+    harness.conversation.submit("hello")
 
-    assert conversation.state is ConversationState.RESPONDING
+    assert harness.conversation.state is ConversationState.RESPONDING
 
     release.set()
-    await until(lambda: conversation.state is ConversationState.LISTENING)
-    await conversation.aclose()
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
+    await harness.conversation.aclose()
 
 
 async def test_interrupt_cancels_in_flight_render() -> None:
-    conversation, _, _, renderer, _ = build(blockers=[asyncio.Event()])
+    harness = build(blockers=[asyncio.Event()])
 
-    conversation.submit("hello")
-    await until(lambda: renderer.calls == ["start"])
-    conversation.interrupt()
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.interrupt()
 
-    assert conversation.state is ConversationState.LISTENING
-    await until(lambda: len(renderer.cancelled) == 1)
+    assert harness.conversation.state is ConversationState.LISTENING
+    await until(lambda: len(harness.renderer.cancelled) == 1)
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_submit_after_interrupt_starts_a_new_render() -> None:
-    conversation, _, history, renderer, _ = build(blockers=[asyncio.Event()])
+    harness = build(blockers=[asyncio.Event()])
 
-    conversation.submit("first")
-    await until(lambda: renderer.calls == ["start"])
-    conversation.interrupt()
-    conversation.submit("second")
-    await until(lambda: conversation.state is ConversationState.LISTENING)
+    harness.conversation.submit("first")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.interrupt()
+    harness.conversation.submit("second")
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
-    assert history.user_texts == ["first", "second"]
-    assert len(renderer.rendered) == 2
+    assert harness.agent.texts == ["first", "second"]
+    assert len(harness.renderer.rendered) == 2
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_renders_are_serialized_across_repeated_interrupts() -> None:
-    conversation, _, _, renderer, _ = build(blockers=[asyncio.Event(), asyncio.Event()])
+    harness = build(blockers=[asyncio.Event(), asyncio.Event()])
 
-    conversation.submit("first")
-    await until(lambda: renderer.calls == ["start"])
-    conversation.interrupt()
-    conversation.submit("second")
-    await until(lambda: renderer.calls == ["start", "cancelled", "start"])
-    conversation.interrupt()
-    conversation.submit("third")
-    await until(lambda: conversation.state is ConversationState.LISTENING)
+    harness.conversation.submit("first")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.interrupt()
+    harness.conversation.submit("second")
+    await until(lambda: harness.renderer.calls == ["start", "cancelled", "start"])
+    harness.conversation.interrupt()
+    harness.conversation.submit("third")
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
-    assert renderer.calls == ["start", "cancelled", "start", "cancelled", "start", "done"]
+    assert harness.renderer.calls == ["start", "cancelled", "start", "cancelled", "start", "done"]
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_interrupt_without_response_in_flight_is_ignored() -> None:
-    conversation, _, _, _, motion = build()
+    harness = build()
 
-    conversation.wake()
-    conversation.interrupt()
+    harness.conversation.wake()
+    harness.conversation.interrupt()
 
-    assert conversation.state is ConversationState.LISTENING
-    assert motion.awake
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.motion.awake
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_session_expires_after_timeout() -> None:
-    conversation, _, history, _, motion = build()
+    harness = build()
 
-    conversation.wake()
-    await until(lambda: conversation.state is ConversationState.IDLE)
+    harness.conversation.wake()
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
-    assert not motion.awake
-    assert history.sessions_closed == 1
+    assert not harness.motion.awake
+    assert harness.history.messages() == ()
 
 
 async def test_keep_alive_extends_deadline() -> None:
-    conversation, *_ = build(timeout=10 * TIMEOUT)
+    harness = build(timeout=10 * TIMEOUT)
 
-    conversation.wake()
+    harness.conversation.wake()
     await asyncio.sleep(4 * TIMEOUT)
-    conversation.keep_alive()
+    harness.conversation.keep_alive()
     await asyncio.sleep(4 * TIMEOUT)
 
-    assert conversation.state is ConversationState.LISTENING
+    assert harness.conversation.state is ConversationState.LISTENING
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_expiry_waits_for_in_flight_response() -> None:
     release = asyncio.Event()
-    conversation, *_ = build(blockers=[release], grace=10 * TIMEOUT)
+    harness = build(blockers=[release], grace=10 * TIMEOUT)
 
-    conversation.submit("hello")
+    harness.conversation.submit("hello")
     await asyncio.sleep(4 * TIMEOUT)
 
-    assert conversation.state is ConversationState.RESPONDING
+    assert harness.conversation.state is ConversationState.RESPONDING
 
     release.set()
-    await until(lambda: conversation.state is ConversationState.LISTENING)
-    await conversation.aclose()
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
+    await harness.conversation.aclose()
 
 
 async def test_expiry_force_closes_hung_response() -> None:
-    conversation, _, history, renderer, motion = build(
-        blockers=[asyncio.Event()], grace=2 * TIMEOUT
-    )
+    harness = build(blockers=[asyncio.Event()], grace=2 * TIMEOUT)
 
-    conversation.submit("hello")
-    await until(lambda: conversation.state is ConversationState.RESPONDING)
-    await until(lambda: conversation.state is ConversationState.IDLE)
+    harness.conversation.submit("hello")
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.conversation.state is ConversationState.RESPONDING)
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
-    assert not motion.awake
-    assert history.sessions_closed == 1
-    await until(lambda: len(renderer.cancelled) == 1)
+    assert not harness.motion.awake
+    assert harness.history.messages() == ()
+    await until(lambda: len(harness.renderer.cancelled) == 1)
 
 
 async def test_close_cancels_in_flight_render_and_closes_session() -> None:
-    conversation, _, history, renderer, motion = build(blockers=[asyncio.Event()])
+    harness = build(blockers=[asyncio.Event()])
 
-    conversation.submit("hello")
-    await until(lambda: renderer.calls == ["start"])
-    await conversation.aclose()
+    harness.conversation.submit("hello")
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.renderer.calls == ["start"])
+    await harness.conversation.aclose()
 
-    assert conversation.state is ConversationState.IDLE
-    assert not motion.awake
-    assert history.sessions_closed == 1
-    assert renderer.calls == ["start", "cancelled"]
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.history.messages() == ()
+    assert harness.renderer.calls == ["start", "cancelled"]
 
 
 async def test_context_manager_closes_the_session() -> None:
-    conversation, _, history, _, motion = build()
+    harness = build()
 
-    conversation.wake()
-    async with conversation:
+    harness.conversation.wake()
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    async with harness.conversation:
         pass
 
-    assert conversation.state is ConversationState.IDLE
-    assert not motion.awake
-    assert history.sessions_closed == 1
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.history.messages() == ()
 
 
 async def test_ended_session_turn_closes_session() -> None:
-    conversation, _, history, _, motion = build(turns=[[EndSession()]])
+    harness = build(turns=[[EndSession()]])
 
-    conversation.submit("go to sleep")
-    await until(lambda: conversation.state is ConversationState.IDLE)
-    await conversation.aclose()
+    harness.conversation.submit("go to sleep")
+    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+    await harness.conversation.aclose()
 
-    assert not motion.awake
-    assert history.sessions_started == 1
-    assert history.sessions_closed == 1
+    assert not harness.motion.awake
+    assert harness.agent.texts == ["go to sleep"]
+    assert harness.history.messages() == ()
+
+
+async def test_a_turn_the_renderer_stopped_reading_is_closed() -> None:
+    events = [TextDelta(content="one"), TextDelta(content="two")]
+    harness = build(turns=[events], stop_after=1)
+
+    harness.conversation.submit("hello")
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
+
+    assert harness.renderer.received == [TextDelta(content="one")]
+    assert harness.agent.closed == 1
+
+    await harness.conversation.aclose()
 
 
 async def test_end_session_reaches_the_renderer() -> None:
     events = [TextDelta(content="bye"), EndSession()]
-    conversation, _, _, renderer, _ = build(turns=[events])
+    harness = build(turns=[events])
 
-    conversation.submit("go to sleep")
-    await until(lambda: conversation.state is ConversationState.IDLE)
+    harness.conversation.submit("go to sleep")
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
-    assert renderer.received == events
+    assert harness.renderer.received == events
 
 
 @pytest.mark.parametrize(
@@ -328,33 +344,33 @@ async def test_end_session_reaches_the_renderer() -> None:
     ],
 )
 async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
-    conversation, _, history, renderer, motion = build()
-    renderer.failure = failure
+    harness = build()
+    harness.renderer.failure = failure
 
-    conversation.submit("hello")
-    await until(lambda: conversation.state is ConversationState.LISTENING)
+    harness.conversation.submit("hello")
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
-    assert motion.awake
+    assert harness.motion.awake
 
-    renderer.failure = None
-    conversation.submit("again")
-    await until(lambda: len(renderer.rendered) == 2)
+    harness.renderer.failure = None
+    harness.conversation.submit("again")
+    await until(lambda: len(harness.renderer.rendered) == 2)
 
-    assert history.user_texts == ["hello", "again"]
+    assert harness.agent.texts == ["hello", "again"]
 
-    await conversation.aclose()
+    await harness.conversation.aclose()
 
 
 async def test_interrupt_during_render_failure_is_contained() -> None:
-    conversation, _, _, renderer, _ = build(blockers=[asyncio.Event()])
-    renderer.cancel_failure = RuntimeError("tts failed")
+    harness = build(blockers=[asyncio.Event()])
+    harness.renderer.cancel_failure = RuntimeError("tts failed")
 
-    conversation.submit("hello")
-    await until(lambda: renderer.calls == ["start"])
-    conversation.interrupt()
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.interrupt()
 
-    await until(lambda: len(renderer.cancelled) == 1)
+    await until(lambda: len(harness.renderer.cancelled) == 1)
 
-    assert conversation.state is ConversationState.LISTENING
+    assert harness.conversation.state is ConversationState.LISTENING
     # the mixed CancelledError/failure group must not escape through the drain task
-    await conversation.aclose()
+    await harness.conversation.aclose()

@@ -44,11 +44,18 @@ Block = Thinking | Text | ToolCall | Image
 Delta = ThinkingDelta | TextDelta
 
 
+Role = Literal["system", "developer", "user", "assistant", "tool"]
+
+
 @dataclass(frozen=True)
 class Message:
-    role: Literal["system", "developer", "user", "assistant", "tool"]
+    role: Role
     content: list[Block]
     tool_call_id: str | None = None
+
+    @property
+    def text(self) -> str:
+        return "".join(block.content for block in self.content if isinstance(block, Text))
 
 
 @dataclass(frozen=True)

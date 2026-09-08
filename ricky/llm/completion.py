@@ -53,7 +53,7 @@ class CompletionStream:
 
     @property
     def message(self) -> Message:
-        return Message(role="assistant", content=list(self._blocks))
+        return Message(role="assistant", content=[*self._blocks, *self._open_block()])
 
     @property
     def usage(self) -> Usage | None:
@@ -83,23 +83,33 @@ class CompletionStream:
                     yield event
         self._flush()
 
+    def _open_block(self) -> list[Thinking | Text]:
+        if self._thinking:
+            return [
+                Thinking(
+                    content="".join(self._thinking),
+                    signature=self._signature,
+                    format=self._format,
+                )
+            ]
+        if self._text:
+            return [Text(content="".join(self._text))]
+        return []
+
     def _flush(self) -> None:
         self._close_thinking()
         self._close_text()
 
     def _close_thinking(self) -> None:
         if self._thinking:
-            block = Thinking(
-                content="".join(self._thinking), signature=self._signature, format=self._format
-            )
-            self._blocks.append(block)
+            self._blocks.extend(self._open_block())
             self._thinking = []
         self._signature = None
         self._format = None
 
     def _close_text(self) -> None:
         if self._text:
-            self._blocks.append(Text(content="".join(self._text)))
+            self._blocks.extend(self._open_block())
             self._text = []
             # A signature sent after the text it belongs to must not leak into
             # the next thinking block.
