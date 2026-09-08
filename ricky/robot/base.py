@@ -15,6 +15,10 @@ class AudioFrame:
     # 0 is hard left, pi/2 dead ahead, pi hard right
     doa: float | None = None
 
+    @property
+    def duration(self) -> float:
+        return len(self.pcm) / self.sample_rate
+
 
 class AudioDevice(ABC):
     @abstractmethod

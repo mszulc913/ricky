@@ -33,7 +33,7 @@ class RickyApp(ReachyMiniApp):
         super().__init__(running_on_wireless)
 
     def run(self, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
-        logger.info("starting ricky", api_url=self.config.api_url, model=self.config.model)
+        logger.info("starting ricky", api_url=self.config.api.url, model=self.config.llm.model)
         asyncio.run(_serve(self.config, reachy_mini, stop_event))
 
 
@@ -81,7 +81,7 @@ async def _stopped(stop_event: threading.Event) -> None:
 
 
 def _build_completion(config: Config) -> Completion:
-    return OpenRouterCompletion(config.api_key, config.model, base_url=config.api_url)
+    return OpenRouterCompletion(config.api.key, config.llm.model, base_url=config.api.url)
 
 
 def _build_audio(reachy_mini: ReachyMini) -> AudioDevice:
@@ -93,24 +93,24 @@ def _build_motion(reachy_mini: ReachyMini) -> MotionDevice:
 
 
 def _build_stt(config: Config) -> SpeechToText:
-    return OpenRouterSpeechToText(config.api_key, config.stt_model, base_url=config.api_url)
+    return OpenRouterSpeechToText(config.api.key, config.stt.model, base_url=config.api.url)
 
 
 def _build_search(config: Config) -> SearchEngine:
-    match config.search_provider:
-        case "exa" if config.exa_api_key:
-            return ExaSearchEngine(config.exa_api_key, max_results=config.search_max_results)
+    match config.web.search_provider:
+        case "exa" if config.web.exa_api_key:
+            return ExaSearchEngine(config.web.exa_api_key, max_results=config.web.max_results)
         case "exa":
             logger.warning("exa search selected without an api key", fallback="ddgs")
-            return DdgsSearchEngine(max_results=config.search_max_results)
+            return DdgsSearchEngine(max_results=config.web.max_results)
         case _:
-            return DdgsSearchEngine(max_results=config.search_max_results)
+            return DdgsSearchEngine(max_results=config.web.max_results)
 
 
 def _build_fetch(config: Config) -> PageFetcher:
-    match config.fetch_provider:
-        case "exa" if config.exa_api_key:
-            return ExaPageFetcher(config.exa_api_key)
+    match config.web.fetch_provider:
+        case "exa" if config.web.exa_api_key:
+            return ExaPageFetcher(config.web.exa_api_key)
         case "exa":
             logger.warning("exa fetch selected without an api key", fallback="ddgs")
             return DdgsPageFetcher()
@@ -120,13 +120,13 @@ def _build_fetch(config: Config) -> PageFetcher:
 
 def _build_tts(config: Config) -> TextToSpeech:
     return OpenRouterTextToSpeech(
-        config.api_key,
-        config.tts_voice,
-        config.tts_model,
-        config.tts_sample_rate,
-        base_url=config.api_url,
+        config.api.key,
+        config.tts.voice,
+        config.tts.model,
+        config.tts.sample_rate,
+        base_url=config.api.url,
     )
 
 
 def _build_vad(config: Config) -> VAD:
-    return SileroVAD(threshold=config.vad_threshold)
+    return SileroVAD(threshold=config.voice.vad_threshold)

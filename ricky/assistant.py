@@ -57,7 +57,7 @@ class Assistant:
                 CurrentTime(config.timezone),
                 Sleep(),
             ],
-            max_iterations=config.max_iterations,
+            max_iterations=config.llm.max_iterations,
         )
         self._renderer = BroadcastRenderer(
             [
@@ -71,8 +71,7 @@ class Assistant:
             self._history,
             self._renderer,
             motion,
-            session_timeout=config.session_timeout,
-            turn_grace=config.turn_grace,
+            config=config.session,
         )
         self._voice = VoiceInput(
             audio,
@@ -81,9 +80,10 @@ class Assistant:
             motion,
             self._conversation,
             wake_words=WakeWords(
-                list(config.wake_word_phrases),
-                min_remainder_len=config.wake_min_remainder_len,
+                list(config.voice.wake_phrases),
+                min_remainder_len=config.voice.wake_min_remainder_len,
             ),
+            config=config.voice,
         )
 
     async def run(self) -> None:
