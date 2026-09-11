@@ -7,6 +7,7 @@ from typing import Self
 
 from ricky.config import SessionConfig
 from ricky.llm.agent import Agent
+from ricky.llm.completion import CompletionError
 from ricky.llm.history import History
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
@@ -86,6 +87,10 @@ class Conversation:
         if self._deadline is not None:
             self._extend()
 
+    async def wait_until_responded(self) -> None:
+        if self._response is not None:
+            await asyncio.wait({self._response})
+
     async def __aenter__(self) -> Self:
         return self
 
@@ -125,8 +130,8 @@ class Conversation:
         turn = Turn(events)
         try:
             await self._renderer.render(turn)
-        except Exception:
-            logger.exception("response failed")
+        except Exception as error:
+            _log_failed_response(error)
             return
         finally:
             # An `async for` left early does not close what it was iterating, so the
@@ -167,3 +172,20 @@ class Conversation:
         self._motion.sleep()
         self._history.close_session()
         self._deadline = None
+
+
+def _log_failed_response(error: BaseException) -> None:
+    # A provider that refused the request says everything in its message; a traceback
+    # would only bury it. Anything else is a bug and keeps the full one.
+    causes = _flatten(error)
+    if all(isinstance(cause, CompletionError) for cause in causes):
+        logger.error("response failed", error="; ".join(str(cause) for cause in causes))
+    else:
+        logger.error("response failed", exc_info=error)
+
+
+# The renderers run in a TaskGroup, so whatever failed the turn arrives wrapped.
+def _flatten(error: BaseException) -> list[BaseException]:
+    if isinstance(error, BaseExceptionGroup):
+        return [cause for nested in error.exceptions for cause in _flatten(nested)]
+    return [error]

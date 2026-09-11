@@ -4,9 +4,11 @@ from collections.abc import AsyncGenerator, AsyncIterable, Sequence
 from dataclasses import dataclass
 
 import pytest
+from structlog.testing import capture_logs
 
 from ricky.config import SessionConfig
 from ricky.llm.agent import Agent
+from ricky.llm.completion import CompletionError
 from ricky.llm.history import History
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
 from ricky.session.conversation import Conversation, ConversationState
@@ -193,6 +195,20 @@ async def test_submit_after_interrupt_starts_a_new_render() -> None:
     await harness.conversation.aclose()
 
 
+async def test_submitting_during_a_response_cuts_it_off() -> None:
+    harness = build(blockers=[asyncio.Event()])
+
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.submit("actually, wait")
+    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
+
+    assert harness.renderer.calls == ["start", "cancelled", "start", "done"]
+    assert harness.agent.texts == ["hello", "actually, wait"]
+
+    await harness.conversation.aclose()
+
+
 async def test_renders_are_serialized_across_repeated_interrupts() -> None:
     harness = build(blockers=[asyncio.Event(), asyncio.Event()])
 
@@ -361,6 +377,48 @@ async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
     await harness.conversation.aclose()
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        CompletionError("OpenRouterCompletion request failed: status 400"),
+        ExceptionGroup(
+            "render", [CompletionError("OpenRouterCompletion request failed: status 400")]
+        ),
+    ],
+)
+async def test_a_refused_request_is_logged_as_its_message_alone(failure: Exception) -> None:
+    harness = build()
+    harness.renderer.failure = failure
+
+    harness.conversation.submit("hello")
+    with capture_logs() as logs:
+        await harness.conversation.wait_until_responded()
+
+    assert logs == [
+        {
+            "event": "response failed",
+            "log_level": "error",
+            "error": "OpenRouterCompletion request failed: status 400",
+        }
+    ]
+
+    await harness.conversation.aclose()
+
+
+async def test_an_unexpected_failure_is_logged_with_its_traceback() -> None:
+    harness = build()
+    failure = RuntimeError("render failed")
+    harness.renderer.failure = failure
+
+    harness.conversation.submit("hello")
+    with capture_logs() as logs:
+        await harness.conversation.wait_until_responded()
+
+    assert logs == [{"event": "response failed", "log_level": "error", "exc_info": failure}]
+
+    await harness.conversation.aclose()
+
+
 async def test_interrupt_during_render_failure_is_contained() -> None:
     harness = build(blockers=[asyncio.Event()])
     harness.renderer.cancel_failure = RuntimeError("tts failed")
@@ -374,3 +432,29 @@ async def test_interrupt_during_render_failure_is_contained() -> None:
     assert harness.conversation.state is ConversationState.LISTENING
     # the mixed CancelledError/failure group must not escape through the drain task
     await harness.conversation.aclose()
+
+
+async def test_waiting_until_responded_waits_for_the_response_in_flight() -> None:
+    release = asyncio.Event()
+    harness = build([[TextDelta(content="hi")]], blockers=[release])
+
+    harness.conversation.submit("hello")
+    responding = asyncio.create_task(harness.conversation.wait_until_responded())
+    await asyncio.sleep(0)
+    still_responding = not responding.done()
+    release.set()
+    await responding
+
+    assert still_responding
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert len(harness.renderer.rendered) == 1
+
+    await harness.conversation.aclose()
+
+
+async def test_waiting_until_responded_returns_at_once_without_a_response() -> None:
+    harness = build()
+
+    await asyncio.wait_for(harness.conversation.wait_until_responded(), TIMEOUT)
+
+    assert harness.conversation.state is ConversationState.IDLE

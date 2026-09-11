@@ -1,6 +1,7 @@
 import asyncio
 from collections import deque
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -9,6 +10,7 @@ from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
 from ricky.robot import PCM, AudioDevice, AudioFrame, MotionDevice
+from ricky.session.conversation import Conversation, ConversationState
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
@@ -30,8 +32,9 @@ class FakeAudioDevice(AudioDevice):
         self.played: list[PCM] = []
         self.served = 0
         self.stops = 0
+        self.closed = False
         self.waited: list[float] = []
-        # Seconds still to play. Zero keeps pace() instant; raise it to pace a test.
+        # Seconds still to play; raise it to make a test wait on the speaker.
         self.backlog = 0.0
         self._progress = asyncio.Event()
 
@@ -46,6 +49,9 @@ class FakeAudioDevice(AudioDevice):
 
     def stop(self) -> None:
         self.stops += 1
+
+    def close(self) -> None:
+        self.closed = True
 
     def release(self, backlog: float = 0.0) -> None:
         self.backlog = backlog
@@ -64,6 +70,7 @@ class FakeMotionDevice(MotionDevice):
         self._moves = tuple(moves)
         self.awake = False
         self.is_thinking = False
+        self.closed = False
         self.played: list[str] = []
         self.angles: list[float] = []
 
@@ -88,6 +95,9 @@ class FakeMotionDevice(MotionDevice):
 
     def play(self, move: str) -> None:
         self.played.append(move)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class FakeSpeechToText(SpeechToText):
@@ -184,6 +194,60 @@ class FakeCompletion(Completion):
         # The error lands after the scripted events, so a turn can fail mid-stream.
         if self._error is not None:
             raise self._error
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@dataclass(frozen=True)
+class Interactions:
+    submitted: tuple[str, ...] = ()
+    wakes: int = 0
+    keep_alives: int = 0
+    interrupts: int = 0
+
+
+class FakeConversation(Conversation):
+    def __init__(
+        self,
+        state: ConversationState = ConversationState.IDLE,
+        *,
+        responded: asyncio.Event | None = None,
+    ) -> None:
+        self.current = state
+        self.responded = responded
+        self.closed = False
+        self.submitted: list[str] = []
+        self.wakes = 0
+        self.keep_alives = 0
+        self.interrupts = 0
+
+    @property
+    def interactions(self) -> Interactions:
+        return Interactions(tuple(self.submitted), self.wakes, self.keep_alives, self.interrupts)
+
+    @property
+    def state(self) -> ConversationState:
+        return self.current
+
+    def submit(self, text: str) -> None:
+        self.submitted.append(text)
+        self.current = ConversationState.LISTENING
+
+    def interrupt(self) -> None:
+        self.interrupts += 1
+        self.current = ConversationState.LISTENING
+
+    def wake(self) -> None:
+        self.wakes += 1
+        self.current = ConversationState.LISTENING
+
+    def keep_alive(self) -> None:
+        self.keep_alives += 1
+
+    async def wait_until_responded(self) -> None:
+        if self.responded is not None:
+            await self.responded.wait()
 
     async def aclose(self) -> None:
         self.closed = True

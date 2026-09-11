@@ -2,6 +2,7 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 
 from ricky.config import VoiceConfig
+from ricky.input.base import Input
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, AudioFrame, MotionDevice
 from ricky.session.conversation import Conversation, ConversationState
@@ -12,7 +13,7 @@ from ricky.voice.wake_words import WakeWords
 logger = get_logger()
 
 
-class VoiceInput:
+class VoiceInput(Input):
     def __init__(
         self,
         audio: AudioDevice,
@@ -116,8 +117,6 @@ class _Recording:
 
 
 class _Preroll:
-    # Speech is already under way by the time the detector agrees, so a recording
-    # opens with the frames that led up to it.
     def __init__(self, seconds: float) -> None:
         self._seconds = seconds
         self._frames: deque[AudioFrame] = deque()

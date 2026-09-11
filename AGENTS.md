@@ -40,7 +40,7 @@ Do not commit your changes.
 - Assert everything the test claims: the whole object, not one field; the whole list, not one element.
 - Use `pytest.mark.parametrize` to cover input variations.
 - Structure every test as arrange / act / assert, separated by blank lines.
-- Compare floats with `pytest.approx`, not `abs(a - b) < tol`
+- Compare floats with `pytest.approx`, not `abs(a - b) < tol`. Reach for it only where the result is actually computed: values that merely travel through the code unchanged are bit-exact, so assert them with `==`, or `np.array_equal` for arrays.
 - Repetition between tests is fine; do not abstract test cases away for the sake of DRY.
 
 ## New rules

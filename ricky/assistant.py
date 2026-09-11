@@ -1,7 +1,10 @@
 import asyncio
+import sys
+from collections.abc import AsyncIterable, Iterable, Sequence
+from dataclasses import dataclass
 
 from ricky.config import Config
-from ricky.input import VoiceInput
+from ricky.input import Input, TextInput, VoiceInput
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
@@ -21,6 +24,7 @@ from ricky.session.render import (
     BroadcastRenderer,
     ConsoleRenderer,
     MotionRenderer,
+    Renderer,
     SpeechRenderer,
 )
 from ricky.voice.stt import SpeechToText
@@ -29,61 +33,102 @@ from ricky.voice.vad import VAD
 from ricky.voice.wake_words import WakeWords
 
 
+@dataclass(frozen=True)
+class VoiceIO:
+    audio: AudioDevice
+    stt: SpeechToText
+    tts: TextToSpeech
+    vad: VAD
+
+
 class Assistant:
-    def __init__(
-        self,
-        config: Config,
-        *,
-        audio: AudioDevice,
-        completion: Completion,
-        fetch: PageFetcher,
-        motion: MotionDevice,
-        search: SearchEngine,
-        stt: SpeechToText,
-        tts: TextToSpeech,
-        vad: VAD,
-    ) -> None:
-        self._history = History()
-        self._agent = Agent(
-            completion,
-            self._history,
-            [
-                Move(list(motion.moves)),
-                WebSearch(search),
-                WebFetch(fetch, self._history.urls),
-                Weather(),
-                CurrentTime(config.timezone),
-                Sleep(),
-            ],
-            max_iterations=config.llm.max_iterations,
-        )
-        self._renderer = BroadcastRenderer(
-            [
-                SpeechRenderer(tts, audio),
-                MotionRenderer(motion),
-                ConsoleRenderer(),
-            ]
-        )
-        self._conversation = Conversation(
-            self._agent,
-            self._history,
-            self._renderer,
-            motion,
-            config=config.session,
-        )
-        self._voice = VoiceInput(
-            audio,
-            vad,
-            stt,
-            motion,
-            self._conversation,
-            wake_words=WakeWords(
-                list(config.voice.wake_phrases),
-                min_remainder_len=config.voice.wake_min_remainder_len,
-            ),
-            config=config.voice,
-        )
+    def __init__(self, conversation: Conversation, inputs: Sequence[Input]) -> None:
+        self._conversation = conversation
+        self._inputs = inputs
 
     async def run(self) -> None:
-        async with self._conversation, asyncio.TaskGroup() as tg:
-            tg.create_task(self._voice.run())
+        async with self._conversation:
+            running = [asyncio.create_task(i.run()) for i in self._inputs]
+            try:
+                done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                await _cancel(running)
+            for task in done:
+                task.result()
+
+
+def build_assistant(
+    config: Config,
+    *,
+    completion: Completion,
+    fetch: PageFetcher,
+    motion: MotionDevice,
+    search: SearchEngine,
+    voice_io: VoiceIO | None,
+    lines: AsyncIterable[str] | None = None,
+) -> Assistant:
+    if voice_io is None and lines is None:
+        raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
+
+    history = History()
+    agent = Agent(
+        completion,
+        history,
+        [
+            Move(list(motion.moves)),
+            WebSearch(search),
+            WebFetch(fetch, history.urls),
+            Weather(),
+            CurrentTime(config.timezone),
+            Sleep(),
+        ],
+        max_iterations=config.llm.max_iterations,
+    )
+    conversation = Conversation(
+        agent,
+        history,
+        _build_renderer(motion, voice_io),
+        motion,
+        config=config.session,
+    )
+    return Assistant(conversation, _build_inputs(config, conversation, motion, voice_io, lines))
+
+
+def _build_renderer(motion: MotionDevice, voice_io: VoiceIO | None) -> Renderer:
+    speech = [SpeechRenderer(voice_io.tts, voice_io.audio)] if voice_io is not None else []
+    return BroadcastRenderer([*speech, MotionRenderer(motion), ConsoleRenderer()])
+
+
+def _build_inputs(
+    config: Config,
+    conversation: Conversation,
+    motion: MotionDevice,
+    voice_io: VoiceIO | None,
+    lines: AsyncIterable[str] | None,
+) -> Sequence[Input]:
+    inputs: list[Input] = []
+    if voice_io is not None:
+        inputs.append(
+            VoiceInput(
+                voice_io.audio,
+                voice_io.vad,
+                voice_io.stt,
+                motion,
+                conversation,
+                wake_words=WakeWords(
+                    list(config.voice.wake_phrases),
+                    min_remainder_len=config.voice.wake_min_remainder_len,
+                ),
+                config=config.voice,
+            )
+        )
+    if lines is not None:
+        console = sys.stdout if sys.stdin.isatty() else None
+        inputs.append(TextInput(conversation, lines, out=console))
+    return tuple(inputs)
+
+
+async def _cancel(tasks: Iterable[asyncio.Task[None]]) -> None:
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

@@ -6,6 +6,7 @@ from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
 from ricky.robot import PCM, AudioDevice, AudioFrame
+from ricky.robot.playback import PlaybackClock
 
 logger = get_logger()
 
@@ -16,9 +17,6 @@ ASR_CHANNEL = 1
 
 # A direction read is a synchronous USB control transfer, too slow to do per frame.
 _DOA_INTERVAL = 0.1
-# Nothing reports how much audio is still queued, so playback is tracked on a
-# clock; the margin covers the sink buffering our model cannot see.
-_PLAYBACK_MARGIN = 0.05
 # A healthy pipeline hands over a frame every FRAME_MILLISECONDS; a gap this long
 # means the microphone stalled and frame() will not return until it comes back.
 _STALL_WARNING_AFTER = 1.0
@@ -35,8 +33,8 @@ class ReachyAudioDevice(AudioDevice):
         self._pending = np.zeros(0, dtype=np.float32)
         self._doa: float | None = None
         self._doa_read_at = 0.0
-        self._playing_until = 0.0
-        self._pacing = False
+        self._playback = PlaybackClock()
+        self._closed = False
 
         mini.media.start_recording()
         mini.media.start_playing()
@@ -57,44 +55,31 @@ class ReachyAudioDevice(AudioDevice):
         return AudioFrame(pcm=pcm, sample_rate=self._sample_rate, doa=self._doa)
 
     def play(self, pcm: PCM) -> None:
-        self._require_sole_caller()
+        self._playback.add(len(pcm) / self._sample_rate)
         self._mini.media.push_audio_sample(pcm)
-        started = max(self._playing_until, time.monotonic())
-        self._playing_until = started + len(pcm) / self._sample_rate
 
     def stop(self) -> None:
         # Mic and speaker share one gstreamer pipeline, so stop_playing() would
         # take the mic down with it; flushing the queued audio is the way out.
-        self._playing_until = 0.0
+        self._playback.clear()
         if (audio := self._mini.media.audio) is None:
             logger.warning("no audio pipeline to flush, the speaker keeps playing")
             return
         audio.clear_player()
 
     async def wait_until_near_finish(self, seconds: float) -> None:
-        self._require_sole_caller()
-        remaining = self._playing_until + _PLAYBACK_MARGIN - time.monotonic() - seconds
-        if remaining <= 0:
-            return
+        await self._playback.wait_until_near_finish(seconds)
 
-        self._pacing = True
-        try:
-            await asyncio.sleep(remaining)
-        finally:
-            self._pacing = False
-
-    def _require_sole_caller(self) -> None:
-        if self._pacing:
-            raise RuntimeError(
-                "the speaker already has a pace() waiting on it; play() and pace() "
-                "must not be called from a second task"
-            )
+    def close(self) -> None:
+        self._closed = True
+        self._mini.media.stop_playing()
+        self._mini.media.stop_recording()
 
     def _pull(self) -> None:
         started = time.monotonic()
         stalled = False
 
-        while len(self._pending) < self._frame_samples:
+        while not self._closed and len(self._pending) < self._frame_samples:
             sample = self._mini.media.get_audio_sample()
             self._read_doa()
             if sample is not None:

@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Self
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,6 +22,15 @@ class AudioFrame:
 
 
 class AudioDevice(ABC):
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:  # noqa: B027
+        pass
+
     @abstractmethod
     async def frame(self) -> AudioFrame: ...
 
@@ -36,11 +46,20 @@ class AudioDevice(ABC):
         # caller can queue ahead without piling up audio an interruption wastes.
         ...
 
-    async def drained(self) -> None:
+    async def wait_until_drained(self) -> None:
         await self.wait_until_near_finish(0.0)
 
 
 class MotionDevice(ABC):
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:  # noqa: B027
+        pass
+
     @property
     @abstractmethod
     def moves(self) -> Sequence[str]: ...
