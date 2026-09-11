@@ -8,14 +8,16 @@ import pytest
 from ricky.config import VoiceConfig
 from ricky.input import VoiceInput
 from ricky.robot import AudioFrame
-from ricky.session.conversation import Conversation, ConversationState
+from ricky.session.conversation import ConversationState
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.wake_words import WakeWords
 from tests.fakes import (
     FakeAudioDevice,
+    FakeConversation,
     FakeMotionDevice,
     FakeSpeechToText,
     FakeVoiceActivityDetector,
+    Interactions,
     silence_frame,
     speech_frame,
 )
@@ -39,46 +41,6 @@ BARGE_IN = (BARGE_IN_FRAMES - 0.5) * FRAME_SECONDS
 MAX_UTTERANCE = (MAX_UTTERANCE_FRAMES - 0.5) * FRAME_SECONDS
 PHRASES = ["hey ricky"]
 STALE_ANGLE = 0.7
-
-
-@dataclass(frozen=True)
-class Interactions:
-    submitted: tuple[str, ...] = ()
-    wakes: int = 0
-    keep_alives: int = 0
-    interrupts: int = 0
-
-
-class FakeConversation(Conversation):
-    def __init__(self, state: ConversationState = ConversationState.IDLE) -> None:
-        self.current = state
-        self.submitted: list[str] = []
-        self.wakes = 0
-        self.keep_alives = 0
-        self.interrupts = 0
-
-    @property
-    def interactions(self) -> Interactions:
-        return Interactions(tuple(self.submitted), self.wakes, self.keep_alives, self.interrupts)
-
-    @property
-    def state(self) -> ConversationState:
-        return self.current
-
-    def submit(self, text: str) -> None:
-        self.submitted.append(text)
-        self.current = ConversationState.LISTENING
-
-    def interrupt(self) -> None:
-        self.interrupts += 1
-        self.current = ConversationState.LISTENING
-
-    def wake(self) -> None:
-        self.wakes += 1
-        self.current = ConversationState.LISTENING
-
-    def keep_alive(self) -> None:
-        self.keep_alives += 1
 
 
 @dataclass

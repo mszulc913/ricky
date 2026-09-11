@@ -20,6 +20,7 @@ EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
 
 _TICK = 0.01
+_JOIN_TIMEOUT = 2.0
 _DOA_CENTER = np.pi / 2
 _DOA_DEADBAND = np.deg2rad(5)
 _MAX_BODY_YAW = np.deg2rad(60)
@@ -69,7 +70,10 @@ class ReachyMotionDevice(MotionDevice):
 
     def close(self) -> None:
         self._stopped.set()
-        self._worker.join()
+        # close() runs on the event loop, and a move in flight blocks the worker until it ends.
+        self._worker.join(_JOIN_TIMEOUT)
+        if self._worker.is_alive():
+            logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
         self._mini.disable_motors()
 
     def _run(self) -> None:

@@ -28,7 +28,7 @@ class SpeechRenderer(Renderer):
                         await self._speak(sentence)
             if tail := sentences.drain():
                 await self._speak(tail)
-            await self._audio.drained()
+            await self._audio.wait_until_drained()
         except BaseException:
             self._audio.stop()
             raise
