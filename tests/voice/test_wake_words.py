@@ -22,12 +22,15 @@ def test_phrase_followed_by_command_is_detected_with_remainder() -> None:
 @pytest.mark.parametrize(
     "utterance",
     [
-        "HEY RICKY STOP",
+        "hey ricky stop",
         "  hey ricky   stop  ",
         "Hey\tRICKY stop",
+        "Hey, Ricky. stop",
+        "Hey Ricky! stop",
+        "'Hey, Ricky' stop",
     ],
 )
-def test_case_and_whitespace_are_normalized(utterance: str) -> None:
+def test_case_whitespace_and_punctuation_are_normalized(utterance: str) -> None:
     wake_words = WakeWords(["hey ricky"], min_remainder_len=2)
 
     detection = wake_words.detect(utterance)
@@ -35,8 +38,42 @@ def test_case_and_whitespace_are_normalized(utterance: str) -> None:
     assert detection == WakeDetection(detected=True, remainder="stop")
 
 
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "Hey, Ricky.",
+        "Hey Ricky!",
+        "hey ricky?",
+    ],
+)
+def test_punctuated_phrase_alone_is_detected_without_remainder(utterance: str) -> None:
+    wake_words = WakeWords(["hey ricky"], min_remainder_len=2)
+
+    detection = wake_words.detect(utterance)
+
+    assert detection == WakeDetection(detected=True)
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected_remainder"),
+    [
+        ("Hey, Ricky. Set a timer for 2.5 minutes.", "Set a timer for 2.5 minutes."),
+        ("hey ricky what's the weather?", "what's the weather?"),
+        ("HEY RICKY STOP", "STOP"),
+    ],
+)
+def test_remainder_keeps_the_original_case_and_punctuation(
+    utterance: str, expected_remainder: str
+) -> None:
+    wake_words = WakeWords(["hey ricky"], min_remainder_len=2)
+
+    detection = wake_words.detect(utterance)
+
+    assert detection == WakeDetection(detected=True, remainder=expected_remainder)
+
+
 def test_phrases_are_normalized_at_construction() -> None:
-    wake_words = WakeWords(["  HEY   RICKY "], min_remainder_len=2)
+    wake_words = WakeWords(["  HEY,  RICKY! "], min_remainder_len=2)
 
     detection = wake_words.detect("hey ricky stop")
 
