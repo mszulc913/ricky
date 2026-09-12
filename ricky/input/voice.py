@@ -86,16 +86,18 @@ class VoiceInput(Input):
             logger.exception("transcription failed")
             return
 
+        logger.info("transcribed", text=text, duration=recording.duration)
+
         if recording.needs_wake:
             detection = self._wake_words.detect(text)
             if not detection.detected:
-                logger.debug("no wake word", text=text)
+                logger.debug("no wake word")
                 return
             self._conversation.wake()
             text = detection.remainder
+            logger.info("woken", request=text)
 
         if text:
-            logger.info("heard", text=text)
             self._conversation.submit(text)
 
 
