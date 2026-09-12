@@ -1,7 +1,7 @@
 import io
 
+from ricky.conversation.render import ConsoleRenderer
 from ricky.llm.types import TextDelta, ToolCall
-from ricky.session.render import ConsoleRenderer
 from tests.helpers import stream
 
 

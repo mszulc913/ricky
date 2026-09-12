@@ -18,7 +18,15 @@ To run a single step:
 make lint
 make test
 ```
-Use the commands above instead of `uv run pytest/ruff/ty`
+
+To run a single test file or a subset of tests:
+
+```bash
+make test TESTS=tests/test_foo.py
+make test TESTS="tests/test_foo.py::test_bar"
+```
+
+Always use `make test` and `make lint` to run tests and lints. Never call `uv run pytest/ruff/ty` directly.
 
 Do not commit your changes.
 
@@ -35,6 +43,7 @@ Do not commit your changes.
 ### Tests
 - Helpers, fixtures and constants in tests are public. 
 - Define helpers above the tests, not below: they are the vocabulary the tests are written in, so they have to be read first.
+- Do not introduce helpers for trivial, single-use transformations. Inline simple expressions when they are clearer at the call site; extract a helper only when it names a meaningful domain concept or reduces substantial repeated complexity.
 - Avoid mocking and monkey patching unless genuinely necessary, and justify it where used.
 - Write meaningful tests that guard against real regressions. A test should fail if the behavior it covers breaks, not just exercise a code path for coverage.
 - Assert everything the test claims: the whole object, not one field; the whole list, not one element.

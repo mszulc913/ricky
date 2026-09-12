@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
+from ricky.conversation.render import MotionRenderer
 from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall
-from ricky.session.render import MotionRenderer
 from tests.fakes import FakeMotionDevice
 from tests.helpers import gated_stream, stream, until
 

@@ -5,25 +5,25 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ricky.conversation import Conversation, ConversationState
 from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
 from ricky.robot import PCM, AudioDevice, AudioFrame, MotionDevice
-from ricky.session.conversation import Conversation, ConversationState
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
-from ricky.voice.vad import VAD
+from ricky.voice.vad import CHUNK_SAMPLES, VAD
 
-FRAME_SAMPLES = 160
+FRAME_SECONDS = CHUNK_SAMPLES / AudioFrame.sample_rate
 
 
 def silence_frame(doa: float | None = None) -> AudioFrame:
-    return AudioFrame(pcm=np.zeros(FRAME_SAMPLES, dtype=np.float32), doa=doa)
+    return AudioFrame(pcm=np.zeros(CHUNK_SAMPLES, dtype=np.float32), doa=doa)
 
 
 def speech_frame(doa: float | None = None) -> AudioFrame:
-    return AudioFrame(pcm=np.full(FRAME_SAMPLES, 0.5, dtype=np.float32), doa=doa)
+    return AudioFrame(pcm=np.full(CHUNK_SAMPLES, 0.5, dtype=np.float32), doa=doa)
 
 
 class FakeAudioDevice(AudioDevice):

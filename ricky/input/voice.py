@@ -2,10 +2,10 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 
 from ricky.config import VoiceConfig
+from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, AudioFrame, MotionDevice
-from ricky.session.conversation import Conversation, ConversationState
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
 from ricky.voice.wake_words import WakeWords

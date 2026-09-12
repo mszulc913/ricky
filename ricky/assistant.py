@@ -4,12 +4,21 @@ from collections.abc import AsyncIterable, Iterable, Sequence
 from dataclasses import dataclass
 
 from ricky.config import Config
+from ricky.conversation import Conversation
+from ricky.conversation.render import (
+    BroadcastRenderer,
+    ConsoleRenderer,
+    MotionRenderer,
+    Renderer,
+    SpeechRenderer,
+)
 from ricky.input import Input, TextInput, VoiceInput
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
-from ricky.llm.history import History
+from ricky.llm.context import AgentContext
+from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import (
     CurrentTime,
     Move,
@@ -19,14 +28,6 @@ from ricky.llm.tools import (
     WebSearch,
 )
 from ricky.robot import AudioDevice, MotionDevice
-from ricky.session.conversation import Conversation
-from ricky.session.render import (
-    BroadcastRenderer,
-    ConsoleRenderer,
-    MotionRenderer,
-    Renderer,
-    SpeechRenderer,
-)
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
@@ -70,14 +71,14 @@ def build_assistant(
     if voice_io is None and lines is None:
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
-    history = History()
+    context = AgentContext(storage=JsonlSessionStore(config.session_store.root))
     agent = Agent(
         completion,
-        history,
+        context,
         [
             Move(list(motion.moves)),
             WebSearch(search),
-            WebFetch(fetch, history.urls),
+            WebFetch(fetch, context.urls),
             Weather(),
             CurrentTime(config.timezone),
             Sleep(),
@@ -86,10 +87,10 @@ def build_assistant(
     )
     conversation = Conversation(
         agent,
-        history,
+        context,
         _build_renderer(motion, voice_io),
         motion,
-        config=config.session,
+        config=config.conversation,
     )
     return Assistant(conversation, _build_inputs(config, conversation, motion, voice_io, lines))
 
