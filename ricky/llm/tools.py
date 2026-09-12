@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from ricky.integrations.meteo_gate import MeteoGate, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
 from ricky.llm.context import UrlAllowlist
@@ -16,6 +17,8 @@ from ricky.llm.types import Effect, EndSession, PerformMove
 # A fetched page stays in the conversation history for every later turn, so one huge
 # page must not eat the context budget. ≈1K tokens.
 _MAX_CHARACTERS = 4_000
+
+_WARSAW_WIGOS_ID = "0-20000-0-12375"
 
 _TIME_FORMAT = "%d %a %Y, %H:%M"
 
@@ -125,18 +128,31 @@ class CurrentTime(Tool[CurrentTimeArgs]):
 
 
 class WeatherArgs(ToolArgs):
-    location: str
+    station_id: str = _WARSAW_WIGOS_ID
 
 
 class Weather(Tool[WeatherArgs]):
     name = "weather"
 
+    def __init__(self, timezone: ZoneInfo, gate: MeteoGate | None = None) -> None:
+        self._timezone = timezone
+        self._gate = gate or MeteoGate()
+
     @property
     def description(self) -> str:
-        return "Get the current weather for a location."
+        return (
+            "Get the latest weather observations (real readings) for a WIGOS weather station. "
+            f"Defaults to Warsaw ({_WARSAW_WIGOS_ID})."
+        )
 
     async def _run(self, args: WeatherArgs) -> ToolResult:
-        raise NotImplementedError
+        try:
+            observations = await self._gate.fetch_weather(args.station_id)
+        except WeatherError as e:
+            return ToolResult.error(f"Weather request failed: {e}")
+        return ToolResult(
+            json.dumps(_localize(observations, self._timezone).model_dump(mode="json"))
+        )
 
 
 class WebSearchArgs(ToolArgs):
@@ -202,6 +218,14 @@ class WebFetch(Tool[WebFetchArgs]):
                 }
             )
         )
+
+
+def _localize(observations: StationObservations, timezone: ZoneInfo) -> StationObservations:
+    readings = {
+        parameter_id: reading.model_copy(update={"time": reading.time.astimezone(timezone)})
+        for parameter_id, reading in observations.readings.items()
+    }
+    return observations.model_copy(update={"readings": readings})
 
 
 def _get_args_type[ArgsT: ToolArgs](tool_cls: type[Tool[ArgsT]]) -> type[ArgsT]:

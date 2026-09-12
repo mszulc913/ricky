@@ -86,7 +86,10 @@ class Agent:
         except json.JSONDecodeError:
             return ToolResult.error(f"Arguments for '{tool_call.name}' are not valid JSON")
         try:
-            return await tool.run(arguments)
+            logger.info("tool called", tool=tool_call.name, arguments=arguments)
+            result = await tool.run(arguments)
+            logger.info("tool completed", tool=tool_call.name, is_error=result.is_error)
+            return result
         except Exception as e:
             logger.exception("tool failed", tool=tool_call.name)
             return ToolResult.error(f"Tool '{tool_call.name}' failed: {e}")

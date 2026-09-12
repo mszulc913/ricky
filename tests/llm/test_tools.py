@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from ricky.integrations.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, Page
 from ricky.integrations.web.search import SearchError, SearchResult
 from ricky.llm.tools import (
@@ -13,6 +14,7 @@ from ricky.llm.tools import (
     Sleep,
     ToolResult,
     UrlAllowlist,
+    Weather,
     WebFetch,
     WebSearch,
 )
@@ -127,6 +129,85 @@ def test_current_time_names_the_local_timezone_in_its_description() -> None:
     description = tool.description
 
     assert "Europe/Warsaw" in description
+
+
+class FakeMeteoGate(MeteoGate):
+    def __init__(self, observations: StationObservations | WeatherError) -> None:
+        self.observations = observations
+        self.station_ids: list[str] = []
+
+    async def fetch_weather(self, wigos_id: str) -> StationObservations:
+        self.station_ids.append(wigos_id)
+        if isinstance(self.observations, WeatherError):
+            raise self.observations
+        return self.observations
+
+
+def test_weather_returns_latest_station_observations() -> None:
+    observations = StationObservations(
+        wigos_id="0-20000-0-12375",
+        readings={
+            "air_temperature": Reading(
+                value=20.5,
+                time=datetime(2026, 9, 12, 6, tzinfo=ZoneInfo("UTC")),
+                unit="°C",
+            )
+        },
+    )
+    gate = FakeMeteoGate(observations)
+
+    result = asyncio.run(Weather(ZoneInfo("UTC"), gate).run({}))
+
+    assert json.loads(result.result) == observations.model_dump(mode="json")
+    assert gate.station_ids == ["0-20000-0-12375"]
+
+
+def test_weather_uses_the_requested_station() -> None:
+    observations = StationObservations(
+        wigos_id="0-0-0-115",
+    )
+    gate = FakeMeteoGate(observations)
+
+    result = asyncio.run(Weather(ZoneInfo("UTC"), gate).run({"station_id": "0-0-0-115"}))
+
+    assert result == ToolResult(json.dumps(observations.model_dump(mode="json")))
+    assert gate.station_ids == ["0-0-0-115"]
+
+
+def test_weather_reports_times_in_the_local_timezone() -> None:
+    warsaw = ZoneInfo("Europe/Warsaw")
+    observations = StationObservations(
+        wigos_id="0-20000-0-12375",
+        readings={
+            "air_temperature": Reading(
+                value=20.5,
+                time=datetime(2026, 9, 12, 14, 30, tzinfo=ZoneInfo("UTC")),
+                unit="°C",
+            )
+        },
+    )
+    gate = FakeMeteoGate(observations)
+
+    result = asyncio.run(Weather(warsaw, gate).run({}))
+
+    expected = Reading(
+        value=20.5,
+        time=datetime(2026, 9, 12, 16, 30, tzinfo=warsaw),
+        unit="°C",
+    )
+    assert json.loads(result.result) == StationObservations(
+        wigos_id="0-20000-0-12375", readings={"air_temperature": expected}
+    ).model_dump(mode="json")
+
+
+def test_weather_reports_backend_errors() -> None:
+    gate = FakeMeteoGate(WeatherError("unavailable"))
+
+    result = asyncio.run(Weather(ZoneInfo("UTC"), gate).run({}))
+
+    assert result == ToolResult(
+        json.dumps({"error": "Weather request failed: unavailable"}), is_error=True
+    )
 
 
 def allowing(*urls: str) -> UrlAllowlist:
