@@ -18,6 +18,9 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.logging import get_logger
+
+logger = get_logger()
 
 
 class CompletionError(Exception): ...
@@ -53,7 +56,10 @@ class CompletionStream:
 
     @property
     def message(self) -> Message:
-        return Message(role="assistant", content=[*self._blocks, *self._open_block()])
+        content = [*self._blocks]
+        if (block := self._open_block()) is not None:
+            content.append(block)
+        return Message(role="assistant", content=content)
 
     @property
     def usage(self) -> Usage | None:
@@ -83,18 +89,17 @@ class CompletionStream:
                     yield event
         self._flush()
 
-    def _open_block(self) -> list[Thinking | Text]:
+    def _open_block(self) -> Thinking | Text | None:
         if self._thinking:
-            return [
-                Thinking(
-                    content="".join(self._thinking),
-                    signature=self._signature,
-                    format=self._format,
-                )
-            ]
+            return Thinking(
+                content="".join(self._thinking),
+                signature=self._signature,
+                format=self._format,
+            )
+
         if self._text:
-            return [Text(content="".join(self._text))]
-        return []
+            return Text(content="".join(self._text))
+        return None
 
     def _flush(self) -> None:
         self._close_thinking()
@@ -102,14 +107,20 @@ class CompletionStream:
 
     def _close_thinking(self) -> None:
         if self._thinking:
-            self._blocks.extend(self._open_block())
+            block = self._open_block()
+            if block is not None:
+                self._blocks.append(block)
+                logger.info("completion thinking", content=block.content)
             self._thinking = []
         self._signature = None
         self._format = None
 
     def _close_text(self) -> None:
         if self._text:
-            self._blocks.extend(self._open_block())
+            block = self._open_block()
+            if block is not None:
+                self._blocks.append(block)
+                logger.info("completion text", content=block.content)
             self._text = []
             # A signature sent after the text it belongs to must not leak into
             # the next thinking block.

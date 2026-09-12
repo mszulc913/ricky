@@ -136,6 +136,7 @@ async def test_tool_execution_is_logged() -> None:
     assert logs == [
         {"event": "tool called", "tool": "move", "arguments": {"move": "nod"}, "log_level": "info"},
         {"event": "tool completed", "tool": "move", "is_error": False, "log_level": "info"},
+        {"event": "completion text", "content": "done", "log_level": "info"},
     ]
 
 

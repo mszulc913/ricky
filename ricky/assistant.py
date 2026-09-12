@@ -7,7 +7,6 @@ from ricky.config import Config
 from ricky.conversation import Conversation
 from ricky.conversation.render import (
     BroadcastRenderer,
-    ConsoleRenderer,
     MotionRenderer,
     Renderer,
     SpeechRenderer,
@@ -97,7 +96,7 @@ def build_assistant(
 
 def _build_renderer(motion: MotionDevice, voice_io: VoiceIO | None) -> Renderer:
     speech = [SpeechRenderer(voice_io.tts, voice_io.audio)] if voice_io is not None else []
-    return BroadcastRenderer([*speech, MotionRenderer(motion), ConsoleRenderer()])
+    return BroadcastRenderer([*speech, MotionRenderer(motion)])
 
 
 def _build_inputs(

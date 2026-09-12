@@ -142,7 +142,8 @@ class Weather(Tool[WeatherArgs]):
     def description(self) -> str:
         return (
             "Get the latest weather observations (real readings) for a WIGOS weather station. "
-            f"Defaults to Warsaw ({_WARSAW_WIGOS_ID})."
+            f"Defaults to Warsaw ({_WARSAW_WIGOS_ID}): assume that's the location "
+            "if there are no specifics in the conversation."
         )
 
     async def _run(self, args: WeatherArgs) -> ToolResult:
