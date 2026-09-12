@@ -17,7 +17,7 @@ def main() -> None:
     args = _parse_args()
     try:
         match args.command:
-            case "run":
+            case "reachy":
                 RickyApp().wrapped_run()
             case "local":
                 with suppress(KeyboardInterrupt):
@@ -51,10 +51,11 @@ def _build_audio(config: Config) -> HostAudioDevice:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="ricky")
-    parser.set_defaults(command="run", text=False)
+    parser.set_defaults(text=False)
 
     subparsers = parser.add_subparsers(dest="command")
-    subparsers.add_parser("run", help="run the assistant on the robot")
+    subparsers.add_parser("reachy", help="run the assistant on a robot")
+
     local = subparsers.add_parser("local", help="run the assistant without a robot")
     local.add_argument(
         "--text",
@@ -62,7 +63,9 @@ def _parse_args() -> argparse.Namespace:
         help="read stdin instead of the microphone, and print instead of speaking",
     )
 
-    return parser.parse_args()
+    args = parser.parse_args()
+    args.command = args.command or "reachy"
+    return args
 
 
 if __name__ == "__main__":
