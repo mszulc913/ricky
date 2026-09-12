@@ -75,11 +75,17 @@ class WebConfig(_Settings):
     max_results: int = 5
 
 
-class SessionConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_SESSION_")
+class ConversationConfig(_Settings):
+    model_config = SettingsConfigDict(env_prefix="RICKY_CONVERSATION_")
 
     timeout: float = 120.0
     turn_grace: float = 60.0
+
+
+class SessionStoreConfig(_Settings):
+    model_config = SettingsConfigDict(env_prefix="RICKY_SESSION_STORE_")
+
+    root: Path = Path.home() / ".local/share/ricky/sessions"
 
 
 class VoiceConfig(_Settings):
@@ -105,7 +111,8 @@ class Config(_Settings):
     tts: TtsConfig = Field(default_factory=TtsConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     web: WebConfig = Field(default_factory=WebConfig)
-    session: SessionConfig = Field(default_factory=SessionConfig)
+    conversation: ConversationConfig = Field(default_factory=ConversationConfig)
+    session_store: SessionStoreConfig = Field(default_factory=SessionStoreConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
 
 

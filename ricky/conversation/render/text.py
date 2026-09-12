@@ -2,8 +2,8 @@ import sys
 from collections.abc import AsyncIterable
 from typing import TextIO
 
+from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, TurnEvent
-from ricky.session.render.base import Renderer
 
 
 class ConsoleRenderer(Renderer):

@@ -3,8 +3,8 @@ from collections.abc import AsyncIterable, AsyncIterator
 
 import pytest
 
+from ricky.conversation.render import BroadcastRenderer, Renderer
 from ricky.llm.types import TextDelta, TurnEvent
-from ricky.session.render import BroadcastRenderer, Renderer
 from tests.helpers import stream, until
 
 DELTAS = [TextDelta(content="one"), TextDelta(content="two"), TextDelta(content="three")]

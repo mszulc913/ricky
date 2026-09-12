@@ -46,13 +46,14 @@ def test_a_spoken_session_needs_a_speech_to_text_model() -> None:
 
 def test_a_dot_env_file_reaches_every_group(tmp_path: Path) -> None:
     (tmp_path / ".env").write_text(
-        "RICKY_LLM_MODEL=gpt-x\nRICKY_SESSION_TIMEOUT=30\nRICKY_AUDIO_INPUT_DEVICE=usb\n"
+        "RICKY_LLM_MODEL=gpt-x\nRICKY_CONVERSATION_TIMEOUT=30\nRICKY_SESSION_STORE_ROOT=/tmp/ricky-sessions\nRICKY_AUDIO_INPUT_DEVICE=usb\n"
     )
 
     config = Config()
 
     assert config.llm.model == "gpt-x"
-    assert config.session.timeout == 30.0
+    assert config.conversation.timeout == 30.0
+    assert config.session_store.root == Path("/tmp/ricky-sessions")
     assert config.audio.input_device == "usb"
 
 

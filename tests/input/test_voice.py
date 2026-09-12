@@ -6,12 +6,13 @@ from dataclasses import dataclass
 import pytest
 
 from ricky.config import VoiceConfig
+from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
 from ricky.robot import AudioFrame
-from ricky.session.conversation import ConversationState
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.wake_words import WakeWords
 from tests.fakes import (
+    FRAME_SECONDS,
     FakeAudioDevice,
     FakeConversation,
     FakeMotionDevice,
@@ -26,7 +27,6 @@ from tests.helpers import until
 # The scripted frames are only the start of the stream: the device keeps handing out
 # silence once they run out, so a recording always closes on its own and the counts
 # below include the silence that closed it.
-FRAME_SECONDS = 0.01
 PREROLL_FRAMES = 3
 SILENCE_FRAMES = 5
 BARGE_IN_FRAMES = 3

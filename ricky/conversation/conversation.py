@@ -5,14 +5,14 @@ from contextlib import suppress
 from enum import StrEnum
 from typing import Self
 
-from ricky.config import SessionConfig
+from ricky.config import ConversationConfig
+from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
-from ricky.llm.history import History
+from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
-from ricky.session.render import Renderer
 
 logger = get_logger()
 
@@ -39,14 +39,14 @@ class Conversation:
     def __init__(
         self,
         agent: Agent,
-        history: History,
+        context: AgentContext,
         renderer: Renderer,
         motion: MotionDevice,
         *,
-        config: SessionConfig,
+        config: ConversationConfig,
     ) -> None:
         self._agent = agent
-        self._history = history
+        self._context = context
         self._renderer = renderer
         self._motion = motion
         self._config = config
@@ -78,7 +78,6 @@ class Conversation:
     def wake(self) -> None:
         if self._deadline is None:
             self._motion.wake()
-            self._history.start_session()
         self._extend()
         if self._expiry is None:
             self._expiry = asyncio.create_task(self._expire())
@@ -105,7 +104,7 @@ class Conversation:
             self._expiry.cancel()
             with suppress(asyncio.CancelledError):
                 await self._expiry
-        self._close_session()
+        await self._close_session()
 
     async def _expire(self) -> None:
         while self._deadline is not None:
@@ -119,7 +118,7 @@ class Conversation:
                 if not done:
                     self.interrupt()
             else:
-                self._close_session()
+                await self._close_session()
                 return
 
     async def _respond(self, text: str, draining: asyncio.Task[None] | None) -> None:
@@ -140,7 +139,7 @@ class Conversation:
             await events.aclose()
 
         if turn.ended_session:
-            self._close_session()
+            await self._close_session()
         else:
             self.keep_alive()
 
@@ -163,14 +162,14 @@ class Conversation:
     def _extend(self) -> None:
         self._deadline = time.monotonic() + self._config.timeout
 
-    def _close_session(self) -> None:
+    async def _close_session(self) -> None:
         if self._deadline is None:
             return
         if self._expiry is not None and self._expiry is not asyncio.current_task():
             self._expiry.cancel()
         self._expiry = None
         self._motion.sleep()
-        self._history.close_session()
+        await self._context.close_session()
         self._deadline = None
 
 

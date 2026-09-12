@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
-from ricky.llm.history import UrlAllowlist
+from ricky.llm.context import UrlAllowlist
 from ricky.llm.types import Effect, EndSession, PerformMove
 
 # A fetched page stays in the conversation history for every later turn, so one huge

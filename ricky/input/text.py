@@ -6,9 +6,9 @@ import sys
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import TextIO
 
+from ricky.conversation import Conversation
 from ricky.input.base import Input
 from ricky.logging import get_logger
-from ricky.session.conversation import Conversation
 
 logger = get_logger()
 

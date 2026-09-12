@@ -1,8 +1,8 @@
 from collections.abc import AsyncIterable
 
+from ricky.conversation.render.base import Renderer
 from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall, TurnEvent
 from ricky.robot import MotionDevice
-from ricky.session.render.base import Renderer
 
 
 class MotionRenderer(Renderer):

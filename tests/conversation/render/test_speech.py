@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
+from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from ricky.llm.types import TextDelta, ToolCall
-from ricky.session.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from tests.fakes import FakeAudioDevice, FakeTextToSpeech
 from tests.helpers import gated_stream, stream, until
 

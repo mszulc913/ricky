@@ -3,7 +3,7 @@ import json
 from collections.abc import AsyncGenerator, Sequence
 
 from ricky.llm.completion import Completion, Request
-from ricky.llm.history import History
+from ricky.llm.context import AgentContext
 from ricky.llm.tools import Tool, ToolResult
 from ricky.llm.types import Effect, Message, Text, ToolCall, TurnEvent
 from ricky.logging import get_logger
@@ -18,23 +18,23 @@ class Agent:
     def __init__(
         self,
         completion: Completion,
-        history: History,
+        context: AgentContext,
         tools: Sequence[Tool],
         *,
         max_iterations: int,
     ) -> None:
         self._completion = completion
-        self._history = history
+        self._context = context
         self._tools = {tool.name: tool for tool in tools}
         self._max_iterations = max_iterations
 
     async def turn(self, text: str) -> AsyncGenerator[TurnEvent]:
-        self._history.add_message(Message(role="user", content=[Text(content=text)]))
+        await self._context.add_message(Message(role="user", content=[Text(content=text)]))
 
         for remaining in reversed(range(self._max_iterations)):
             stream = self._completion.stream(
                 Request(
-                    self._history.messages(),
+                    self._context.messages(),
                     tools=list(self._tools.values()),
                     tool_choice="auto" if remaining else "none",
                 )
@@ -45,13 +45,13 @@ class Agent:
             # CancelledError when this generator was the one awaiting
             # GeneratorExit when it was parked on a yield and the consumer closed it.
             except (asyncio.CancelledError, GeneratorExit):
-                self._history.add_message(stream.message)
-                self._history.add_message(
-                    Message(role="developer", content=[Text(content=_INTERRUPTED_NOTE)])
+                await self._context.add_message(stream.message)
+                await self._context.add_message(
+                    Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
                 )
                 raise
 
-            self._history.add_message(stream.message)
+            await self._context.add_message(stream.message)
 
             tool_calls = [block for block in stream.message.content if isinstance(block, ToolCall)]
             if not tool_calls:
@@ -68,13 +68,13 @@ class Agent:
             for tool_call in tool_calls:
                 result = await self._run_tool(tool_call)
                 unanswered.remove(tool_call)
-                self._history.add_message(_tool_message(tool_call, result.result))
+                await self._context.add_message(_tool_message(tool_call, result.result))
                 effects.extend(result.effects)
         # An assistant tool call left without a result is a transcript no provider
         # accepts, so an interrupted call is still answered.
         finally:
             for tool_call in unanswered:
-                self._history.add_message(_tool_message(tool_call, _INTERRUPTED_TOOL_RESULT))
+                await self._context.add_message(_tool_message(tool_call, _INTERRUPTED_TOOL_RESULT))
         return effects
 
     async def _run_tool(self, tool_call: ToolCall) -> ToolResult:

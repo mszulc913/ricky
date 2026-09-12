@@ -8,7 +8,7 @@ import pytest
 
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError, RetryableError
-from ricky.llm.history import History
+from ricky.llm.context import AgentContext
 from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult
 from ricky.llm.types import (
     EndSession,
@@ -24,7 +24,7 @@ from tests.fakes import FakeCompletion
 
 USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
 INTERRUPTED_MESSAGE = Message(
-    role="developer",
+    role="user",
     content=[Text(content="The user interrupted you here; you did not finish speaking.")],
 )
 
@@ -68,7 +68,7 @@ class Blocking(Tool[BlockingArgs]):
 class Harness:
     agent: Agent
     completion: FakeCompletion
-    history: History
+    context: AgentContext
 
 
 def build(
@@ -79,20 +79,20 @@ def build(
     max_iterations: int = 3,
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
-    history = History(system_prompt="")
+    context = AgentContext(system_prompt="")
     agent = Agent(
         completion,
-        history,
+        context,
         tools or [Move(["nod"]), Sleep()],
         max_iterations=max_iterations,
     )
-    return Harness(agent, completion, history)
+    return Harness(agent, completion, context)
 
 
-def tool_results(history: History) -> list[str]:
+def tool_results(context: AgentContext) -> list[str]:
     return [
         block.content
-        for message in history.messages()
+        for message in context.messages()
         if message.role == "tool"
         for block in message.content
         if isinstance(block, Text)
@@ -110,7 +110,7 @@ async def test_turn_streams_deltas_and_records_the_answer() -> None:
     events = await collect(harness.agent.turn("hello"))
 
     assert events == deltas
-    assert harness.history.messages() == (
+    assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[Text(content="hi there")]),
     )
@@ -156,7 +156,7 @@ async def test_tool_taking_no_arguments_is_called_with_an_empty_object() -> None
     events = await collect(harness.agent.turn("hello"))
 
     assert events == [tool_call, EndSession(), TextDelta(content="bye")]
-    assert harness.history.messages() == (
+    assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[tool_call]),
         Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
@@ -172,7 +172,7 @@ async def test_unparsable_arguments_are_reported_to_the_model(arguments: str) ->
     events = await collect(harness.agent.turn("hello"))
 
     assert events == [tool_call, TextDelta(content="sorry")]
-    assert tool_results(harness.history) == [
+    assert tool_results(harness.context) == [
         json.dumps({"error": "Arguments for 'move' are not valid JSON"})
     ]
 
@@ -183,7 +183,7 @@ async def test_unknown_tool_is_reported_to_the_model() -> None:
 
     _events = await collect(harness.agent.turn("hello"))
 
-    assert tool_results(harness.history) == [json.dumps({"error": "Unknown tool 'dance'"})]
+    assert tool_results(harness.context) == [json.dumps({"error": "Unknown tool 'dance'"})]
 
 
 async def test_tool_raising_is_reported_to_the_model() -> None:
@@ -211,7 +211,7 @@ async def test_failing_stream_leaves_no_partial_message_behind(error: Exception)
     with pytest.raises(CompletionError):
         _events = await collect(harness.agent.turn("hello"))
 
-    assert harness.history.messages() == (USER_MESSAGE,)
+    assert harness.context.messages() == (USER_MESSAGE,)
 
 
 async def test_failing_stream_drops_a_tool_call_it_could_not_finish() -> None:
@@ -221,7 +221,7 @@ async def test_failing_stream_drops_a_tool_call_it_could_not_finish() -> None:
     with pytest.raises(CompletionError):
         _events = await collect(harness.agent.turn("hello"))
 
-    assert harness.history.messages() == (USER_MESSAGE,)
+    assert harness.context.messages() == (USER_MESSAGE,)
 
 
 async def test_closing_the_turn_mid_answer_records_what_was_already_said() -> None:
@@ -231,7 +231,7 @@ async def test_closing_the_turn_mid_answer_records_what_was_already_said() -> No
     assert await anext(events) == TextDelta(content="hi ")
     await events.aclose()
 
-    assert harness.history.messages() == (
+    assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[Text(content="hi ")]),
         INTERRUPTED_MESSAGE,
@@ -249,7 +249,7 @@ async def test_cancelling_a_running_tool_still_answers_its_call() -> None:
     with suppress(asyncio.CancelledError):
         await task
 
-    assert harness.history.messages() == (
+    assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[tool_call]),
         Message(

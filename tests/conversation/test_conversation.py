@@ -6,13 +6,13 @@ from dataclasses import dataclass
 import pytest
 from structlog.testing import capture_logs
 
-from ricky.config import SessionConfig
+from ricky.config import ConversationConfig
+from ricky.conversation import Conversation, ConversationState
+from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
-from ricky.llm.history import History
+from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
-from ricky.session.conversation import Conversation, ConversationState
-from ricky.session.render import Renderer
 from tests.fakes import FakeMotionDevice
 from tests.helpers import until
 
@@ -84,7 +84,7 @@ class FakeRenderer(Renderer):
 class Harness:
     conversation: Conversation
     agent: FakeAgent
-    history: History
+    context: AgentContext
     renderer: FakeRenderer
     motion: FakeMotionDevice
 
@@ -97,17 +97,17 @@ def build(
     stop_after: int | None = None,
 ) -> Harness:
     agent = FakeAgent(turns)
-    history = History(system_prompt="")
+    context = AgentContext(system_prompt="")
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
     conversation = Conversation(
         agent,
-        history,
+        context,
         renderer,
         motion,
-        config=SessionConfig(timeout=timeout, turn_grace=grace),
+        config=ConversationConfig(timeout=timeout, turn_grace=grace),
     )
-    return Harness(conversation, agent, history, renderer, motion)
+    return Harness(conversation, agent, context, renderer, motion)
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -120,12 +120,12 @@ async def test_waking_an_open_session_does_not_restart_it() -> None:
     harness = build()
 
     harness.conversation.wake()
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     harness.conversation.wake()
 
     assert harness.conversation.state is ConversationState.LISTENING
     assert harness.motion.awake
-    assert harness.history.messages() == (RECORDED_ASSISTANT_MESSAGE,)
+    assert harness.context.messages() == (RECORDED_ASSISTANT_MESSAGE,)
 
     await harness.conversation.aclose()
 
@@ -133,12 +133,12 @@ async def test_waking_an_open_session_does_not_restart_it() -> None:
 async def test_keep_alive_without_session_is_ignored() -> None:
     harness = build()
 
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     harness.conversation.keep_alive()
 
     assert harness.conversation.state is ConversationState.IDLE
     assert not harness.motion.awake
-    assert harness.history.messages() == (RECORDED_ASSISTANT_MESSAGE,)
+    assert harness.context.messages() == (RECORDED_ASSISTANT_MESSAGE,)
 
 
 async def test_submit_runs_agent_turn_and_returns_to_listening() -> None:
@@ -242,11 +242,11 @@ async def test_session_expires_after_timeout() -> None:
     harness = build()
 
     harness.conversation.wake()
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
     assert not harness.motion.awake
-    assert harness.history.messages() == ()
+    assert harness.context.messages() == ()
 
 
 async def test_keep_alive_extends_deadline() -> None:
@@ -280,12 +280,12 @@ async def test_expiry_force_closes_hung_response() -> None:
     harness = build(blockers=[asyncio.Event()], grace=2 * TIMEOUT)
 
     harness.conversation.submit("hello")
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     await until(lambda: harness.conversation.state is ConversationState.RESPONDING)
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
     assert not harness.motion.awake
-    assert harness.history.messages() == ()
+    assert harness.context.messages() == ()
     await until(lambda: len(harness.renderer.cancelled) == 1)
 
 
@@ -293,13 +293,13 @@ async def test_close_cancels_in_flight_render_and_closes_session() -> None:
     harness = build(blockers=[asyncio.Event()])
 
     harness.conversation.submit("hello")
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     await until(lambda: harness.renderer.calls == ["start"])
     await harness.conversation.aclose()
 
     assert harness.conversation.state is ConversationState.IDLE
     assert not harness.motion.awake
-    assert harness.history.messages() == ()
+    assert harness.context.messages() == ()
     assert harness.renderer.calls == ["start", "cancelled"]
 
 
@@ -307,26 +307,26 @@ async def test_context_manager_closes_the_session() -> None:
     harness = build()
 
     harness.conversation.wake()
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     async with harness.conversation:
         pass
 
     assert harness.conversation.state is ConversationState.IDLE
     assert not harness.motion.awake
-    assert harness.history.messages() == ()
+    assert harness.context.messages() == ()
 
 
 async def test_ended_session_turn_closes_session() -> None:
     harness = build(turns=[[EndSession()]])
 
     harness.conversation.submit("go to sleep")
-    harness.history.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
     await harness.conversation.aclose()
 
     assert not harness.motion.awake
     assert harness.agent.texts == ["go to sleep"]
-    assert harness.history.messages() == ()
+    assert harness.context.messages() == ()
 
 
 async def test_a_turn_the_renderer_stopped_reading_is_closed() -> None:

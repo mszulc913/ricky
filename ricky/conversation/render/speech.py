@@ -1,9 +1,9 @@
 import re
 from collections.abc import AsyncIterable, Iterator
 
+from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, TurnEvent
 from ricky.robot import AudioDevice
-from ricky.session.render.base import Renderer
 from ricky.voice.tts import TextToSpeech
 
 # a fragment shorter than this is not worth its own tts request
