@@ -79,7 +79,7 @@ def build_assistant(
             Move(list(motion.moves)),
             WebSearch(search),
             WebFetch(fetch, context.urls),
-            Weather(),
+            Weather(config.timezone),
             CurrentTime(config.timezone),
             Sleep(),
         ],

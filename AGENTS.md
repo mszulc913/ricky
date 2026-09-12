@@ -4,7 +4,7 @@ AI-powered personal assistant for the [Pollen Robotics ReachyMini](https://polle
 
 ## Tooling
 
-The repository targets Python 3.13 and uses `uv` for packaging, `pytest` for tests, `ty` for type checking, and `ruff` for linting and formatting.
+The repository targets Python 3.14 and uses `uv` for packaging, `pytest` for tests, `ty` for type checking, and `ruff` for linting and formatting.
 
 After making changes, run:
 
@@ -31,9 +31,7 @@ Always use `make test` and `make lint` to run tests and lints. Never call `uv ru
 Do not commit your changes.
 
 ## Code style
-
 - Write modern, idiomatic Python: `list` instead of `List`, `match` statements where they read better than an `if`/`elif` chain, `pathlib` instead of `os.path`.
-- Annotate function signatures, but not variables, unless the annotation improves readability.
 - Do not add comments to code unless asked.
 - Order each file top to bottom: public API first, private helpers below.
 - Keep related things together: similar items sit next to each other and every row in the block follows the same shape, so adding one more does not add cognitive load. A trailing comma forces one item per line; if ruff would still reformat only some rows of a uniform block (e.g., wrap long lines inconsistently), suppress it with `# fmt: off`.
@@ -53,5 +51,4 @@ Do not commit your changes.
 - Repetition between tests is fine; do not abstract test cases away for the sake of DRY.
 
 ## New rules
-
 - When the user corrects you, or states a preference this file does not cover, consider asking the user to introduce it as a new rule here.

@@ -1,4 +1,3 @@
-import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -120,14 +119,6 @@ def dropped_connection() -> Reply:
     return reply
 
 
-def stall(delay: float, reply: Reply) -> Reply:
-    async def stalled(request: web.Request) -> web.StreamResponse:
-        await asyncio.sleep(delay)
-        return await reply(request)
-
-    return stalled
-
-
 @dataclass(frozen=True)
 class Recorded:
     payload: dict[str, Any]
@@ -147,20 +138,15 @@ class Harness:
         query: str = "reachy mini",
         *,
         max_retries: int = 0,
-        read_timeout: float = 60.0,
     ) -> list[SearchResult]:
         engine = ExaSearchEngine(
             "test-key",
             max_results=5,
             base_url=str(self._server.make_url("/")),
-            read_timeout=read_timeout,
             max_retries=max_retries,
             backoff=0.0,
         )
-        try:
-            return await engine.search(query)
-        finally:
-            await engine.aclose()
+        return await engine.search(query)
 
     async def fetch(
         self,
@@ -168,19 +154,14 @@ class Harness:
         *,
         max_characters: int = 1_000,
         max_retries: int = 0,
-        read_timeout: float = 60.0,
     ) -> Page:
         fetcher = ExaPageFetcher(
             "test-key",
             base_url=str(self._server.make_url("/")),
-            read_timeout=read_timeout,
             max_retries=max_retries,
             backoff=0.0,
         )
-        try:
-            return await fetcher.fetch(url, max_characters)
-        finally:
-            await fetcher.aclose()
+        return await fetcher.fetch(url, max_characters)
 
     async def handle_search(self, request: web.Request) -> web.StreamResponse:
         self.search_requests.append(Recorded(await request.json(), dict(request.headers)))
@@ -347,15 +328,6 @@ async def test_search_malformed_body_raises(harness: Harness) -> None:
     assert len(harness.search_requests) == 1
 
 
-async def test_search_read_timeout_is_retried(harness: Harness) -> None:
-    harness.search_replies = [stall(0.3, search_body()), search_body()]
-
-    results = await harness.search(max_retries=1, read_timeout=0.05)
-
-    assert results == RESULTS
-    assert len(harness.search_requests) == 2
-
-
 @pytest.mark.parametrize(
     "code",
     [
@@ -416,11 +388,4 @@ async def test_fetch_malformed_body_raises(harness: Harness) -> None:
 
     assert len(harness.contents_requests) == 1
 
-
-async def test_fetch_read_timeout_is_retried(harness: Harness) -> None:
-    harness.contents_replies = [stall(0.3, contents_body()), contents_body()]
-
-    page = await harness.fetch(max_retries=1, read_timeout=0.05)
-
-    assert page == PAGE
-    assert len(harness.contents_requests) == 2
+    assert len(harness.contents_requests) == 1

@@ -1,7 +1,6 @@
 import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from typing import Self
 
 
 class FetchError(Exception): ...
@@ -28,16 +27,6 @@ class PageFetcher(ABC):
         if len(page.text) > max_characters:
             return replace(page, text=page.text[:max_characters], truncated=True)
         return page
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *_exc_info: object) -> None:
-        await self.aclose()
-
-    # Optional hook: only backends holding resources need to override it.
-    async def aclose(self) -> None:  # noqa: B027
-        pass
 
     async def _fetch_with_retries(self, url: str, max_characters: int) -> Page:
         for attempt in range(self._max_retries + 1):

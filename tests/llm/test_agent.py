@@ -5,6 +5,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 
 import pytest
+from structlog.testing import capture_logs
 
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError, RetryableError
@@ -123,6 +124,19 @@ async def test_turn_calls_the_tool_and_streams_its_effects() -> None:
     events = await collect(harness.agent.turn("hello"))
 
     assert events == [tool_call, PerformMove(move="nod"), TextDelta(content="done")]
+
+
+async def test_tool_execution_is_logged() -> None:
+    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    harness = build([[tool_call], [TextDelta(content="done")]])
+
+    with capture_logs() as logs:
+        _events = await collect(harness.agent.turn("hello"))
+
+    assert logs == [
+        {"event": "tool called", "tool": "move", "arguments": {"move": "nod"}, "log_level": "info"},
+        {"event": "tool completed", "tool": "move", "is_error": False, "log_level": "info"},
+    ]
 
 
 async def test_tool_results_are_visible_to_the_next_request() -> None:

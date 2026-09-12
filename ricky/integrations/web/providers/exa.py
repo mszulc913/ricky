@@ -1,5 +1,3 @@
-from typing import Any
-
 import aiohttp
 from pydantic import BaseModel, Field, ValidationError
 
@@ -27,19 +25,29 @@ class ExaSearchEngine(SearchEngine):
         *,
         max_results: int = 5,
         base_url: str | None = None,
-        connect_timeout: float = 10.0,
-        read_timeout: float = 60.0,
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
         super().__init__(max_retries=max_retries, backoff=backoff)
         self._max_results = max_results
-        self._session = _build_session(api_key, base_url, connect_timeout, read_timeout)
+        self._api_key = api_key
+        self._base_url = base_url
 
     async def _attempt(self, query: str) -> list[SearchResult]:
-        payload = _build_search_payload(query, self._max_results)
+        payload = {
+            "query": query,
+            "type": "auto",
+            "numResults": self._max_results,
+            "contents": {"highlights": {"query": query, "numSentences": 2, "highlightsPerUrl": 2}},
+        }
         try:
-            async with self._session.post("search", json=payload) as response:
+            async with (
+                aiohttp.ClientSession(
+                    base_url=api_base(self._base_url or "", _DEFAULT_BASE_URL),
+                    headers={"x-api-key": self._api_key, "Content-Type": "application/json"},
+                ) as session,
+                session.post("search", json=payload) as response,
+            ):
                 if response.status != 200:
                     body = await response.text()
                     message = f"status {response.status}: {body}"
@@ -58,9 +66,6 @@ class ExaSearchEngine(SearchEngine):
             logger.info("exa search usage", cost=wire.cost_dollars.total)
         return [_to_result(result) for result in wire.results]
 
-    async def aclose(self) -> None:
-        await self._session.close()
-
 
 class ExaPageFetcher(PageFetcher):
     def __init__(
@@ -68,13 +73,12 @@ class ExaPageFetcher(PageFetcher):
         api_key: str,
         *,
         base_url: str | None = None,
-        connect_timeout: float = 10.0,
-        read_timeout: float = 60.0,
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
         super().__init__(max_retries=max_retries, backoff=backoff)
-        self._session = _build_session(api_key, base_url, connect_timeout, read_timeout)
+        self._api_key = api_key
+        self._base_url = base_url
 
     async def _attempt(self, url: str, max_characters: int) -> Page:
         # The API returns at most maxCharacters and never says whether it cut the
@@ -82,7 +86,13 @@ class ExaPageFetcher(PageFetcher):
         # from one that fits.
         payload = {"urls": [url], "text": {"maxCharacters": max_characters + 1}}
         try:
-            async with self._session.post("contents", json=payload) as response:
+            async with (
+                aiohttp.ClientSession(
+                    base_url=api_base(self._base_url or "", _DEFAULT_BASE_URL),
+                    headers={"x-api-key": self._api_key, "Content-Type": "application/json"},
+                ) as session,
+                session.post("contents", json=payload) as response,
+            ):
                 if response.status != 200:
                     body = await response.text()
                     message = f"status {response.status}: {body}"
@@ -104,9 +114,6 @@ class ExaPageFetcher(PageFetcher):
             raise FetchError(f"no content returned for {url}")
         result = wire.results[0]
         return Page(url=result.url or url, title=result.title or url, text=result.text)
-
-    async def aclose(self) -> None:
-        await self._session.close()
 
 
 class _WireCost(BaseModel):
@@ -146,30 +153,6 @@ class _WireContentsResponse(BaseModel):
     results: list[_WireContentsResult] = Field(default_factory=list)
     statuses: list[_WirePageStatus] = Field(default_factory=list)
     cost_dollars: _WireCost | None = Field(default=None, alias="costDollars")
-
-
-def _build_session(
-    api_key: str, base_url: str | None, connect_timeout: float, read_timeout: float
-) -> aiohttp.ClientSession:
-    return aiohttp.ClientSession(
-        base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
-        headers={"x-api-key": api_key, "Content-Type": "application/json"},
-        timeout=aiohttp.ClientTimeout(
-            total=None,  # no overall deadline; sock_read bounds silence, not duration
-            connect=connect_timeout,
-            sock_connect=connect_timeout,
-            sock_read=read_timeout,
-        ),
-    )
-
-
-def _build_search_payload(query: str, max_results: int) -> dict[str, Any]:
-    return {
-        "query": query,
-        "type": "auto",
-        "numResults": max_results,
-        "contents": {"highlights": {"query": query, "numSentences": 2, "highlightsPerUrl": 2}},
-    }
 
 
 def _to_result(result: _WireResult) -> SearchResult:

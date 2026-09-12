@@ -37,9 +37,9 @@ async def serve(
         assistant = build_assistant(
             config,
             completion=await stack.enter_async_context(_build_completion(config)),
-            fetch=await stack.enter_async_context(_build_fetch(config)),
+            fetch=_build_fetch(config),
             motion=motion_device,
-            search=await stack.enter_async_context(_build_search(config)),
+            search=_build_search(config),
             voice_io=await _build_voice_io(stack, config, audio_device),
             lines=None if lines is None else lines(),
         )
