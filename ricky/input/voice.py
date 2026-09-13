@@ -63,21 +63,22 @@ class VoiceInput(Input):
             return
 
         self._recording = None
+        logger.debug("recording stopped", duration=recording.duration)
         await self._submit(recording)
 
     def _on_speech_start(self, frame: AudioFrame) -> None:
         if self._conversation.state is ConversationState.RESPONDING:
             if self._continuous_speech_duration < self._config.barge_in_seconds:
+                logger.debug("barge-in too short", duration=self._continuous_speech_duration)
                 return
             logger.info("barge-in", speech_length=self._continuous_speech_duration)
             self._conversation.interrupt()
 
         if frame.doa is not None:
             self._motion.look_towards(frame.doa)
-        self._recording = _Recording(
-            self._preroll.snapshot(),
-            needs_wake=self._conversation.state is ConversationState.IDLE,
-        )
+        needs_wake = self._conversation.state is ConversationState.IDLE
+        logger.debug("recording started", needs_wake=needs_wake)
+        self._recording = _Recording(self._preroll.snapshot(), needs_wake=needs_wake)
 
     async def _submit(self, recording: "_Recording") -> None:
         try:

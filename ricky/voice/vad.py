@@ -16,8 +16,10 @@ logger = get_logger()
 
 onnxruntime.set_default_logger_severity(3)
 
-_SAMPLE_RATE = 16000
+_SAMPLE_RATE = np.array(16000, dtype=np.int64)
+# Silero's context (buffer)
 _CONTEXT_SAMPLES = 64
+# Silero's LSTM's state: (batch, hidden, cell)
 _STATE_SHAPE = (2, 1, 128)
 _SILERO_MODEL_URL = (
     "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
@@ -41,11 +43,20 @@ class SileroVAD(VAD):
 
     async def is_speech(self, frame: AudioFrame) -> bool:
         probability = await asyncio.to_thread(self._probability, frame.pcm)
-        return probability >= self._threshold
+        is_speech = probability >= self._threshold
+
+        if is_speech is not self._was_speech:
+            event = "speech detected" if is_speech else "speech ended"
+            rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
+            logger.debug(event, probability=round(probability, 3), rms=round(rms, 4))
+            self._was_speech = is_speech
+
+        return is_speech
 
     def reset(self) -> None:
         self._state = np.zeros(_STATE_SHAPE, dtype=np.float32)
         self._context = np.zeros((1, _CONTEXT_SAMPLES), dtype=np.float32)
+        self._was_speech = False
 
     def _probability(self, pcm: PCM) -> float:
         if len(pcm) == 0 or len(pcm) % CHUNK_SAMPLES:
@@ -61,7 +72,7 @@ class SileroVAD(VAD):
             {
                 "input": window,
                 "state": self._state,
-                "sr": np.array(_SAMPLE_RATE, dtype=np.int64),
+                "sr": _SAMPLE_RATE,
             },
         )
         self._context = window[:, -_CONTEXT_SAMPLES:]

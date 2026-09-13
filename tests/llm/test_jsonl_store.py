@@ -16,6 +16,7 @@ USAGE = Usage(
     cache_write_tokens=30,
     cache_read_tokens=80,
     completion_tokens=17,
+    cost=0.9,
 )
 USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
 ASSISTANT_MESSAGE = Message(
@@ -166,6 +167,7 @@ async def test_usage_is_written_next_to_the_message_it_belongs_to(tmp_path: Path
         "cache_write_tokens": 30,
         "cache_read_tokens": 80,
         "completion_tokens": 17,
+        "cost": 0.9,
     }
 
 

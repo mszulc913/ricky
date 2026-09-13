@@ -16,18 +16,18 @@ logger = get_logger()
 def main() -> None:
     args = _parse_args()
     try:
+        config = Config(log_level="debug") if args.debug else Config()
         match args.command:
             case "reachy":
-                RickyApp().wrapped_run()
+                RickyApp(config=config).wrapped_run()
             case "local":
                 with suppress(KeyboardInterrupt):
-                    asyncio.run(_local(text=args.text))
+                    asyncio.run(_local(config, text=args.text))
     except ConfigError as e:
         raise SystemExit(str(e)) from None
 
 
-async def _local(*, text: bool) -> None:
-    config = Config()
+async def _local(config: Config, *, text: bool) -> None:
     setup_logging(level=config.log_level)
     logger.info(
         "starting ricky without a robot",
@@ -51,6 +51,7 @@ def _build_audio(config: Config) -> HostAudioDevice:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="ricky")
+    parser.add_argument("--debug", action="store_true", help="log at debug level")
     parser.set_defaults(text=False)
 
     subparsers = parser.add_subparsers(dest="command")

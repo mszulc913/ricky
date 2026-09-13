@@ -20,7 +20,7 @@ EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
 
 _TICK = 0.01
-_JOIN_TIMEOUT = 2.0
+_JOIN_TIMEOUT = 5.0
 _DOA_CENTER = np.pi / 2
 _DOA_DEADBAND = np.deg2rad(5)
 _MAX_BODY_YAW = np.deg2rad(60)
@@ -51,57 +51,78 @@ class ReachyMotionDevice(MotionDevice):
         return tuple(self._libraries)
 
     def wake(self) -> None:
-        self._commands_queue.put(_Wake())
+        self._enqueue(_Wake())
 
     def sleep(self) -> None:
-        self._commands_queue.put(_Sleep())
+        self._enqueue(_Sleep())
 
     def thinking(self) -> None:
-        self._commands_queue.put(_Think(on=True))
+        self._enqueue(_Think(on=True))
 
     def stop_thinking(self) -> None:
-        self._commands_queue.put(_Think(on=False))
+        self._enqueue(_Think(on=False))
 
     def look_towards(self, angle: float) -> None:
-        self._commands_queue.put(_Look(angle=angle))
+        self._enqueue(_Look(angle=angle))
 
     def play(self, move: str) -> None:
-        self._commands_queue.put(_Play(move=move))
+        self._enqueue(_Play(move=move))
 
     def close(self) -> None:
         self._stopped.set()
-        # close() runs on the event loop, and a move in flight blocks the worker until it ends.
         self._worker.join(_JOIN_TIMEOUT)
         if self._worker.is_alive():
             logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
+        # The worker sleeps before exiting; disabling here is the fallback for a hang past the join.
         self._mini.disable_motors()
 
     def _run(self) -> None:
-        while not self._stopped.is_set():
+        while True:
             try:
                 command = self._commands_queue.get(timeout=_TICK)
             except Empty:
-                self._animate()
+                if self._stopped.is_set():
+                    break
+                try:
+                    self._animate()
+                except Exception:
+                    logger.exception("motion animation failed")
+                continue
+            if self._stopped.is_set():
                 continue
             try:
                 self._handle(command)
             except Exception:
                 logger.exception("motion command failed", command=command)
+        command = _Sleep()
+        try:
+            self._handle(command)
+        except Exception:
+            logger.exception("motion command failed", command=command)
+
+    def _enqueue(self, command: _Command) -> None:
+        if self._stopped.is_set():
+            logger.debug("motion command dropped after close", command=command)
+            return
+        self._commands_queue.put(command)
 
     def _handle(self, command: _Command) -> None:
         match command:
             case _Wake():
+                logger.info("waking up")
                 self._awake = True
                 self._mini.wake_up()
                 self._mini.enable_wobbling()
                 self._start_idle(_BREATHING)
             case _Sleep() if self._awake:
+                logger.info("going to sleep")
                 self._awake = False
                 self._start_idle(None)
                 self._mini.disable_wobbling()
                 self._mini.set_target_body_yaw(0.0)
                 self._mini.goto_sleep()
             case _Think(on=on) if self._awake:
+                logger.info("toggled thinking", on=on)
                 self._start_idle(_PONDERING if on else _BREATHING)
             case _Look(angle=angle) if self._awake:
                 self._look(angle)
@@ -127,6 +148,7 @@ class ReachyMotionDevice(MotionDevice):
             return
         self._yaw = yaw
         self._mini.set_target_body_yaw(yaw)
+        logger.debug("setting body yaw", angle=angle, yaw=yaw)
 
     def _play(self, move: str) -> None:
         library = self._libraries.get(move)
@@ -137,6 +159,7 @@ class ReachyMotionDevice(MotionDevice):
         head = self._mini.get_current_head_pose()
         antennas = self._mini.get_present_antenna_joint_positions()
         recorded = library.get(move)
+        logger.info("playing move", move=move)
         self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
         self._mini.goto_target(head, antennas)
 

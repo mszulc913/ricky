@@ -16,8 +16,8 @@ _STOP_POLL_INTERVAL = 0.1
 
 
 class RickyApp(ReachyMiniApp):
-    def __init__(self, running_on_wireless: bool = False) -> None:
-        self.config = Config()
+    def __init__(self, running_on_wireless: bool = False, config: Config | None = None) -> None:
+        self.config = config if config is not None else Config()
         setup_logging(level=self.config.log_level)
         super().__init__(running_on_wireless)
 
@@ -35,8 +35,6 @@ async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.
     )
 
 
-# A threading.Event cannot be awaited, and a blocking wait handed to a worker
-# thread would outlive its cancelled task and stall interpreter shutdown.
 async def _stopped(stop_event: threading.Event) -> None:
     while not stop_event.is_set():  # noqa: ASYNC110 - the event is owned by another thread
         await asyncio.sleep(_STOP_POLL_INTERVAL)

@@ -20,7 +20,6 @@ from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import (
     CurrentTime,
-    Move,
     Sleep,
     Weather,
     WebFetch,
@@ -75,7 +74,6 @@ def build_assistant(
         completion,
         context,
         [
-            Move(list(motion.moves)),
             WebSearch(search),
             WebFetch(fetch, context.urls),
             Weather(config.timezone),

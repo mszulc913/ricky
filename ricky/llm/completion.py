@@ -26,7 +26,10 @@ logger = get_logger()
 class CompletionError(Exception): ...
 
 
-class RetryableError(CompletionError): ...
+class RetryableError(CompletionError):
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,13 @@ class CompletionStream:
             match event:
                 case UsageEvent(usage=usage):
                     self._usage = usage
+                    logger.info(
+                        "completion usage",
+                        prompt_tokens=usage.prompt_tokens,
+                        cached_tokens=usage.cache_read_tokens,
+                        completion_tokens=usage.completion_tokens,
+                        cost=usage.cost,
+                    )
                 case ThinkingDelta():
                     if event.signature:
                         self._signature = event.signature
@@ -110,7 +120,7 @@ class CompletionStream:
             block = self._open_block()
             if block is not None:
                 self._blocks.append(block)
-                logger.info("completion thinking", content=block.content)
+                logger.debug("completion thinking", content=block.content)
             self._thinking = []
         self._signature = None
         self._format = None
@@ -157,10 +167,17 @@ class Completion(ABC):
                     # A stream that already produced events must not be retried.
                     emitted = True
                     yield event
+
                 return
             except RetryableError as e:
                 if emitted or attempt == self._max_retries:
                     raise CompletionError(f"{type(self).__name__} request failed: {e}") from e
+                logger.info(
+                    "retrying completion",
+                    attempt=attempt + 1,
+                    status=e.status,
+                    error=str(e),
+                )
             except CompletionError as e:
                 raise CompletionError(f"{type(self).__name__} request failed: {e}") from e
             await asyncio.sleep(self._backoff * 2.0**attempt)

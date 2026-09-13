@@ -579,7 +579,11 @@ async def test_usage_chunk_maps_to_port_usage(harness: Harness) -> None:
     assert result.events == [TextDelta(content="Hi")]
     assert result.message == Message(role="assistant", content=[Text(content="Hi")])
     assert result.usage == Usage(
-        prompt_tokens=194, cache_write_tokens=100, cache_read_tokens=12, completion_tokens=2
+        prompt_tokens=194,
+        cache_write_tokens=100,
+        cache_read_tokens=12,
+        completion_tokens=2,
+        cost=0.9,
     )
 
 

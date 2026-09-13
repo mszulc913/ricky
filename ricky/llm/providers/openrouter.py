@@ -59,18 +59,20 @@ class OpenRouterCompletion(Completion):
 
     async def _attempt(self, request: Request) -> AsyncIterator[Event]:
         payload = _build_payload(self._model, request)
+        status = -1
         try:
             async with self._session.post("chat/completions", json=payload) as response:
+                status = response.status
                 if response.status != 200:
                     body = await response.text()
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
-                        raise RetryableError(message)
+                        raise RetryableError(message, response.status)
                     raise CompletionError(message)
                 async for event in _parse_stream(response):
                     yield event
         except (aiohttp.ClientError, TimeoutError) as e:
-            raise RetryableError(str(e)) from e
+            raise RetryableError(str(e), status) from e
 
     async def aclose(self) -> None:
         await self._session.close()
@@ -316,6 +318,7 @@ def _to_usage(usage: _WireUsage) -> Usage:
         cache_write_tokens=usage.prompt_tokens_details.cache_write_tokens,
         cache_read_tokens=usage.prompt_tokens_details.cached_tokens,
         completion_tokens=usage.completion_tokens,
+        cost=usage.cost,
     )
 
 
@@ -342,14 +345,8 @@ async def _parse_stream(response: aiohttp.ClientResponse) -> AsyncIterator[Event
             if _is_terminal_error(chunk.error.code):
                 raise CompletionError(f"code {chunk.error.code}: {message}")
             # An error chunk can precede any event, so retries are still possible.
-            raise RetryableError(message)
+            raise RetryableError(message, response.status)
         if chunk.usage is not None:
-            logger.info(
-                "openrouter usage",
-                cost=chunk.usage.cost,
-                prompt_tokens=chunk.usage.prompt_tokens,
-                completion_tokens=chunk.usage.completion_tokens,
-            )
             yield UsageEvent(_to_usage(chunk.usage))
         if not chunk.choices:
             continue

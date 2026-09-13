@@ -80,6 +80,7 @@ class Usage:
     cache_write_tokens: int
     cache_read_tokens: int
     completion_tokens: int
+    cost: float | None = None
 
     @property
     def total_tokens(self) -> int:
