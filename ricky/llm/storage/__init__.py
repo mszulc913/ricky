@@ -1,19 +1,21 @@
 from ricky.llm.storage.base import (
+    EntryID,
+    MessageEntry,
     Session,
-    SessionEntryID,
+    SessionEntry,
     SessionID,
     SessionMetadata,
     SessionStore,
-    SessionStoreEntry,
 )
 from ricky.llm.storage.jsonl import JsonlSessionStore
 
 __all__ = [
+    "EntryID",
     "JsonlSessionStore",
+    "MessageEntry",
     "Session",
-    "SessionEntryID",
+    "SessionEntry",
     "SessionID",
     "SessionMetadata",
     "SessionStore",
-    "SessionStoreEntry",
 ]

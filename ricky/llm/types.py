@@ -7,6 +7,7 @@ class Thinking:
     content: str
     signature: str | None = None
     format: str | None = None
+    type: Literal["thinking"] = "thinking"
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class ThinkingDelta:
 @dataclass(frozen=True)
 class Text:
     content: str
+    type: Literal["text"] = "text"
 
 
 @dataclass(frozen=True)
@@ -33,11 +35,13 @@ class ToolCall:
     id: str
     arguments: str
     thinking_signature: str | None = None
+    type: Literal["tool_call"] = "tool_call"
 
 
 @dataclass(frozen=True)
 class Image:
     content_b64: str
+    type: Literal["image"] = "image"
 
 
 Block = Thinking | Text | ToolCall | Image

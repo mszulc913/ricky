@@ -45,13 +45,13 @@ class Agent:
             # CancelledError when this generator was the one awaiting
             # GeneratorExit when it was parked on a yield and the consumer closed it.
             except (asyncio.CancelledError, GeneratorExit):
-                await self._context.add_message(stream.message)
+                await self._context.add_message(stream.message, stream.usage)
                 await self._context.add_message(
                     Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
                 )
                 raise
 
-            await self._context.add_message(stream.message)
+            await self._context.add_message(stream.message, stream.usage)
 
             tool_calls = [block for block in stream.message.content if isinstance(block, ToolCall)]
             if not tool_calls:

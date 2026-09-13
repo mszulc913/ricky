@@ -2,8 +2,8 @@ import re
 from collections.abc import Sequence
 
 from ricky.llm.prompt import SYSTEM_PROMPT
-from ricky.llm.storage import SessionID, SessionStore
-from ricky.llm.types import Message, Text
+from ricky.llm.storage import MessageEntry, SessionID, SessionStore
+from ricky.llm.types import Message, Text, Usage
 
 _URL = re.compile(r"""https?://[^\s"'<>)\]},]+""")
 _TRAILING_PUNCTUATION = ".;:!?"
@@ -42,13 +42,15 @@ class AgentContext:
     def messages(self) -> Sequence[Message]:
         return tuple(self._messages)
 
-    async def add_message(self, message: Message) -> None:
+    async def add_message(self, message: Message, usage: Usage | None = None) -> None:
         if not self._is_active_session:
             await self._start_session(message)
 
         self._messages.append(message)
         if self._session_id is not None and self._session_store is not None:
-            await self._session_store.append(self._session_id, message)
+            await self._session_store.append(
+                self._session_id, MessageEntry(message=message, usage=usage)
+            )
 
         # Only what the user said and what a tool brought back authorizes a fetch;
         # the model must not be able to reach a URL by writing one down.
