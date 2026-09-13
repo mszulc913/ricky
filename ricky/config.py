@@ -1,7 +1,9 @@
+import contextlib
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Literal
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BeforeValidator, Field
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -88,17 +90,40 @@ class VoiceConfig(_Settings):
     wake_phrases: WakePhrases = ("hey ricky", "hej ricky", "hej riki")
     wake_min_remainder_len: int = 2
     vad_threshold: float = 0.5
+    speech_volume_boost: float = 1.0
     preroll_seconds: float = 0.6
     silence_seconds: float = 0.8
     barge_in_seconds: float = 0.4
     max_utterance_seconds: float = 30.0
 
 
+def _detect_timezone() -> ZoneInfo:
+    keys = []
+    if tz := os.environ.get("TZ", "").removeprefix(":"):
+        keys.append(tz)
+
+    localtime = Path("/etc/localtime")
+    if localtime.is_symlink():
+        parts = localtime.resolve().parts
+        if "zoneinfo" in parts:
+            keys.append("/".join(parts[parts.index("zoneinfo") + 1 :]))
+
+    with contextlib.suppress(OSError):
+        keys.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+
+    for key in keys:
+        try:
+            return ZoneInfo(key)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+    return ZoneInfo("UTC")
+
+
 class Config(_Settings):
     model_config = SettingsConfigDict(env_prefix="RICKY_")
 
     log_level: str = "info"
-    timezone: ZoneInfo = ZoneInfo("UTC")
+    timezone: ZoneInfo = Field(default_factory=_detect_timezone)
     api: ApiConfig = Field(default_factory=ApiConfig)
     llm: LlmConfig = Field(default_factory=LlmConfig)
     stt: SttConfig = Field(default_factory=SttConfig)

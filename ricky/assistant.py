@@ -85,15 +85,23 @@ def build_assistant(
     conversation = Conversation(
         agent,
         context,
-        _build_renderer(motion, voice_io),
+        _build_renderer(config, motion, voice_io),
         motion,
         config=config.conversation,
     )
     return Assistant(conversation, _build_inputs(config, conversation, motion, voice_io, lines))
 
 
-def _build_renderer(motion: MotionDevice, voice_io: VoiceIO | None) -> Renderer:
-    speech = [SpeechRenderer(voice_io.tts, voice_io.audio)] if voice_io is not None else []
+def _build_renderer(config: Config, motion: MotionDevice, voice_io: VoiceIO | None) -> Renderer:
+    speech = (
+        [
+            SpeechRenderer(
+                voice_io.tts, voice_io.audio, volume_boost=config.voice.speech_volume_boost
+            )
+        ]
+        if voice_io is not None
+        else []
+    )
     return BroadcastRenderer([*speech, MotionRenderer(motion)])
 
 

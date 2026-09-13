@@ -1,4 +1,5 @@
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -126,3 +127,35 @@ def test_wake_phrases_are_read_as_a_comma_separated_list(
     config = Config()
 
     assert config.voice.wake_phrases == phrases
+
+
+def test_the_speech_volume_boost_is_read_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RICKY_VOICE_SPEECH_VOLUME_BOOST", "2.5")
+
+    config = Config()
+
+    assert config.voice.speech_volume_boost == 2.5
+
+
+def test_the_timezone_is_autodetected_from_the_tz_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.delenv("RICKY_TIMEZONE", raising=False)
+
+    config = Config()
+
+    assert config.timezone == ZoneInfo("Asia/Tokyo")
+
+
+def test_the_timezone_setting_beats_the_tz_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setenv("RICKY_TIMEZONE", "Europe/Warsaw")
+
+    config = Config()
+
+    assert config.timezone == ZoneInfo("Europe/Warsaw")

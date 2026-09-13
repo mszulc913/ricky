@@ -1,5 +1,6 @@
 import asyncio
 
+import numpy as np
 import pytest
 
 from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
@@ -14,6 +15,24 @@ SECOND = "And the second one follows."
 def sentences(text: str) -> list[str]:
     buffer = _SentenceBuffer()
     return list(buffer.feed(text))
+
+
+@pytest.mark.parametrize(
+    ("boost", "amplitude"),
+    [
+        pytest.param(1.0, 0.1, id="no-boost-plays-synthesis-unchanged"),
+        pytest.param(2.0, 0.2, id="boost-scales"),
+        pytest.param(12.0, 1.0, id="boost-clips-to-full-scale"),
+    ],
+)
+async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
+    boost: float, amplitude: float
+) -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
+
+    await SpeechRenderer(tts, audio, volume_boost=boost).render(stream([TextDelta(content=FIRST)]))
+
+    assert np.array_equal(audio.played, [np.full(len(FIRST), amplitude, dtype=np.float32)])
 
 
 async def test_speaks_each_sentence_as_it_completes() -> None:
