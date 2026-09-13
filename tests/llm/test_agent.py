@@ -3,6 +3,7 @@ import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from structlog.testing import capture_logs
@@ -10,6 +11,7 @@ from structlog.testing import capture_logs
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError, RetryableError
 from ricky.llm.context import AgentContext
+from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult
 from ricky.llm.types import (
     EndSession,
@@ -20,9 +22,17 @@ from ricky.llm.types import (
     TextDelta,
     ToolCall,
     TurnEvent,
+    Usage,
+    UsageEvent,
 )
 from tests.fakes import FakeCompletion
 
+USAGE = Usage(
+    prompt_tokens=120,
+    cache_write_tokens=30,
+    cache_read_tokens=80,
+    completion_tokens=17,
+)
 USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
 INTERRUPTED_MESSAGE = Message(
     role="user",
@@ -78,9 +88,10 @@ def build(
     tools: Sequence[Tool] = (),
     error: Exception | None = None,
     max_iterations: int = 3,
+    storage: SessionStore | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
-    context = AgentContext(system_prompt="")
+    context = AgentContext(system_prompt="", storage=storage)
     agent = Agent(
         completion,
         context,
@@ -115,6 +126,51 @@ async def test_turn_streams_deltas_and_records_the_answer() -> None:
         USER_MESSAGE,
         Message(role="assistant", content=[Text(content="hi there")]),
     )
+
+
+async def test_every_answer_is_stored_with_the_usage_it_cost(tmp_path: Path) -> None:
+    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    final_usage = Usage(
+        prompt_tokens=200,
+        cache_write_tokens=0,
+        cache_read_tokens=150,
+        completion_tokens=9,
+    )
+    store = JsonlSessionStore(tmp_path)
+    harness = build(
+        [[tool_call, UsageEvent(USAGE)], [TextDelta(content="done"), UsageEvent(final_usage)]],
+        storage=store,
+    )
+
+    _events = await collect(harness.agent.turn("hello"))
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+
+    assert [(entry.message, entry.usage) for entry in session.entries] == [
+        (USER_MESSAGE, None),
+        (Message(role="assistant", content=[tool_call]), USAGE),
+        (
+            Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
+            None,
+        ),
+        (Message(role="assistant", content=[Text(content="done")]), final_usage),
+    ]
+
+
+async def test_an_answer_the_provider_never_priced_is_stored_without_usage(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    harness = build([[TextDelta(content="hi")]], storage=store)
+
+    _events = await collect(harness.agent.turn("hello"))
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+
+    assert [(entry.message, entry.usage) for entry in session.entries] == [
+        (USER_MESSAGE, None),
+        (Message(role="assistant", content=[Text(content="hi")]), None),
+    ]
 
 
 async def test_turn_calls_the_tool_and_streams_its_effects() -> None:

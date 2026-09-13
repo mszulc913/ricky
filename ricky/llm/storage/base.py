@@ -1,33 +1,39 @@
 import abc
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import NewType
+from typing import Literal, NewType
 from uuid import UUID, uuid4
 
-from ricky.llm.types import Message
+from ricky.llm.types import Message, Usage
 
 SessionID = NewType("SessionID", UUID)
-SessionEntryID = NewType("SessionEntryID", UUID)
+EntryID = NewType("EntryID", UUID)
 
 
-@dataclass
-class SessionStoreEntry:
-    message: Message
-    id: SessionEntryID = field(default_factory=lambda: SessionEntryID(uuid4()))
-    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-
-
-@dataclass
+@dataclass(frozen=True)
 class SessionMetadata:
     name: str
     id: SessionID = field(default_factory=lambda: SessionID(uuid4()))
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
+@dataclass(frozen=True)
+class MessageEntry:
+    message: Message
+    usage: Usage | None = None
+    id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    type: Literal["message"] = "message"
+
+
+# TODO: expand the union with more types
+SessionEntry = MessageEntry
+
+
 @dataclass
 class Session:
     metadata: SessionMetadata
-    messages: list[SessionStoreEntry] = field(default_factory=list)
+    entries: list[SessionEntry] = field(default_factory=list)
 
     @property
     def id(self) -> SessionID:
@@ -45,4 +51,6 @@ class SessionStore(abc.ABC):
     async def get_session(self, session_id: SessionID) -> Session: ...
 
     @abc.abstractmethod
-    async def append(self, session: SessionID, message: Message | list[Message]) -> None: ...
+    async def append(
+        self, session_id: SessionID, entries: SessionEntry | list[SessionEntry]
+    ) -> None: ...
