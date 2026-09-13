@@ -123,7 +123,7 @@ class ReachyMotionDevice(MotionDevice):
                 self._mini.goto_sleep()
             case _Think(on=on) if self._awake:
                 logger.info("toggled thinking", on=on)
-                self._start_idle(_PONDERING if on else _BREATHING)
+                self._start_idle(_THINKING if on else _BREATHING)
             case _Look(angle=angle) if self._awake:
                 self._look(angle)
             case _Play(move=move) if self._awake:
@@ -208,4 +208,4 @@ class _Idle(Move):
 
 
 _BREATHING = _Idle(z=0.02, z_swing=0.02, z_hz=0.1, pitch=0.0, sway=10.0, sway_hz=0.5)
-_PONDERING = _Idle(z=0.01, z_swing=0.01, z_hz=0.3, pitch=12.0, sway=25.0, sway_hz=1.2)
+_THINKING = _Idle(z=0.02, z_swing=0.02, z_hz=0.1, pitch=0.0, sway=25.0, sway_hz=1.2)

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import BeforeValidator, Field
@@ -15,19 +15,13 @@ def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted({phrase.strip().lower() for phrase in phrases if phrase.strip()}))
 
 
-# NoDecode: the settings source would otherwise json-decode the value before
-# _split_phrases sees the comma-separated list.
 WakePhrases = Annotated[tuple[str, ...], NoDecode, BeforeValidator(_split_phrases)]
-
-_ENV_FILE = ".env"
-_PROJECT_MARKERS = ("pyproject.toml", ".git")
 
 
 class _Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", frozen=True)
-
-    def __init__(self, **values: Any) -> None:
-        super().__init__(_env_file=_find_env_file(Path.cwd()), **values)
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", frozen=True
+    )
 
 
 class ApiConfig(_Settings):
@@ -116,9 +110,6 @@ class Config(_Settings):
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
 
 
-# Every field has a default so the config is always constructible; what is genuinely
-# required depends on how ricky is run, so it is checked once at startup instead of
-# surfacing as a provider error on the first turn.
 def check_config(config: Config, *, voice: bool) -> None:
     required = {
         "RICKY_API_URL": config.api.url,
@@ -130,16 +121,3 @@ def check_config(config: Config, *, voice: bool) -> None:
 
     if missing := [name for name, value in required.items() if not value]:
         raise ConfigError(f"not configured: set {', '.join(missing)} in the environment or .env")
-
-
-# Never picks up a .env from outside the project.
-def _find_env_file(cwd: Path) -> Path | None:
-    boundaries = (Path.home(), Path(cwd.anchor))
-    for directory in (cwd, *cwd.parents):
-        if directory in boundaries:
-            break
-        if (candidate := directory / _ENV_FILE).is_file():
-            return candidate
-        if any((directory / marker).exists() for marker in _PROJECT_MARKERS):
-            break
-    return None

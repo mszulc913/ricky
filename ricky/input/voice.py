@@ -73,7 +73,6 @@ class VoiceInput(Input):
                 return
             logger.info("barge-in", speech_length=self._continuous_speech_duration)
             self._conversation.interrupt()
-
         if frame.doa is not None:
             self._motion.look_towards(frame.doa)
         needs_wake = self._conversation.state is ConversationState.IDLE

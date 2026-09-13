@@ -25,6 +25,7 @@ _SILERO_MODEL_URL = (
     "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
 )
 _SILERO_MODEL_LOCAL_PATH = Path.home() / ".cache" / "ricky" / "silero_vad.onnx"
+_LEVEL_REPORT_EVERY = 2.0
 
 
 class VAD(ABC):
@@ -39,15 +40,19 @@ class SileroVAD(VAD):
     def __init__(self, *, threshold: float = 0.5) -> None:
         self._threshold = threshold
         self._session = _load_session()
+        self._peak_probability = 0.0
+        self._peak_rms = 0.0
+        self._since_report = 0.0
         self.reset()
 
     async def is_speech(self, frame: AudioFrame) -> bool:
         probability = await asyncio.to_thread(self._probability, frame.pcm)
+        rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
+        self._report_level(probability, rms, frame.duration)
         is_speech = probability >= self._threshold
 
         if is_speech is not self._was_speech:
             event = "speech detected" if is_speech else "speech ended"
-            rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
             logger.debug(event, probability=round(probability, 3), rms=round(rms, 4))
             self._was_speech = is_speech
 
@@ -57,6 +62,24 @@ class SileroVAD(VAD):
         self._state = np.zeros(_STATE_SHAPE, dtype=np.float32)
         self._context = np.zeros((1, _CONTEXT_SAMPLES), dtype=np.float32)
         self._was_speech = False
+        self._peak_probability = 0.0
+        self._peak_rms = 0.0
+        self._since_report = 0.0
+
+    def _report_level(self, probability: float, rms: float, duration: float) -> None:
+        self._peak_probability = max(self._peak_probability, probability)
+        self._peak_rms = max(self._peak_rms, rms)
+        self._since_report += duration
+        if self._since_report < _LEVEL_REPORT_EVERY:
+            return
+        logger.debug(
+            "vad level",
+            probability=round(self._peak_probability, 3),
+            rms=round(self._peak_rms, 4),
+        )
+        self._peak_probability = 0.0
+        self._peak_rms = 0.0
+        self._since_report = 0.0
 
     def _probability(self, pcm: PCM) -> float:
         if len(pcm) == 0 or len(pcm) % CHUNK_SAMPLES:
