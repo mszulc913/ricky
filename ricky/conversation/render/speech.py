@@ -3,6 +3,7 @@ from collections.abc import AsyncIterable, Iterator
 
 import numpy as np
 
+from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, TurnEvent
 from ricky.robot import AudioDevice
@@ -17,10 +18,12 @@ _LOOKAHEAD_SECONDS = 3.0
 
 
 class SpeechRenderer(Renderer):
-    def __init__(self, tts: TextToSpeech, audio: AudioDevice, *, volume_boost: float = 1.0) -> None:
+    def __init__(
+        self, tts: TextToSpeech, audio: AudioDevice, config: ConfigView[VoiceConfig]
+    ) -> None:
         self._tts = tts
         self._audio = audio
-        self._volume_boost = volume_boost
+        self._config = config
 
     async def render(self, events: AsyncIterable[TurnEvent]) -> None:
         sentences = _SentenceBuffer()
@@ -39,8 +42,8 @@ class SpeechRenderer(Renderer):
     async def _speak(self, sentence: str) -> None:
         await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
         pcm = await self._tts.synthesize(sentence)
-        if self._volume_boost != 1.0:
-            pcm = np.clip(pcm * self._volume_boost, -1.0, 1.0)
+        if (boost := self._config.read().speech_volume_boost) != 1.0:
+            pcm = np.clip(pcm * boost, -1.0, 1.0)
         self._audio.play(pcm)
 
 

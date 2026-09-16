@@ -3,7 +3,7 @@ from collections.abc import AsyncIterable, Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import Config, check_config
+from ricky.config import ConfigStore, check_config
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
 from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
@@ -22,25 +22,25 @@ logger = get_logger()
 
 
 async def serve(
-    config: Config,
     *,
+    config_store: ConfigStore,
     audio: Callable[[], AudioDevice] | None,
     motion: Callable[[], MotionDevice],
     lines: Callable[[], AsyncIterable[str]] | None = None,
     stopped: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
-    check_config(config, voice=audio is not None)
+    check_config(config_store.current, voice=audio is not None)
     async with AsyncExitStack() as stack:
         motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
 
         assistant = build_assistant(
-            config,
-            completion=await stack.enter_async_context(_build_completion(config)),
-            fetch=_build_fetch(config),
+            config_store=config_store,
+            completion=await stack.enter_async_context(_build_completion(config_store)),
+            fetch=_build_fetch(config_store),
             motion=motion_device,
-            search=_build_search(config),
-            voice_io=await _build_voice_io(stack, config, audio_device),
+            search=_build_search(config_store),
+            voice_io=await _build_voice_io(stack, config_store, audio_device),
             lines=None if lines is None else lines(),
         )
         await _run(assistant, stopped)
@@ -64,27 +64,30 @@ async def _run(assistant: Assistant, stopped: Callable[[], Awaitable[None]] | No
 
 
 async def _build_voice_io(
-    stack: AsyncExitStack, config: Config, audio: AudioDevice | None
+    stack: AsyncExitStack, config_store: ConfigStore, audio: AudioDevice | None
 ) -> VoiceIO | None:
     if audio is None:
         return None
     return VoiceIO(
         audio=audio,
-        stt=await stack.enter_async_context(_build_stt(config)),
-        tts=await stack.enter_async_context(_build_tts(config)),
-        vad=_build_vad(config),
+        stt=await stack.enter_async_context(_build_stt(config_store)),
+        tts=await stack.enter_async_context(_build_tts(config_store)),
+        vad=_build_vad(config_store),
     )
 
 
-def _build_completion(config: Config) -> Completion:
+def _build_completion(config_store: ConfigStore) -> Completion:
+    config = config_store.current
     return OpenRouterCompletion(config.api.key, config.llm.model, base_url=config.api.url)
 
 
-def _build_stt(config: Config) -> SpeechToText:
+def _build_stt(config_store: ConfigStore) -> SpeechToText:
+    config = config_store.current
     return OpenRouterSpeechToText(config.api.key, config.stt.model, base_url=config.api.url)
 
 
-def _build_tts(config: Config) -> TextToSpeech:
+def _build_tts(config_store: ConfigStore) -> TextToSpeech:
+    config = config_store.current
     return OpenRouterTextToSpeech(
         config.api.key,
         config.tts.voice,
@@ -94,21 +97,23 @@ def _build_tts(config: Config) -> TextToSpeech:
     )
 
 
-def _build_search(config: Config) -> SearchEngine:
-    match config.web.search_provider:
-        case "exa" if config.web.exa_api_key:
-            return ExaSearchEngine(config.web.exa_api_key, max_results=config.web.max_results)
+def _build_search(config_store: ConfigStore) -> SearchEngine:
+    web = config_store.current.web
+    match web.search_provider:
+        case "exa" if web.exa_api_key:
+            return ExaSearchEngine(web.exa_api_key, max_results=web.max_results)
         case "exa":
             logger.warning("exa search selected without an api key", fallback="ddgs")
-            return DdgsSearchEngine(max_results=config.web.max_results)
+            return DdgsSearchEngine(max_results=web.max_results)
         case _:
-            return DdgsSearchEngine(max_results=config.web.max_results)
+            return DdgsSearchEngine(max_results=web.max_results)
 
 
-def _build_fetch(config: Config) -> PageFetcher:
-    match config.web.fetch_provider:
-        case "exa" if config.web.exa_api_key:
-            return ExaPageFetcher(config.web.exa_api_key)
+def _build_fetch(config_store: ConfigStore) -> PageFetcher:
+    web = config_store.current.web
+    match web.fetch_provider:
+        case "exa" if web.exa_api_key:
+            return ExaPageFetcher(web.exa_api_key)
         case "exa":
             logger.warning("exa fetch selected without an api key", fallback="ddgs")
             return DdgsPageFetcher()
@@ -116,5 +121,5 @@ def _build_fetch(config: Config) -> PageFetcher:
             return DdgsPageFetcher()
 
 
-def _build_vad(config: Config) -> VAD:
-    return SileroVAD(threshold=config.voice.vad_threshold)
+def _build_vad(config_store: ConfigStore) -> VAD:
+    return SileroVAD(threshold=config_store.current.voice.vad_threshold)

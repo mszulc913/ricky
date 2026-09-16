@@ -5,7 +5,7 @@ from functools import partial
 from reachy_mini import ReachyMini
 from reachy_mini.apps.app import ReachyMiniApp
 
-from ricky.config import Config
+from ricky.config import ConfigStore
 from ricky.logging import get_logger, setup_logging
 from ricky.robot.reachy import ReachyAudioDevice, ReachyMotionDevice
 from ricky.runtime import serve
@@ -16,19 +16,25 @@ _STOP_POLL_INTERVAL = 0.1
 
 
 class RickyApp(ReachyMiniApp):
-    def __init__(self, running_on_wireless: bool = False, config: Config | None = None) -> None:
-        self.config = config if config is not None else Config()
-        setup_logging(level=self.config.log_level)
+    def __init__(self, config_store: ConfigStore, running_on_wireless: bool = False) -> None:
+        self._config_store = config_store
+        setup_logging(level=config_store.current.log_level)
         super().__init__(running_on_wireless)
 
     def run(self, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
-        logger.info("starting ricky", api_url=self.config.api.url, model=self.config.llm.model)
-        asyncio.run(_serve(self.config, reachy_mini, stop_event))
+        logger.info(
+            "starting ricky",
+            api_url=self._config_store.current.api.url,
+            model=self._config_store.current.llm.model,
+        )
+        asyncio.run(_serve(reachy_mini, stop_event, self._config_store))
 
 
-async def _serve(config: Config, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
+async def _serve(
+    reachy_mini: ReachyMini, stop_event: threading.Event, config_store: ConfigStore
+) -> None:
     await serve(
-        config,
+        config_store=config_store,
         audio=partial(ReachyAudioDevice, reachy_mini),
         motion=partial(ReachyMotionDevice, reachy_mini),
         stopped=partial(_stopped, stop_event),

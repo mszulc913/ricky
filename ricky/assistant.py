@@ -3,7 +3,7 @@ import sys
 from collections.abc import AsyncIterable, Iterable, Sequence
 from dataclasses import dataclass
 
-from ricky.config import Config
+from ricky.config import ConfigStore, ConfigView, VoiceConfig
 from ricky.conversation import Conversation
 from ricky.conversation.render import (
     BroadcastRenderer,
@@ -57,8 +57,8 @@ class Assistant:
 
 
 def build_assistant(
-    config: Config,
     *,
+    config_store: ConfigStore,
     completion: Completion,
     fetch: PageFetcher,
     motion: MotionDevice,
@@ -69,6 +69,7 @@ def build_assistant(
     if voice_io is None and lines is None:
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
+    config = config_store.current
     context = AgentContext(storage=JsonlSessionStore(config.session_store.root))
     agent = Agent(
         completion,
@@ -85,35 +86,34 @@ def build_assistant(
     conversation = Conversation(
         agent,
         context,
-        _build_renderer(config, motion, voice_io),
+        _build_renderer(motion, voice_io, config_store.voice),
         motion,
-        config=config.conversation,
+        config=config_store.conversation,
     )
-    return Assistant(conversation, _build_inputs(config, conversation, motion, voice_io, lines))
+    return Assistant(
+        conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)
+    )
 
 
-def _build_renderer(config: Config, motion: MotionDevice, voice_io: VoiceIO | None) -> Renderer:
-    speech = (
-        [
-            SpeechRenderer(
-                voice_io.tts, voice_io.audio, volume_boost=config.voice.speech_volume_boost
-            )
-        ]
-        if voice_io is not None
-        else []
-    )
+def _build_renderer(
+    motion: MotionDevice, voice_io: VoiceIO | None, config: ConfigView[VoiceConfig]
+) -> Renderer:
+    speech = []
+    if voice_io is not None:
+        speech.append(SpeechRenderer(voice_io.tts, voice_io.audio, config))
     return BroadcastRenderer([*speech, MotionRenderer(motion)])
 
 
 def _build_inputs(
-    config: Config,
     conversation: Conversation,
     motion: MotionDevice,
     voice_io: VoiceIO | None,
     lines: AsyncIterable[str] | None,
+    config_store: ConfigStore,
 ) -> Sequence[Input]:
     inputs: list[Input] = []
     if voice_io is not None:
+        wake = config_store.current.voice
         inputs.append(
             VoiceInput(
                 voice_io.audio,
@@ -122,10 +122,10 @@ def _build_inputs(
                 motion,
                 conversation,
                 wake_words=WakeWords(
-                    list(config.voice.wake_phrases),
-                    min_remainder_len=config.voice.wake_min_remainder_len,
+                    list(wake.wake_phrases),
+                    min_remainder_len=wake.wake_min_remainder_len,
                 ),
-                config=config.voice,
+                config=config_store.voice,
             )
         )
     if lines is not None:

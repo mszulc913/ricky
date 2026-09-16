@@ -1,7 +1,7 @@
 from collections import deque
 from collections.abc import Iterable, Sequence
 
-from ricky.config import VoiceConfig
+from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
@@ -23,7 +23,7 @@ class VoiceInput(Input):
         conversation: Conversation,
         *,
         wake_words: WakeWords,
-        config: VoiceConfig,
+        config: ConfigView[VoiceConfig],
     ) -> None:
         self._audio = audio
         self._vad = vad
@@ -32,7 +32,7 @@ class VoiceInput(Input):
         self._conversation = conversation
         self._wake_words = wake_words
         self._config = config
-        self._preroll = _Preroll(config.preroll_seconds)
+        self._preroll = _Preroll(config)
         self._recording: _Recording | None = None
         self._continuous_speech_duration = 0.0
 
@@ -57,9 +57,10 @@ class VoiceInput(Input):
         if is_speech:
             self._conversation.keep_alive()
 
-        if recording.duration >= self._config.max_utterance_seconds:
+        config = self._config.read()
+        if recording.duration >= config.max_utterance_seconds:
             logger.warning("utterance too long, cutting off", duration=recording.duration)
-        elif recording.silence < self._config.silence_seconds:
+        elif recording.silence < config.silence_seconds:
             return
 
         self._recording = None
@@ -68,7 +69,7 @@ class VoiceInput(Input):
 
     def _on_speech_start(self, frame: AudioFrame) -> None:
         if self._conversation.state is ConversationState.RESPONDING:
-            if self._continuous_speech_duration < self._config.barge_in_seconds:
+            if self._continuous_speech_duration < self._config.read().barge_in_seconds:
                 logger.debug("barge-in too short", duration=self._continuous_speech_duration)
                 return
             logger.info("barge-in", speech_length=self._continuous_speech_duration)
@@ -119,15 +120,15 @@ class _Recording:
 
 
 class _Preroll:
-    def __init__(self, seconds: float) -> None:
-        self._seconds = seconds
+    def __init__(self, config: ConfigView[VoiceConfig]) -> None:
+        self._config = config
         self._frames: deque[AudioFrame] = deque()
         self._duration = 0.0
 
     def append(self, frame: AudioFrame) -> None:
         self._frames.append(frame)
         self._duration += frame.duration
-        while len(self._frames) > 1 and self._duration > self._seconds:
+        while len(self._frames) > 1 and self._duration > self._config.read().preroll_seconds:
             self._duration -= self._frames.popleft().duration
 
     def snapshot(self) -> Sequence[AudioFrame]:

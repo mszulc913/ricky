@@ -1,100 +1,59 @@
 import contextlib
+import json
 import os
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BeforeValidator, Field
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+from pydantic.fields import FieldInfo
 
 
 class ConfigError(Exception): ...
 
 
+# a credential: report it as set, never show the value
+@dataclass(frozen=True)
+class Secret: ...
+
+
+# the default is resolved from this machine, so it is not worth writing to a file
+@dataclass(frozen=True)
+class Detected: ...
+
+
+# a session cannot start without it; voice_only limits it to spoken sessions
+@dataclass(frozen=True)
+class Required:
+    voice_only: bool = False
+
+
+# this environment variable beats the settings file
+@dataclass(frozen=True)
+class EnvVar:
+    variable: str
+
+
 def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
     phrases = raw.split(",") if isinstance(raw, str) else raw
-    return tuple(sorted({phrase.strip().lower() for phrase in phrases if phrase.strip()}))
+    try:
+        cleaned = {phrase.strip().lower() for phrase in phrases if phrase.strip()}
+    except (AttributeError, TypeError) as e:
+        raise ValueError(f"invalid wake_phrases: {raw!r}") from e
+    return tuple(sorted(cleaned))
 
 
-WakePhrases = Annotated[tuple[str, ...], NoDecode, BeforeValidator(_split_phrases)]
+def _xdg_root(env_var: str, default: str) -> Path:
+    return Path(os.environ.get(env_var) or Path.home() / default)
 
 
-class _Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore", frozen=True
-    )
-
-
-class ApiConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_API_")
-
-    url: str = ""
-    key: str = ""
-
-
-class LlmConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_LLM_")
-
-    model: str = ""
-    max_iterations: int = 8
-
-
-class SttConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_STT_")
-
-    model: str = ""
-
-
-class TtsConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_TTS_")
-
-    model: str = "mistralai/voxtral-mini-tts-2603"
-    voice: str = "en_paul_neutral"
-    sample_rate: int = 16_000
-
-
-class AudioConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_AUDIO_")
-
-    # Substrings of the device names; empty leaves the choice to the system.
-    input_device: str = ""
-    output_device: str = ""
-
-
-class WebConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_WEB_")
-
-    exa_api_key: str = ""
-    search_provider: Literal["ddgs", "exa"] = "ddgs"
-    fetch_provider: Literal["ddgs", "exa"] = "ddgs"
-    max_results: int = 5
-
-
-class ConversationConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_CONVERSATION_")
-
-    timeout: float = 120.0
-    turn_grace: float = 60.0
-
-
-class SessionStoreConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_SESSION_STORE_")
-
-    root: Path = Path.home() / ".local/share/ricky/sessions"
-
-
-class VoiceConfig(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_VOICE_")
-
-    wake_phrases: WakePhrases = ("hey ricky", "hej ricky", "hej riki")
-    wake_min_remainder_len: int = 2
-    vad_threshold: float = 0.5
-    speech_volume_boost: float = 1.0
-    preroll_seconds: float = 0.6
-    silence_seconds: float = 0.8
-    barge_in_seconds: float = 0.4
-    max_utterance_seconds: float = 30.0
+def _sessions_root() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "sessions"
 
 
 def _detect_timezone() -> ZoneInfo:
@@ -102,14 +61,13 @@ def _detect_timezone() -> ZoneInfo:
     if tz := os.environ.get("TZ", "").removeprefix(":"):
         keys.append(tz)
 
-    localtime = Path("/etc/localtime")
-    if localtime.is_symlink():
-        parts = localtime.resolve().parts
-        if "zoneinfo" in parts:
-            keys.append("/".join(parts[parts.index("zoneinfo") + 1 :]))
+    parts = Path("/etc/localtime").resolve().parts
+    if "zoneinfo" in parts:
+        keys.append("/".join(parts[parts.index("zoneinfo") + 1 :]))
 
     with contextlib.suppress(OSError):
-        keys.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+        if zone := Path("/etc/timezone").read_text(encoding="utf-8").strip():
+            keys.append(zone)
 
     for key in keys:
         try:
@@ -119,30 +77,515 @@ def _detect_timezone() -> ZoneInfo:
     return ZoneInfo("UTC")
 
 
-class Config(_Settings):
-    model_config = SettingsConfigDict(env_prefix="RICKY_")
+def _autodetect(raw: object) -> object:
+    return _detect_timezone() if raw is None else raw
 
-    log_level: str = "info"
-    timezone: ZoneInfo = Field(default_factory=_detect_timezone)
-    api: ApiConfig = Field(default_factory=ApiConfig)
-    llm: LlmConfig = Field(default_factory=LlmConfig)
-    stt: SttConfig = Field(default_factory=SttConfig)
-    tts: TtsConfig = Field(default_factory=TtsConfig)
-    audio: AudioConfig = Field(default_factory=AudioConfig)
-    web: WebConfig = Field(default_factory=WebConfig)
-    conversation: ConversationConfig = Field(default_factory=ConversationConfig)
-    session_store: SessionStoreConfig = Field(default_factory=SessionStoreConfig)
-    voice: VoiceConfig = Field(default_factory=VoiceConfig)
+
+WakePhrases = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
+Timezone = Annotated[ZoneInfo, BeforeValidator(_autodetect)]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ApiConfig(_Model):
+    url: Annotated[str, Required(), EnvVar("RICKY_API_URL")] = Field(
+        default="",
+        description="Base URL of the OpenAI-compatible API, for example https://api.openai.com/v1.",
+    )
+    key: Annotated[str, Secret(), Required(), EnvVar("RICKY_API_KEY")] = Field(
+        default="",
+        description="API key for that service.",
+    )
+
+
+class LlmConfig(_Model):
+    model: Annotated[str, Required()] = Field(
+        default="",
+        description="Chat model identifier sent to the API, for example openai/gpt-5.6-luna.",
+    )
+    max_iterations: int = Field(
+        default=10,
+        ge=1,
+        description="Maximum number of tool-call rounds the agent may spend on one request.",
+    )
+
+
+class SttConfig(_Model):
+    model: Annotated[str, Required(voice_only=True)] = Field(
+        default="",
+        description="Speech-to-text model identifier.",
+    )
+
+
+class TtsConfig(_Model):
+    model: Annotated[str, Required(voice_only=True)] = Field(
+        default="",
+        description="Text-to-speech model identifier.",
+    )
+    voice: str = Field(
+        default="en_paul_neutral",
+        description="Voice used by the text-to-speech model.",
+    )
+    sample_rate: int = Field(
+        default=16_000,
+        gt=0,
+        description="Sample rate in Hz requested from the text-to-speech model.",
+    )
+
+
+class AudioConfig(_Model):
+    input_device: str = Field(
+        default="",
+        description=(
+            "Substring of the input device name to capture from; "
+            "empty leaves the choice to the system."
+        ),
+    )
+    output_device: str = Field(
+        default="",
+        description=(
+            "Substring of the output device name to play to; empty leaves the choice to the system."
+        ),
+    )
+
+
+class WebConfig(_Model):
+    exa_api_key: Annotated[str, Secret()] = Field(
+        default="",
+        description=(
+            "API key for Exa. Required when a provider is set to exa; "
+            "otherwise that provider falls back to ddgs."
+        ),
+    )
+    search_provider: Literal["ddgs", "exa"] = Field(
+        default="ddgs",
+        description="Search engine: ddgs or exa.",
+    )
+    fetch_provider: Literal["ddgs", "exa"] = Field(
+        default="ddgs",
+        description="Page fetcher: ddgs or exa.",
+    )
+    max_results: int = Field(
+        default=5,
+        ge=1,
+        description="Maximum number of search results per query.",
+    )
+
+
+class ConversationConfig(_Model):
+    timeout: float = Field(
+        default=120.0,
+        gt=0,
+        description="Seconds of inactivity before the conversation session closes.",
+    )
+    turn_grace: float = Field(
+        default=60.0,
+        ge=0,
+        description=(
+            "Extra seconds a turn gets to finish after the session timeout before it is cut off."
+        ),
+    )
+
+
+class SessionStoreConfig(_Model):
+    root: Annotated[Path, Detected()] = Field(
+        default_factory=_sessions_root,
+        description=(
+            "Directory where session transcripts are stored. Defaults to "
+            "$XDG_DATA_HOME/ricky/sessions, or ~/.local/share/ricky/sessions when unset."
+        ),
+    )
+
+
+class VoiceConfig(_Model):
+    wake_phrases: WakePhrases = Field(
+        default=("hej ricky", "hej riki", "hey ricky"),
+        description=(
+            "Phrases that wake the assistant, given as a JSON list or a comma-separated string; "
+            "matching ignores case."
+        ),
+    )
+    wake_min_remainder_len: int = Field(
+        default=2,
+        ge=0,
+        description=(
+            "Minimum number of characters after the wake phrase "
+            "for the rest to be treated as a request."
+        ),
+    )
+    vad_threshold: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Voice-activity probability above which an audio frame counts as speech.",
+    )
+    speech_volume_boost: float = Field(
+        default=1.0,
+        ge=0,
+        description="Linear gain applied to synthesized speech; 1.0 leaves it unchanged.",
+    )
+    preroll_seconds: float = Field(
+        default=0.6,
+        ge=0,
+        description=(
+            "Seconds of audio kept before detected speech so the start of an utterance is not lost."
+        ),
+    )
+    silence_seconds: float = Field(
+        default=0.8,
+        ge=0,
+        description="Seconds of silence that end an utterance.",
+    )
+    barge_in_seconds: float = Field(
+        default=0.4,
+        ge=0,
+        description=(
+            "Seconds of continuous speech needed to interrupt the assistant while it responds."
+        ),
+    )
+    max_utterance_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description="Maximum length of one utterance in seconds.",
+    )
+
+
+class Config(_Model):
+    log_level: Literal["debug", "info", "warning", "error"] = Field(
+        default="info",
+        description="Logging level: debug, info, warning or error.",
+    )
+    timezone: Annotated[Timezone, Detected()] = Field(
+        default_factory=_detect_timezone,
+        description=(
+            "IANA time zone such as Europe/Warsaw. Null autodetects one from TZ, "
+            "/etc/localtime or /etc/timezone and falls back to UTC."
+        ),
+    )
+    api: ApiConfig = Field(default_factory=ApiConfig, description="API connection settings.")
+    llm: LlmConfig = Field(default_factory=LlmConfig, description="Chat model settings.")
+    stt: SttConfig = Field(default_factory=SttConfig, description="Speech-to-text settings.")
+    tts: TtsConfig = Field(default_factory=TtsConfig, description="Text-to-speech settings.")
+    audio: AudioConfig = Field(
+        default_factory=AudioConfig, description="Microphone and speaker selection."
+    )
+    web: WebConfig = Field(default_factory=WebConfig, description="Web search and page fetching.")
+    conversation: ConversationConfig = Field(
+        default_factory=ConversationConfig, description="Conversation lifetime."
+    )
+    session_store: SessionStoreConfig = Field(
+        default_factory=SessionStoreConfig, description="Session transcript storage."
+    )
+    voice: VoiceConfig = Field(
+        default_factory=VoiceConfig, description="Wake word and audio capture behaviour."
+    )
+
+
+class ConfigOption(NamedTuple):
+    path: str
+    section: str
+    name: str
+    annotation: object
+    default: object
+    description: str
+    env_variable: str | None
+    required: bool
+    secret: bool
+    detected: bool
+
+    def read(self, config: Config) -> object:
+        value: object = getattr(config, self.section) if self.section else config
+        return getattr(value, self.name)
+
+
+def walk(model: type[BaseModel], prefix: str = "") -> Iterator[tuple[str, FieldInfo]]:
+    for name, field in model.model_fields.items():
+        path = f"{prefix}{name}"
+        if isinstance(field.annotation, type) and issubclass(field.annotation, BaseModel):
+            if field.metadata:
+                raise TypeError(f"{path} is a section; markers belong on its settings")
+            yield from walk(field.annotation, f"{path}.")
+        else:
+            if _marker_of(field, Required) and field.annotation is not str:
+                raise TypeError(f"{path} is required; only str settings can be required")
+            yield path, field
+
+
+def config_options() -> tuple[ConfigOption, ...]:
+    return tuple(_option(path, field) for path, field in walk(Config))
+
+
+def config_dump(config: Config) -> dict[str, object]:
+    dump = config.model_dump(mode="json")
+    for option in config_options():
+        if option.detected:
+            _discard(dump, option.path)
+    return dump
+
+
+def format_settings(config: Config | None) -> str:
+    entries = [(option.section or "top-level", option) for option in config_options()]
+    widths: dict[str, int] = {}
+    for header, option in entries:
+        widths[header] = max(widths.get(header, 0), len(option.name))
+
+    lines = [f"settings: {settings_path()}"]
+    current = ""
+    for header, option in entries:
+        if header != current:
+            current = header
+            lines.append(f"\n{header}")
+        lines.append(_row(option, widths[header], config))
+        lines.append(f"    {_description(option)}")
+    return "\n".join(lines) + "\n"
+
+
+def settings_path() -> Path:
+    return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "settings.json"
 
 
 def check_config(config: Config, *, voice: bool) -> None:
-    required = {
-        "RICKY_API_URL": config.api.url,
-        "RICKY_API_KEY": config.api.key,
-        "RICKY_LLM_MODEL": config.llm.model,
-    }
-    if voice:
-        required["RICKY_STT_MODEL"] = config.stt.model
+    dump = config.model_dump(mode="json")
+    missing = [
+        _unconfigured(path, field)
+        for path, field in walk(Config)
+        if (required := _marker_of(field, Required))
+        and (voice or not required.voice_only)
+        and not _value_at(dump, path)
+    ]
+    if missing:
+        raise ConfigError(f"not configured: set {', '.join(missing)} in {settings_path()}")
 
-    if missing := [name for name, value in required.items() if not value]:
-        raise ConfigError(f"not configured: set {', '.join(missing)} in the environment or .env")
+
+def _unconfigured(path: str, field: FieldInfo) -> str:
+    if variable := _marker_of(field, EnvVar):
+        return f"{path} (or {variable.variable})"
+    return path
+
+
+class ConfigView[G: BaseModel](Protocol):
+    def read(self) -> G: ...
+
+
+@dataclass(frozen=True)
+class _View[G: BaseModel]:
+    read: Callable[[], G]
+
+
+class ConfigStore:
+    def __init__(
+        self, settings: Mapping[str, object], *, overrides: Mapping[str, object] | None = None
+    ) -> None:
+        self._document = deepcopy(dict(settings))
+        self._overrides = dict(overrides or {})
+        self._path = settings_path()
+        self._current = _resolve(self._document, self._overrides, self._path)
+        self._lock = threading.Lock()
+
+    @property
+    def current(self) -> Config:
+        return self._current
+
+    @property
+    def api(self) -> ConfigView[ApiConfig]:
+        return _View(lambda: self._current.api)
+
+    @property
+    def llm(self) -> ConfigView[LlmConfig]:
+        return _View(lambda: self._current.llm)
+
+    @property
+    def stt(self) -> ConfigView[SttConfig]:
+        return _View(lambda: self._current.stt)
+
+    @property
+    def tts(self) -> ConfigView[TtsConfig]:
+        return _View(lambda: self._current.tts)
+
+    @property
+    def audio(self) -> ConfigView[AudioConfig]:
+        return _View(lambda: self._current.audio)
+
+    @property
+    def web(self) -> ConfigView[WebConfig]:
+        return _View(lambda: self._current.web)
+
+    @property
+    def conversation(self) -> ConfigView[ConversationConfig]:
+        return _View(lambda: self._current.conversation)
+
+    @property
+    def session_store(self) -> ConfigView[SessionStoreConfig]:
+        return _View(lambda: self._current.session_store)
+
+    @property
+    def voice(self) -> ConfigView[VoiceConfig]:
+        return _View(lambda: self._current.voice)
+
+    def apply(self, edits: Mapping[str, Any]) -> None:
+        if unknown := sorted(path for path in edits if path not in _paths()):
+            raise ConfigError(f"unknown settings: {', '.join(unknown)}")
+
+        with self._lock:
+            document = deepcopy(self._document)
+            for path, value in edits.items():
+                _assign(document, path, value)
+            updated = _resolve(document, self._overrides, self._path)
+            self._document = document
+            self._current = updated
+
+    def save(self) -> None:
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                text = json.dumps(self._document, indent=2) + "\n"
+                self._path.write_text(text, encoding="utf-8")
+        except (OSError, TypeError, ValueError) as e:
+            raise ConfigError(f"could not write {self._path}: {e}") from None
+
+
+def open_config_store(*, overrides: Mapping[str, object] | None = None) -> ConfigStore:
+    return ConfigStore(_read_settings(settings_path()), overrides=overrides)
+
+
+@cache
+def _paths() -> frozenset[str]:
+    return frozenset(option.path for option in config_options())
+
+
+def _resolve(settings: Mapping[str, object], overrides: Mapping[str, object], path: Path) -> Config:
+    try:
+        config = Config.model_validate(settings)
+    except ValidationError as e:
+        raise ConfigError(f"invalid settings in {path}: {_describe(e)}") from None
+
+    if not (edits := {**_environment(), **overrides}):
+        return config
+    try:
+        return _with_edits(config, edits)
+    except ValidationError as e:
+        raise ConfigError(f"invalid override: {_describe(e)}") from None
+
+
+def _environment() -> dict[str, object]:
+    return {
+        path: value
+        for path, field in walk(Config)
+        if (variable := _marker_of(field, EnvVar))
+        and (value := os.environ.get(variable.variable)) is not None
+    }
+
+
+def _with_edits(config: Config, edits: Mapping[str, Any]) -> Config:
+    data = config.model_dump(mode="json")
+    for path, value in edits.items():
+        _assign(data, path, value)
+    return Config.model_validate(data)
+
+
+def _section(data: dict[str, object], sections: Sequence[str], path: str) -> dict[str, object]:
+    for section in sections:
+        nested = data.setdefault(section, {})
+        if not isinstance(nested, dict):
+            raise ConfigError(f"{path} is not a setting")
+        data = nested
+    return data
+
+
+def _assign(data: dict[str, object], path: str, value: object) -> None:
+    *sections, name = path.split(".")
+    _section(data, sections, path)[name] = value
+
+
+def _value_at(data: dict[str, object], path: str) -> object:
+    *sections, name = path.split(".")
+    return _section(data, sections, path)[name]
+
+
+def _discard(data: dict[str, object], path: str) -> None:
+    *sections, name = path.split(".")
+    _section(data, sections, path).pop(name, None)
+
+
+def _option(path: str, field: FieldInfo) -> ConfigOption:
+    section, _, name = path.rpartition(".")
+    variable = _marker_of(field, EnvVar)
+    return ConfigOption(
+        path=path,
+        section=section,
+        name=name,
+        annotation=field.annotation,
+        default=field.get_default(call_default_factory=True),
+        description=field.description or "",
+        env_variable=variable.variable if variable else None,
+        required=_marker_of(field, Required) is not None,
+        secret=_marker_of(field, Secret) is not None,
+        detected=_marker_of(field, Detected) is not None,
+    )
+
+
+def _marker_of[M](field: FieldInfo, marker: type[M]) -> M | None:
+    return next((item for item in field.metadata if isinstance(item, marker)), None)
+
+
+def _description(option: ConfigOption) -> str:
+    if option.env_variable is None:
+        return option.description
+    return (
+        f"{option.description} The {option.env_variable} environment variable "
+        "takes precedence over the settings file."
+    )
+
+
+def _row(option: ConfigOption, width: int, config: Config | None) -> str:
+    row = f"  {option.name:<{width}}  {_type_label(option.annotation)}"
+    if option.default not in (None, "", ()):
+        row += f"  default: {_value(option.default)}"
+    if config is not None and (value := option.read(config)) != option.default:
+        shown = "<set>" if option.secret else _value(value)
+        row += f"  current: {shown}"
+    return row
+
+
+def _type_label(annotation: object) -> str:
+    origin = get_origin(annotation)
+    if origin is None:
+        return annotation.__name__ if isinstance(annotation, type) else str(annotation)
+    if origin is Literal:
+        return " | ".join(str(arg) for arg in get_args(annotation))
+    return str(annotation)
+
+
+def _value(value: object) -> str:
+    match value:
+        case ZoneInfo():
+            return value.key
+        case str():
+            return repr(value)
+        case _:
+            return str(value)
+
+
+def _read_settings(path: Path) -> dict[str, object]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise ConfigError(f"could not read {path}: {e}") from None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ConfigError(f"{path} is not valid JSON: {e}") from None
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain a JSON object")
+    return data
+
+
+def _describe(error: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(part) for part in entry['loc'])}: {entry['msg']}"
+        for entry in error.errors()
+    )

@@ -5,7 +5,7 @@ from contextlib import suppress
 from enum import StrEnum
 from typing import Self
 
-from ricky.config import ConversationConfig
+from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
@@ -43,7 +43,7 @@ class Conversation:
         renderer: Renderer,
         motion: MotionDevice,
         *,
-        config: ConversationConfig,
+        config: ConfigView[ConversationConfig],
     ) -> None:
         self._agent = agent
         self._context = context
@@ -114,7 +114,9 @@ class Conversation:
                 # wait(), not await: an interrupted response would cancel us too.
                 # A turn still running past the deadline gets the grace period,
                 # then it is cut off.
-                done, _ = await asyncio.wait({self._response}, timeout=self._config.turn_grace)
+                done, _ = await asyncio.wait(
+                    {self._response}, timeout=self._config.read().turn_grace
+                )
                 if not done:
                     self.interrupt()
             else:
@@ -160,7 +162,7 @@ class Conversation:
             logger.exception("response teardown failed")
 
     def _extend(self) -> None:
-        self._deadline = time.monotonic() + self._config.timeout
+        self._deadline = time.monotonic() + self._config.read().timeout
 
     async def _close_session(self) -> None:
         if self._deadline is None:

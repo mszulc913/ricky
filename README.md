@@ -38,5 +38,11 @@ typing while ricky answers interrupts it, the way speaking over it would):
 uv run ricky local --text
 ```
 
-Configuration comes from `RICKY_`-prefixed environment variables, read from the
-environment or from the nearest `.env`. Copy `.env.example` and fill it to your needs.
+## Configuration
+Configuration lives in `settings.json` under your config directory:
+`$XDG_CONFIG_HOME/ricky/settings.json` (typically `~/.config/ricky/settings.json`).
+Run `ricky config` for the full list of settings with descriptions, defaults and current values.
+`ricky default-config` prints a JSON with default values.
+
+The following settings can be supplied through environment variables (they take
+precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`
