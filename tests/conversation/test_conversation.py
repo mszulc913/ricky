@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import pytest
 from structlog.testing import capture_logs
 
-from ricky.config import ConversationConfig
+from ricky.config import ConfigStore, ConversationConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
@@ -14,7 +14,7 @@ from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
 from tests.fakes import FakeMotionDevice
-from tests.helpers import until
+from tests.helpers import build_config_store, until
 
 TIMEOUT = 0.05
 
@@ -87,6 +87,7 @@ class Harness:
     context: AgentContext
     renderer: FakeRenderer
     motion: FakeMotionDevice
+    config_store: ConfigStore
 
 
 def build(
@@ -100,14 +101,17 @@ def build(
     context = AgentContext(system_prompt="")
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
+    config_store = build_config_store(
+        conversation=ConversationConfig(timeout=timeout, turn_grace=grace)
+    )
     conversation = Conversation(
         agent,
         context,
         renderer,
         motion,
-        config=ConversationConfig(timeout=timeout, turn_grace=grace),
+        config=config_store.conversation,
     )
-    return Harness(conversation, agent, context, renderer, motion)
+    return Harness(conversation, agent, context, renderer, motion, config_store)
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -260,6 +264,21 @@ async def test_keep_alive_extends_deadline() -> None:
     assert harness.conversation.state is ConversationState.LISTENING
 
     await harness.conversation.aclose()
+
+
+async def test_an_applied_edit_reaches_a_running_session() -> None:
+    harness = build(timeout=10 * TIMEOUT)
+    harness.conversation.wake()
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await asyncio.sleep(4 * TIMEOUT)
+
+    harness.config_store.apply({"conversation.timeout": 3 * TIMEOUT})
+    harness.conversation.keep_alive()
+    await asyncio.sleep(7 * TIMEOUT)
+
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.context.messages() == ()
 
 
 async def test_expiry_waits_for_in_flight_response() -> None:

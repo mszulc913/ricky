@@ -1,56 +1,96 @@
+import json
+import threading
 from pathlib import Path
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import BaseModel, Field, ValidationError
 
-from ricky.config import ApiConfig, Config, ConfigError, LlmConfig, SttConfig, check_config
+from ricky.config import (
+    ApiConfig,
+    Config,
+    ConfigError,
+    ConfigOption,
+    ConfigStore,
+    LlmConfig,
+    Required,
+    Secret,
+    SttConfig,
+    TtsConfig,
+    check_config,
+    config_dump,
+    config_options,
+    open_config_store,
+    settings_path,
+    walk,
+)
 from tests.helpers import build_config
+
+
+def write_settings(data: dict[str, object]) -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def test_an_unconfigured_setup_names_every_missing_setting() -> None:
     with pytest.raises(ConfigError) as failure:
-        check_config(Config(), voice=True)
+        check_config(open_config_store().current, voice=True)
 
     assert str(failure.value) == (
-        "not configured: set RICKY_API_URL, RICKY_API_KEY, RICKY_LLM_MODEL, RICKY_STT_MODEL "
-        "in the environment or .env"
+        "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
+        f"llm.model, stt.model, tts.model in {settings_path()}"
     )
 
 
 @pytest.mark.parametrize(
-    ("override", "missing"),
+    ("api", "llm", "missing"),
     [
-        ({"api": ApiConfig(url="", key="test-key")}, "RICKY_API_URL"),
-        ({"api": ApiConfig(url="https://api.test/v1", key="")}, "RICKY_API_KEY"),
-        ({"llm": LlmConfig(model="")}, "RICKY_LLM_MODEL"),
+        (ApiConfig(url="", key="test-key"), LlmConfig(model="test/model"), r"api\.url"),
+        (ApiConfig(url="https://api.test/v1", key=""), LlmConfig(model="test/model"), r"api\.key"),
+        (ApiConfig(url="https://api.test/v1", key="test-key"), LlmConfig(model=""), r"llm\.model"),
     ],
 )
-def test_a_single_missing_setting_is_named(override: dict[str, object], missing: str) -> None:
-    config = build_config().model_copy(update=override)
-
+def test_a_single_missing_setting_is_named(api: ApiConfig, llm: LlmConfig, missing: str) -> None:
     with pytest.raises(ConfigError, match=missing):
-        check_config(config, voice=False)
+        check_config(build_config(api=api, llm=llm), voice=False)
 
 
 def test_a_typed_session_does_not_need_a_speech_to_text_model() -> None:
-    config = build_config().model_copy(update={"stt": SttConfig(model="")})
-
-    check_config(config, voice=False)
+    check_config(build_config(stt=SttConfig(model="")), voice=False)
 
 
 def test_a_spoken_session_needs_a_speech_to_text_model() -> None:
-    config = build_config().model_copy(update={"stt": SttConfig(model="")})
-
-    with pytest.raises(ConfigError, match="RICKY_STT_MODEL"):
-        check_config(config, voice=True)
+    with pytest.raises(ConfigError, match=r"stt\.model"):
+        check_config(build_config(stt=SttConfig(model="")), voice=True)
 
 
-def test_a_dot_env_file_reaches_every_group(tmp_path: Path) -> None:
-    (tmp_path / ".env").write_text(
-        "RICKY_LLM_MODEL=gpt-x\nRICKY_CONVERSATION_TIMEOUT=30\nRICKY_SESSION_STORE_ROOT=/tmp/ricky-sessions\nRICKY_AUDIO_INPUT_DEVICE=usb\n"
+def test_a_spoken_session_needs_a_text_to_speech_model() -> None:
+    with pytest.raises(ConfigError, match=r"tts\.model"):
+        check_config(build_config(tts=TtsConfig(model="")), voice=True)
+
+
+def test_a_missing_settings_file_leaves_the_defaults() -> None:
+    config = open_config_store().current
+
+    assert config.log_level == "info"
+    assert config.llm == LlmConfig()
+    assert config.tts.model == ""
+    assert config.tts.voice == "en_paul_neutral"
+
+
+def test_the_settings_file_overrides_the_defaults() -> None:
+    write_settings(
+        {
+            "llm": {"model": "gpt-x"},
+            "conversation": {"timeout": 30},
+            "session_store": {"root": "/tmp/ricky-sessions"},
+            "audio": {"input_device": "usb"},
+        }
     )
 
-    config = Config()
+    config = open_config_store().current
 
     assert config.llm.model == "gpt-x"
     assert config.conversation.timeout == 30.0
@@ -58,83 +98,151 @@ def test_a_dot_env_file_reaches_every_group(tmp_path: Path) -> None:
     assert config.audio.input_device == "usb"
 
 
-def test_a_dot_env_file_is_found_from_a_subdirectory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_sessions_root_comes_from_xdg_data_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    (tmp_path / ".env").write_text("RICKY_LLM_MODEL=gpt-x\n")
-    nested = tmp_path / "src" / "deep"
-    nested.mkdir(parents=True)
-    monkeypatch.chdir(nested)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
 
-    config = Config()
+    config = open_config_store().current
+
+    assert config.session_store.root == tmp_path / "data" / "ricky" / "sessions"
+
+
+def test_the_data_home_falls_back_to_the_user_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("XDG_DATA_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    config = open_config_store().current
+
+    assert config.session_store.root == tmp_path / ".local/share/ricky/sessions"
+
+
+def test_settings_are_read_from_xdg_config_home() -> None:
+    write_settings({"llm": {"model": "gpt-x"}})
+
+    config = open_config_store().current
 
     assert config.llm.model == "gpt-x"
 
 
-def test_the_search_stops_at_the_project_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_config_home_falls_back_to_the_user_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    (tmp_path / ".env").write_text("RICKY_LLM_MODEL=someone-elses\n")
-    project = tmp_path / "project"
-    project.mkdir()
-    (project / "pyproject.toml").touch()
-    monkeypatch.chdir(project)
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / ".config" / "ricky"
+    root.mkdir(parents=True)
+    (root / "settings.json").write_text(json.dumps({"llm": {"model": "gpt-x"}}), encoding="utf-8")
 
-    config = Config()
+    config = open_config_store().current
 
-    assert config.llm.model == ""
+    assert config.llm.model == "gpt-x"
 
 
-def test_an_environment_variable_beats_the_dot_env_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_api_environment_variables_beat_the_settings_file(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    (tmp_path / ".env").write_text("RICKY_LLM_MODEL=gpt-x\n")
+    write_settings({"api": {"url": "https://file.test/v1", "key": "file-key"}})
+    monkeypatch.setenv("RICKY_API_URL", "https://env.test/v1")
+    monkeypatch.setenv("RICKY_API_KEY", "env-key")
+
+    config = open_config_store().current
+
+    assert config.api == ApiConfig(url="https://env.test/v1", key="env-key")
+
+
+def test_settings_other_than_the_api_have_no_environment_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("RICKY_LLM_MODEL", "claude-y")
 
-    config = Config()
-
-    assert config.llm.model == "claude-y"
-
-
-def test_the_search_stops_at_the_home_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / ".env").write_text("RICKY_LLM_MODEL=someone-elses\n")
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.chdir(work)
-
-    config = Config()
+    config = open_config_store().current
 
     assert config.llm.model == ""
+
+
+def test_an_unreadable_settings_file_is_rejected() -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True)
+    path.mkdir()
+
+    with pytest.raises(ConfigError, match="could not read"):
+        _ = open_config_store().current
+
+
+def test_malformed_json_is_rejected() -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("{oops", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="not valid JSON"):
+        _ = open_config_store().current
+
+
+def test_a_non_object_settings_file_is_rejected() -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("[]", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="must contain a JSON object"):
+        _ = open_config_store().current
+
+
+def test_an_unknown_section_is_rejected() -> None:
+    write_settings({"llmm": {"model": "gpt-x"}})
+
+    with pytest.raises(ConfigError, match="llmm"):
+        _ = open_config_store().current
+
+
+def test_an_unknown_setting_in_a_group_is_rejected() -> None:
+    write_settings({"llm": {"modle": "gpt-x"}})
+
+    with pytest.raises(ConfigError, match="modle"):
+        _ = open_config_store().current
+
+
+def test_a_bad_value_is_rejected() -> None:
+    write_settings({"conversation": {"timeout": "soon"}})
+
+    with pytest.raises(ConfigError, match="timeout"):
+        _ = open_config_store().current
 
 
 @pytest.mark.parametrize(
     ("raw", "phrases"),
     [
-        ("hey ricky", ("hey ricky",)),
+        (["hey ricky"], ("hey ricky",)),
+        (["hey ricky", "hej riki"], ("hej riki", "hey ricky")),
         ("hey ricky,hej riki", ("hej riki", "hey ricky")),
         ("  Hey Ricky , HEJ RIKI ", ("hej riki", "hey ricky")),
-        ("hey ricky,,hey ricky", ("hey ricky",)),
+        (["hey ricky", "hey ricky"], ("hey ricky",)),
     ],
 )
-def test_wake_phrases_are_read_as_a_comma_separated_list(
-    raw: str, phrases: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+def test_wake_phrases_accept_a_list_or_a_comma_separated_string(
+    raw: list[str] | str, phrases: tuple[str, ...]
 ) -> None:
-    monkeypatch.setenv("RICKY_VOICE_WAKE_PHRASES", raw)
+    write_settings({"voice": {"wake_phrases": raw}})
 
-    config = Config()
+    config = open_config_store().current
 
     assert config.voice.wake_phrases == phrases
 
 
-def test_the_speech_volume_boost_is_read_from_the_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("RICKY_VOICE_SPEECH_VOLUME_BOOST", "2.5")
+@pytest.mark.parametrize("raw", [5, ["hey ricky", 7], ["hey ricky", None]])
+def test_a_bad_wake_phrases_value_is_rejected(raw: object) -> None:
+    write_settings({"voice": {"wake_phrases": raw}})
 
-    config = Config()
+    with pytest.raises(ConfigError, match="invalid wake_phrases"):
+        _ = open_config_store().current
+
+
+def test_the_speech_volume_boost_comes_from_the_settings_file() -> None:
+    write_settings({"voice": {"speech_volume_boost": 2.5}})
+
+    config = open_config_store().current
 
     assert config.voice.speech_volume_boost == 2.5
 
@@ -143,9 +251,8 @@ def test_the_timezone_is_autodetected_from_the_tz_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TZ", "Asia/Tokyo")
-    monkeypatch.delenv("RICKY_TIMEZONE", raising=False)
 
-    config = Config()
+    config = open_config_store().current
 
     assert config.timezone == ZoneInfo("Asia/Tokyo")
 
@@ -153,9 +260,352 @@ def test_the_timezone_is_autodetected_from_the_tz_environment_variable(
 def test_the_timezone_setting_beats_the_tz_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    write_settings({"timezone": "Europe/Warsaw"})
     monkeypatch.setenv("TZ", "Asia/Tokyo")
-    monkeypatch.setenv("RICKY_TIMEZONE", "Europe/Warsaw")
 
-    config = Config()
+    config = open_config_store().current
 
     assert config.timezone == ZoneInfo("Europe/Warsaw")
+
+
+def test_an_unknown_timezone_is_rejected() -> None:
+    write_settings({"timezone": "Mars/Olympus"})
+
+    with pytest.raises(ConfigError, match="timezone"):
+        _ = open_config_store().current
+
+
+def test_an_override_beats_the_settings_file() -> None:
+    write_settings({"log_level": "warning"})
+
+    config = open_config_store(overrides={"log_level": "debug"}).current
+
+    assert config.log_level == "debug"
+
+
+def test_an_unknown_override_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="nonexistent"):
+        _ = open_config_store(overrides={"nonexistent": "x"}).current
+
+
+def test_an_invalid_override_is_rejected() -> None:
+    with pytest.raises(ConfigError, match="log_level"):
+        _ = open_config_store(overrides={"log_level": 123}).current
+
+
+def test_an_override_below_a_scalar_setting_is_rejected() -> None:
+    with pytest.raises(ConfigError, match=r"log_level\.extra is not a setting"):
+        _ = open_config_store(overrides={"log_level.extra": "x"}).current
+
+
+def test_a_config_cannot_be_mutated_in_place() -> None:
+    config = open_config_store().current
+
+    with pytest.raises(ValidationError):
+        config.voice.speech_volume_boost = 2.0  # ty: ignore[invalid-assignment]
+
+
+def test_applying_an_edit_replaces_the_current_config() -> None:
+    config_store = open_config_store()
+    before = config_store.current
+
+    config_store.apply({"voice.speech_volume_boost": 2.5})
+
+    assert before.voice.speech_volume_boost == 1.0
+    assert config_store.current.voice.speech_volume_boost == 2.5
+
+
+def test_an_edit_is_validated_and_coerced_like_a_settings_file() -> None:
+    config_store = open_config_store()
+
+    config_store.apply({"voice.wake_phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
+
+    assert config_store.current.voice.wake_phrases == ("hej riki", "hey ricky")
+    assert config_store.current.conversation.timeout == 30.0
+
+
+def test_an_edit_of_an_unknown_setting_is_rejected() -> None:
+    config_store = open_config_store()
+
+    with pytest.raises(ConfigError, match=r"unknown settings: llm\.modle"):
+        config_store.apply({"llm.modle": "gpt-x"})
+
+    assert config_store.current == open_config_store().current
+
+    config_store.save()
+
+    assert open_config_store().current == config_store.current
+
+
+def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
+    config_store = open_config_store()
+
+    with pytest.raises(ConfigError, match=r"conversation\.timeout"):
+        config_store.apply({"llm.model": "gpt-x", "conversation.timeout": "soon"})
+
+    assert config_store.current == open_config_store().current
+
+    config_store.save()
+
+    assert open_config_store().current == config_store.current
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"llm.max_iterations": 0},
+        {"tts.sample_rate": 0},
+        {"web.max_results": -1},
+        {"conversation.timeout": 0},
+        {"conversation.turn_grace": -1},
+        {"voice.vad_threshold": 1.5},
+        {"voice.speech_volume_boost": -1},
+        {"voice.max_utterance_seconds": 0},
+    ],
+)
+def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
+    config_store = open_config_store()
+
+    with pytest.raises(ConfigError):
+        config_store.apply(edits)
+
+    assert config_store.current == open_config_store().current
+
+    config_store.save()
+
+    assert open_config_store().current == config_store.current
+
+
+def test_concurrent_applies_and_saves_stay_consistent() -> None:
+    config_store = open_config_store()
+    failures: list[Exception] = []
+
+    def apply_edits(boost: float) -> None:
+        try:
+            for _ in range(25):
+                config_store.apply(
+                    {"voice.speech_volume_boost": boost, "voice.silence_seconds": 1.0}
+                )
+                config_store.save()
+        except Exception as error:
+            failures.append(error)
+
+    def watch() -> None:
+        try:
+            for _ in range(250):
+                assert config_store.voice.read().speech_volume_boost in (2.0, 3.0)
+                assert config_store.voice.read().silence_seconds == 1.0
+        except Exception as error:
+            failures.append(error)
+
+    threads = [threading.Thread(target=apply_edits, args=(boost,)) for boost in (2.0, 3.0)]
+    threads += [threading.Thread(target=watch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert failures == []
+    assert config_store.current.voice.speech_volume_boost in (2.0, 3.0)
+
+
+def test_a_view_tracks_the_applied_config() -> None:
+    config_store = open_config_store()
+    voice = config_store.voice
+
+    config_store.apply({"voice.speech_volume_boost": 3.0})
+
+    assert voice.read().speech_volume_boost == 3.0
+
+
+def test_an_applied_edit_survives_a_save_and_reload() -> None:
+    config_store = open_config_store()
+    config_store.apply({"voice.speech_volume_boost": 2.5})
+
+    config_store.save()
+
+    assert open_config_store().current.voice.speech_volume_boost == 2.5
+
+
+def test_an_applied_top_level_edit_survives_a_save_and_reload() -> None:
+    config_store = open_config_store()
+
+    config_store.apply({"log_level": "debug"})
+    config_store.save()
+
+    assert open_config_store().current.log_level == "debug"
+
+
+def test_save_persists_the_settings_file_plus_the_applied_edits() -> None:
+    write_settings({"llm": {"max_iterations": 3}})
+    config_store = open_config_store()
+    config_store.apply({"llm.model": "gpt-x"})
+
+    config_store.save()
+
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert settings == {"llm": {"max_iterations": 3, "model": "gpt-x"}}
+
+
+def test_save_does_not_persist_environment_or_command_line_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RICKY_API_URL", "https://env.test/v1")
+    monkeypatch.setenv("RICKY_API_KEY", "env-key")
+    config_store = open_config_store(overrides={"log_level": "debug"})
+    config_store.apply({"llm.model": "gpt-x"})
+
+    config_store.save()
+
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert settings == {"llm": {"model": "gpt-x"}}
+
+
+def test_an_autodetected_timezone_is_not_persisted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    config_store = open_config_store()
+
+    config_store.save()
+
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert settings == {}
+
+
+def test_an_explicit_timezone_is_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    write_settings({"timezone": "Europe/Warsaw"})
+
+    open_config_store().save()
+
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert settings == {"timezone": "Europe/Warsaw"}
+
+
+def test_a_save_to_an_unwritable_path_raises() -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True)
+    path.mkdir()
+
+    with pytest.raises(ConfigError, match="could not write"):
+        ConfigStore({}).save()
+
+
+@pytest.mark.parametrize("option", config_options(), ids=lambda option: option.path)
+def test_every_option_has_a_description(option: ConfigOption) -> None:
+    assert option.description
+
+
+def test_config_options_lists_every_setting() -> None:
+    assert [option.path for option in config_options()] == [
+        "log_level",
+        "timezone",
+        "api.url",
+        "api.key",
+        "llm.model",
+        "llm.max_iterations",
+        "stt.model",
+        "tts.model",
+        "tts.voice",
+        "tts.sample_rate",
+        "audio.input_device",
+        "audio.output_device",
+        "web.exa_api_key",
+        "web.search_provider",
+        "web.fetch_provider",
+        "web.max_results",
+        "conversation.timeout",
+        "conversation.turn_grace",
+        "session_store.root",
+        "voice.wake_phrases",
+        "voice.wake_min_remainder_len",
+        "voice.vad_threshold",
+        "voice.speech_volume_boost",
+        "voice.preroll_seconds",
+        "voice.silence_seconds",
+        "voice.barge_in_seconds",
+        "voice.max_utterance_seconds",
+    ]
+
+
+def test_an_option_has_an_annotation_default_and_description() -> None:
+    by_path = {option.path: option for option in config_options()}
+    wake_phrases = by_path["voice.wake_phrases"]
+    search_provider = by_path["web.search_provider"]
+    sample_rate = by_path["tts.sample_rate"]
+    tts_model = by_path["tts.model"]
+
+    assert wake_phrases.annotation == tuple[str, ...]
+    assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky")
+    assert search_provider.annotation == Literal["ddgs", "exa"]
+    assert search_provider.default == "ddgs"
+    assert sample_rate.annotation is int
+    assert sample_rate.default == 16_000
+    assert tts_model.default == ""
+
+
+def test_the_options_holding_credentials_are_marked_secret() -> None:
+    assert [option.path for option in config_options() if option.secret] == [
+        "api.key",
+        "web.exa_api_key",
+    ]
+
+
+def test_the_options_a_session_needs_are_marked_required() -> None:
+    assert [option.path for option in config_options() if option.required] == [
+        "api.url",
+        "api.key",
+        "llm.model",
+        "stt.model",
+        "tts.model",
+    ]
+
+
+def test_an_environment_variable_is_named_on_the_option() -> None:
+    by_path = {option.path: option for option in config_options()}
+
+    assert by_path["api.url"].env_variable == "RICKY_API_URL"
+    assert by_path["api.key"].env_variable == "RICKY_API_KEY"
+    assert by_path["llm.model"].env_variable is None
+
+
+def test_a_marked_section_is_rejected() -> None:
+    class Section(BaseModel):
+        leaf: str = ""
+
+    class Marked(BaseModel):
+        section: Annotated[Section, Secret()] = Field(default_factory=Section)
+
+    with pytest.raises(TypeError, match="markers belong on"):
+        tuple(walk(Marked))
+
+
+def test_a_required_setting_must_be_a_string() -> None:
+    class Marked(BaseModel):
+        count: Annotated[int, Required()] = 0
+
+    with pytest.raises(TypeError, match="only str settings can be required"):
+        tuple(walk(Marked))
+
+
+def test_the_options_resolved_from_this_machine_are_marked_detected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    by_path = {option.path: option for option in config_options()}
+
+    assert [option.path for option in config_options() if option.detected] == [
+        "timezone",
+        "session_store.root",
+    ]
+    assert by_path["timezone"].annotation is ZoneInfo
+    assert by_path["timezone"].default == ZoneInfo("Asia/Tokyo")
+    assert by_path["session_store.root"].default == tmp_path / "ricky" / "sessions"
+
+
+def test_a_detected_default_is_left_out_of_a_config_dump() -> None:
+    settings = config_dump(Config())
+
+    assert "timezone" not in settings
+    assert settings["session_store"] == {}

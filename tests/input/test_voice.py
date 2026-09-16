@@ -22,7 +22,7 @@ from tests.fakes import (
     silence_frame,
     speech_frame,
 )
-from tests.helpers import until
+from tests.helpers import build_config_store, until
 
 # The scripted frames are only the start of the stream: the device keeps handing out
 # silence once they run out, so a recording always closes on its own and the counts
@@ -70,14 +70,34 @@ def build(
         motion,
         conversation,
         wake_words=WakeWords(PHRASES, min_remainder_len=2),
-        config=VoiceConfig(
-            preroll_seconds=PREROLL,
-            silence_seconds=SILENCE,
-            barge_in_seconds=BARGE_IN,
-            max_utterance_seconds=max_utterance,
-        ),
+        config=build_config_store(
+            voice=VoiceConfig(
+                preroll_seconds=PREROLL,
+                silence_seconds=SILENCE,
+                barge_in_seconds=BARGE_IN,
+                max_utterance_seconds=max_utterance,
+            )
+        ).voice,
     )
     return Harness(voice, audio, stt, conversation, motion)
+
+
+class GatedAudio(FakeAudioDevice):
+    def __init__(self, frames: Sequence[AudioFrame], *, pause_after: int) -> None:
+        super().__init__(frames)
+        self._pause_after = pause_after
+        self.paused = asyncio.Event()
+        self._resume = asyncio.Event()
+
+    async def frame(self) -> AudioFrame:
+        if self.served == self._pause_after:
+            self.paused.set()
+            await self._resume.wait()
+            self.paused.clear()
+        return await super().frame()
+
+    def resume(self) -> None:
+        self._resume.set()
 
 
 async def run_until(voice: VoiceInput, predicate: Callable[[], bool]) -> None:
@@ -266,6 +286,44 @@ async def test_a_long_utterance_is_cut_off_and_submitted() -> None:
     assert harness.conversation.interactions == Interactions(
         submitted=("go",), wakes=1, keep_alives=cut_after - 1
     )
+
+
+async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
+    audio = GatedAudio([speech_frame()] * 5, pause_after=4)
+    stt = FakeSpeechToText(["hey ricky go"])
+    conversation = FakeConversation()
+    motion = FakeMotionDevice()
+    config_store = build_config_store(
+        voice=VoiceConfig(
+            preroll_seconds=PREROLL,
+            silence_seconds=SILENCE,
+            barge_in_seconds=BARGE_IN,
+            max_utterance_seconds=100.0,
+        )
+    )
+    voice = VoiceInput(
+        audio,
+        FakeVoiceActivityDetector(),
+        stt,
+        motion,
+        conversation,
+        wake_words=WakeWords(PHRASES, min_remainder_len=2),
+        config=config_store.voice,
+    )
+    task = asyncio.create_task(voice.run())
+    try:
+        await until(audio.paused.is_set)
+
+        config_store.apply({"voice.max_utterance_seconds": 4.5 * FRAME_SECONDS})
+        audio.resume()
+        await until(lambda: len(stt.transcribed) == 1)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    assert stt.transcribed == [5]
+    assert conversation.interactions == Interactions(submitted=("go",), wakes=1, keep_alives=4)
 
 
 async def test_a_failed_transcription_is_dropped_and_listening_continues() -> None:

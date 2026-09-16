@@ -3,13 +3,19 @@ import asyncio
 import numpy as np
 import pytest
 
+from ricky.config import VoiceConfig
 from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from ricky.llm.types import TextDelta, ToolCall
 from tests.fakes import FakeAudioDevice, FakeTextToSpeech
-from tests.helpers import gated_stream, stream, until
+from tests.helpers import build_config_store, gated_stream, stream, until
 
 FIRST = "The first sentence is here."
 SECOND = "And the second one follows."
+
+
+def speech_renderer(tts: FakeTextToSpeech, audio: FakeAudioDevice) -> SpeechRenderer:
+    config_store = build_config_store()
+    return SpeechRenderer(tts, audio, config_store.voice)
 
 
 def sentences(text: str) -> list[str]:
@@ -29,16 +35,36 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
     boost: float, amplitude: float
 ) -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
+    config_store = build_config_store(voice=VoiceConfig(speech_volume_boost=boost))
+    renderer = SpeechRenderer(tts, audio, config_store.voice)
 
-    await SpeechRenderer(tts, audio, volume_boost=boost).render(stream([TextDelta(content=FIRST)]))
+    await renderer.render(stream([TextDelta(content=FIRST)]))
 
     assert np.array_equal(audio.played, [np.full(len(FIRST), amplitude, dtype=np.float32)])
+
+
+async def test_an_applied_edit_reaches_a_running_renderer() -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
+    config_store = build_config_store()
+    renderer = SpeechRenderer(tts, audio, config_store.voice)
+
+    await renderer.render(stream([TextDelta(content=FIRST)]))
+    config_store.apply({"voice.speech_volume_boost": 2.0})
+    await renderer.render(stream([TextDelta(content=FIRST)]))
+
+    assert np.array_equal(
+        audio.played,
+        [
+            np.full(len(FIRST), 0.1, dtype=np.float32),
+            np.full(len(FIRST), 0.2, dtype=np.float32),
+        ],
+    )
 
 
 async def test_speaks_each_sentence_as_it_completes() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
 
-    await SpeechRenderer(tts, audio).render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+    await speech_renderer(tts, audio).render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
     assert tts.synthesized == [FIRST, SECOND]
     assert [len(pcm) for pcm in audio.played] == [len(FIRST), len(SECOND)]
@@ -49,7 +75,7 @@ async def test_speaks_before_the_model_has_finished() -> None:
     gate = asyncio.Event()
     events = [TextDelta(content=f"{FIRST} ")]
 
-    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    task = asyncio.create_task(speech_renderer(tts, audio).render(gated_stream(events, gate)))
     await until(lambda: tts.synthesized == [FIRST])
 
     gate.set()
@@ -60,7 +86,7 @@ async def test_sentences_split_across_deltas_are_reassembled() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
     deltas = [TextDelta(content=chunk) for chunk in ("The first sen", "tence is he", "re. ")]
 
-    await SpeechRenderer(tts, audio).render(stream(deltas))
+    await speech_renderer(tts, audio).render(stream(deltas))
 
     assert tts.synthesized == [FIRST]
 
@@ -68,7 +94,7 @@ async def test_sentences_split_across_deltas_are_reassembled() -> None:
 async def test_the_tail_is_spoken_when_the_stream_ends() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
 
-    await SpeechRenderer(tts, audio).render(stream([TextDelta(content="No terminator here")]))
+    await speech_renderer(tts, audio).render(stream([TextDelta(content="No terminator here")]))
 
     assert tts.synthesized == ["No terminator here"]
 
@@ -77,7 +103,7 @@ async def test_non_text_events_are_ignored() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
     events = [ToolCall(name="move", id="1", arguments="{}")]
 
-    await SpeechRenderer(tts, audio).render(stream(events))
+    await speech_renderer(tts, audio).render(stream(events))
 
     assert tts.synthesized == []
     assert audio.played == []
@@ -86,7 +112,7 @@ async def test_non_text_events_are_ignored() -> None:
 async def test_playback_is_awaited_before_returning() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
 
-    await SpeechRenderer(tts, audio).render(stream([TextDelta(content=FIRST)]))
+    await speech_renderer(tts, audio).render(stream([TextDelta(content=FIRST)]))
 
     assert audio.waited == [_LOOKAHEAD_SECONDS, 0.0]
 
@@ -96,7 +122,7 @@ async def test_cancellation_silences_the_speaker() -> None:
     gate = asyncio.Event()
     events = [TextDelta(content=f"{FIRST} ")]
 
-    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    task = asyncio.create_task(speech_renderer(tts, audio).render(gated_stream(events, gate)))
     await until(lambda: tts.synthesized == [FIRST])
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -112,7 +138,7 @@ async def test_synthesis_stays_within_the_lookahead_of_the_speaker() -> None:
     gate = asyncio.Event()
     events = [TextDelta(content=f"{FIRST} {SECOND} ")]
 
-    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    task = asyncio.create_task(speech_renderer(tts, audio).render(gated_stream(events, gate)))
     await until(lambda: audio.waited == [_LOOKAHEAD_SECONDS])
 
     # the speaker is behind, so not a single sentence has been paid for yet
@@ -131,7 +157,7 @@ async def test_a_barge_in_while_the_speaker_is_behind_wastes_no_synthesis() -> N
     gate = asyncio.Event()
     events = [TextDelta(content=f"{FIRST} {SECOND} ")]
 
-    task = asyncio.create_task(SpeechRenderer(tts, audio).render(gated_stream(events, gate)))
+    task = asyncio.create_task(speech_renderer(tts, audio).render(gated_stream(events, gate)))
     await until(lambda: audio.waited == [_LOOKAHEAD_SECONDS])
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
