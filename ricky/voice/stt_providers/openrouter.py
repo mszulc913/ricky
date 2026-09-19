@@ -30,8 +30,9 @@ class OpenRouterSpeechToText(SpeechToText):
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
-        super().__init__(max_retries=max_retries, backoff=backoff)
-        self._model = model
+        super().__init__(
+            model=model, provider="openrouter", max_retries=max_retries, backoff=backoff
+        )
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -51,8 +52,8 @@ class OpenRouterSpeechToText(SpeechToText):
                     body = await response.text()
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
-                        raise RetryableTranscriptionError(message)
-                    raise TranscriptionError(message)
+                        raise RetryableTranscriptionError(message, status=response.status)
+                    raise TranscriptionError(message, status=response.status)
                 body = await response.text()
         except (aiohttp.ClientError, TimeoutError) as e:
             raise RetryableTranscriptionError(str(e)) from e
@@ -61,6 +62,7 @@ class OpenRouterSpeechToText(SpeechToText):
             transcription = _WireTranscription.model_validate_json(body)
         except ValidationError as e:
             raise TranscriptionError(f"unexpected response body: {body!r}") from e
+
         if transcription.usage is not None:
             logger.info(
                 "openrouter transcription usage",

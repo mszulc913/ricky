@@ -54,7 +54,7 @@ async def _broadcast(
             except asyncio.QueueShutDown:
                 open_queues.remove(queue)
     # shutdown() without `immediate=True` doesn't raise on future gets
-    # untill the queue is empty
+    # until the queue is empty
     for queue in open_queues:
         queue.shutdown()
 

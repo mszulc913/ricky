@@ -39,6 +39,10 @@ class AgentContext:
     def urls(self) -> UrlAllowlist:
         return self._urls
 
+    @property
+    def session_id(self) -> SessionID | None:
+        return self._session_id
+
     def messages(self) -> Sequence[Message]:
         return tuple(self._messages)
 

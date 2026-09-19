@@ -27,7 +27,7 @@ class TextInput(Input):
         self._show_prompt()
         async for line in self._lines:
             if text := line.strip():
-                logger.info("read", text=text)
+                logger.info("read", content=text)
                 self._conversation.submit(text)
                 # the next prompt belongs under the answer, not racing it onto the screen
                 await self._conversation.wait_until_responded()

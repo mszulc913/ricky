@@ -10,7 +10,14 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 from pydantic.fields import FieldInfo
 
 
@@ -252,6 +259,65 @@ class VoiceConfig(_Model):
     )
 
 
+TelemetrySignal = Literal["traces", "metrics", "logs"]
+
+
+class TelemetryExporterConfig(_Model):
+    endpoint: str = Field(
+        min_length=1,
+        description=(
+            "Base URL of the OTLP endpoint, for example http://localhost:4318. "
+            "/v1/traces, /v1/metrics and /v1/logs are appended for the http protocol."
+        ),
+    )
+    protocol: Literal["http", "grpc"] = Field(
+        default="http", description="OTLP transport protocol."
+    )
+    headers: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Headers sent with every export, for example authorization for hosted "
+            "backends. Keys are case-insensitive and normalized to lowercase, which "
+            "gRPC metadata requires."
+        ),
+    )
+    signals: tuple[TelemetrySignal, ...] = Field(
+        default=("traces", "metrics", "logs"),
+        description="Signals exported to this endpoint.",
+    )
+    timeout: float = Field(
+        default=5.0,
+        gt=0,
+        description=(
+            "Seconds one export may take, retries included; also bounds how long "
+            "shutdown waits for an unreachable endpoint."
+        ),
+    )
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _lowercase_keys(cls, headers: object) -> object:
+        if isinstance(headers, Mapping):
+            return {key.lower(): value for key, value in headers.items()}
+        return headers
+
+
+class TelemetryConfig(_Model):
+    service_name: str = Field(
+        default="ricky", description="service.name resource attribute reported to the backends."
+    )
+    sample_ratio: float = Field(
+        default=1.0,
+        ge=0,
+        le=1,
+        description="Fraction of turns traced, from 0 to 1; applies to traces only.",
+    )
+    exporters: Annotated[tuple[TelemetryExporterConfig, ...], Secret()] = Field(
+        default=(),
+        description="OTLP endpoints that receive telemetry; empty turns telemetry off.",
+    )
+
+
 class Config(_Model):
     log_level: Literal["debug", "info", "warning", "error"] = Field(
         default="info",
@@ -280,6 +346,9 @@ class Config(_Model):
     )
     voice: VoiceConfig = Field(
         default_factory=VoiceConfig, description="Wake word and audio capture behaviour."
+    )
+    telemetry: TelemetryConfig = Field(
+        default_factory=TelemetryConfig, description="OpenTelemetry export."
     )
 
 

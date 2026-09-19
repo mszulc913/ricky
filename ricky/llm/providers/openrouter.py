@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from typing import Any
 
 import aiohttp
@@ -44,8 +44,12 @@ class OpenRouterCompletion(Completion):
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
-        super().__init__(max_retries=max_retries, backoff=backoff)
-        self._model = model
+        super().__init__(
+            model=model,
+            provider="openrouter",
+            max_retries=max_retries,
+            backoff=backoff,
+        )
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -57,7 +61,7 @@ class OpenRouterCompletion(Completion):
             ),
         )
 
-    async def _attempt(self, request: Request) -> AsyncIterator[Event]:
+    async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
         payload = _build_payload(self._model, request)
         status = -1
         try:
@@ -68,7 +72,7 @@ class OpenRouterCompletion(Completion):
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
                         raise RetryableError(message, response.status)
-                    raise CompletionError(message)
+                    raise CompletionError(message, response.status)
                 async for event in _parse_stream(response):
                     yield event
         except (aiohttp.ClientError, TimeoutError) as e:
@@ -337,7 +341,7 @@ async def _parse_stream(response: aiohttp.ClientResponse) -> AsyncIterator[Event
         try:
             chunk = _WireChunk.model_validate_json(payload)
         except ValidationError as e:
-            logger.warning("failed to parse openrouter chunk", body=payload, error=str(e))
+            logger.warning("failed to parse openrouter chunk", chunk=payload, error=str(e))
             continue
 
         if chunk.error is not None:
