@@ -204,7 +204,7 @@ async def test_retryable_error_is_retried_until_success(
 async def test_retries_are_exhausted(harness: Harness) -> None:
     harness.replies = [status(503)]
 
-    with pytest.raises(TextToSpeechError, match="OpenRouterTextToSpeech request failed"):
+    with pytest.raises(TextToSpeechError, match="status 503"):
         await harness.synthesize(max_retries=2)
 
     assert len(harness.requests) == 3
@@ -229,12 +229,12 @@ async def test_undecodable_audio_raises(harness: Harness) -> None:
 
 
 @pytest.mark.parametrize(
-    ("reply", "error_type", "retries", "status"),
+    ("reply", "error_type", "retries"),
     [
-        pytest.param(status(503), "503", 1, 503, id="retries-exhausted"),
-        pytest.param(status(400), "400", 0, None, id="terminal-status"),
-        pytest.param(truncated(), "RetryableSynthesisError", 1, 0, id="connection-cut"),
-        pytest.param(garbage(), "TextToSpeechError", 0, None, id="undecodable-audio"),
+        pytest.param(status(503), "RetryableTextToSpeechError", 1, id="retries-exhausted"),
+        pytest.param(status(400), "TextToSpeechError", 0, id="terminal-status"),
+        pytest.param(truncated(), "RetryableTextToSpeechError", 1, id="connection-cut"),
+        pytest.param(garbage(), "TextToSpeechError", 0, id="undecodable-audio"),
     ],
 )
 async def test_a_failed_synthesis_is_one_error_span(
@@ -243,23 +243,23 @@ async def test_a_failed_synthesis_is_one_error_span(
     reply: Reply,
     error_type: str,
     retries: int,
-    status: int | None,
 ) -> None:
     harness.replies = [reply]
 
     with capture_logs() as logs, pytest.raises(TextToSpeechError) as raised:
         await harness.synthesize(max_retries=1)
 
-    retrying = [log for log in logs if log["event"] == "retrying synthesis"]
+    retrying = [log for log in logs if log["event"] == "retrying request"]
     if retries:
         [log] = retrying
+        assert log["operation"] == "OpenRouterTextToSpeech"
         assert log["attempt"] == 1
-        assert log["status"] == status
         assert log["error"]
         assert log["log_level"] == "info"
     else:
         assert retrying == []
     assert len(harness.requests) == 1 + retries
+    assert type(raised.value).__name__ == error_type
 
     [span] = spans_named(otel, "text_to_speech test-model")
     assert dict(span.attributes or {}) == {
@@ -270,4 +270,11 @@ async def test_a_failed_synthesis_is_one_error_span(
         "error.type": error_type,
     }
     assert span.status.status_code is StatusCode.ERROR
-    assert span.status.description == f"TextToSpeechError: {raised.value}"
+    assert span.status.description == str(raised.value)
+
+    [exception] = span.events
+    attributes = dict(exception.attributes or {})
+    assert exception.name == "exception"
+    assert attributes["exception.type"] == f"ricky.voice.tts.{error_type}"
+    assert attributes["exception.message"] == str(raised.value)
+    assert error_type in str(attributes["exception.stacktrace"])

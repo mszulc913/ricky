@@ -4,8 +4,14 @@ from collections.abc import AsyncGenerator, Sequence
 import pytest
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
+from structlog.testing import capture_logs
 
-from ricky.llm.completion import Completion, CompletionError, Request, RetryableError
+from ricky.llm.completion import (
+    Completion,
+    CompletionError,
+    Request,
+    RetryableCompletionError,
+)
 from ricky.llm.types import Event, TextDelta, Usage, UsageEvent
 from tests.fakes import FakeCompletion
 from tests.helpers import RecordedTelemetry, point_count, recorded_points, spans_named
@@ -114,35 +120,21 @@ async def test_the_chat_span_is_current_only_while_the_stream_advances(
     ("scripts", "error_type", "tried", "emitted"),
     [
         pytest.param(
-            [[RetryableError("overloaded", status=503)]] * 2,
-            "503",
+            [[RetryableCompletionError("overloaded")]] * 2,
+            "RetryableCompletionError",
             2,
             False,
             id="retries-exhausted",
         ),
         pytest.param(
-            [[RetryableError("dropped", status=0)]] * 2,
-            "RetryableError",
-            2,
-            False,
-            id="retries-exhausted-without-status",
-        ),
-        pytest.param(
-            [[TextDelta(content="hi"), RetryableError("overloaded", status=503)], []],
-            "503",
+            [[TextDelta(content="hi"), RetryableCompletionError("overloaded")], []],
+            "RetryableCompletionError",
             1,
             True,
             id="failed-mid-stream",
         ),
         pytest.param(
-            [[CompletionError("forbidden", 403)], []],
-            "403",
-            1,
-            False,
-            id="terminal-status",
-        ),
-        pytest.param(
-            [[CompletionError("gone")], []],
+            [[CompletionError("forbidden")], []],
             "CompletionError",
             1,
             False,
@@ -159,7 +151,7 @@ async def test_a_failed_chat_operation_is_one_error_span(
 ) -> None:
     completion = ScriptedCompletion(scripts)
 
-    with pytest.raises(CompletionError, match="ScriptedCompletion request failed") as raised:
+    with pytest.raises(CompletionError) as raised:
         [event async for event in completion.stream(Request(messages=()))]
 
     [span] = spans_named(otel, "chat scripted/model")
@@ -171,6 +163,7 @@ async def test_a_failed_chat_operation_is_one_error_span(
     assert span.status.status_code is StatusCode.ERROR
     assert span.status.description == str(raised.value)
     assert [event.name for event in span.events] == ["exception"]
+    assert type(raised.value).__name__ == error_type
 
     base = {
         "gen_ai.operation.name": "chat",
@@ -189,7 +182,7 @@ async def test_a_failed_chat_operation_is_one_error_span(
 async def test_time_to_first_chunk_leaves_out_failed_attempts(otel: RecordedTelemetry) -> None:
     backoff = 0.05
     completion = ScriptedCompletion(
-        [[RetryableError("overloaded", status=503)], [TextDelta(content="hi")]], backoff=backoff
+        [[RetryableCompletionError("overloaded")], [TextDelta(content="hi")]], backoff=backoff
     )
 
     events = [event async for event in completion.stream(Request(messages=()))]
@@ -200,10 +193,29 @@ async def test_time_to_first_chunk_leaves_out_failed_attempts(otel: RecordedTele
     assert completion.attempts_made == 2
     assert span.status.status_code is StatusCode.UNSET
     assert isinstance(time_to_first_chunk, float)
-    assert time_to_first_chunk < backoff
+    assert time_to_first_chunk < backoff / 2
     assert span.start_time is not None
     assert span.end_time is not None
-    assert (span.end_time - span.start_time) / 1e9 >= backoff
+    assert (span.end_time - span.start_time) / 1e9 >= backoff / 2
+
+
+async def test_each_retried_attempt_is_logged() -> None:
+    completion = ScriptedCompletion(
+        [[RetryableCompletionError("overloaded")], [TextDelta(content="hi")]]
+    )
+
+    with capture_logs() as logs:
+        _events = [event async for event in completion.stream(Request(messages=()))]
+
+    assert [log for log in logs if log["event"] == "retrying request"] == [
+        {
+            "operation": "ScriptedCompletion",
+            "attempt": 1,
+            "error": "overloaded",
+            "event": "retrying request",
+            "log_level": "info",
+        }
+    ]
 
 
 async def test_a_streamed_chat_operation_records_its_metrics(otel: RecordedTelemetry) -> None:

@@ -205,7 +205,7 @@ async def test_no_frames_skip_the_request(harness: Harness) -> None:
 async def test_terminal_status_is_not_retried(harness: Harness, code: int) -> None:
     harness.replies = [failure(code)]
 
-    with pytest.raises(TranscriptionError, match=f"request failed: status {code}"):
+    with pytest.raises(TranscriptionError, match=f"status {code}"):
         await harness.transcribe([frame(0.5)], max_retries=2)
 
     assert len(harness.requests) == 1
@@ -235,7 +235,7 @@ async def test_retryable_status_is_retried(
 async def test_exhausted_retries_raise(harness: Harness) -> None:
     harness.replies = [failure(500)]
 
-    with pytest.raises(TranscriptionError, match="request failed"):
+    with pytest.raises(TranscriptionError, match="status 500"):
         await harness.transcribe([frame(0.5)], max_retries=2)
 
     assert len(harness.requests) == 3
@@ -253,41 +253,37 @@ async def test_dropped_connection_is_retried(harness: Harness) -> None:
 async def test_malformed_body_raises(harness: Harness) -> None:
     harness.replies = [malformed_body()]
 
-    with pytest.raises(TranscriptionError, match="request failed: unexpected response"):
+    with pytest.raises(TranscriptionError, match="unexpected response"):
         await harness.transcribe([frame(0.5)])
 
     assert len(harness.requests) == 1
 
 
 @pytest.mark.parametrize(
-    ("reply", "error_type", "retries", "status"),
+    ("reply", "error_type", "retries"),
     [
         pytest.param(
             failure(500),
-            "500",
+            "RetryableTranscriptionError",
             1,
-            500,
             id="retries-exhausted",
         ),
         pytest.param(
             failure(400),
-            "400",
+            "TranscriptionError",
             0,
-            None,
             id="terminal-status",
         ),
         pytest.param(
             dropped_connection(),
             "RetryableTranscriptionError",
             1,
-            0,
             id="dropped-connection",
         ),
         pytest.param(
             malformed_body(),
             "TranscriptionError",
             0,
-            None,
             id="malformed-body",
         ),
     ],
@@ -298,23 +294,23 @@ async def test_a_failed_transcription_is_one_error_span(
     reply: Reply,
     error_type: str,
     retries: int,
-    status: int | None,
 ) -> None:
     harness.replies = [reply]
 
     with capture_logs() as logs, pytest.raises(TranscriptionError) as raised:
         await harness.transcribe([frame(0.5)], max_retries=1)
 
-    retrying = [log for log in logs if log["event"] == "retrying transcription"]
+    retrying = [log for log in logs if log["event"] == "retrying request"]
     if retries:
         [log] = retrying
+        assert log["operation"] == "OpenRouterSpeechToText"
         assert log["attempt"] == 1
-        assert log["status"] == status
         assert log["error"]
         assert log["log_level"] == "info"
     else:
         assert retrying == []
     assert len(harness.requests) == 1 + retries
+    assert type(raised.value).__name__ == error_type
 
     [span] = spans_named(otel, "speech_to_text test-model")
     assert dict(span.attributes or {}) == {
@@ -324,4 +320,11 @@ async def test_a_failed_transcription_is_one_error_span(
         "error.type": error_type,
     }
     assert span.status.status_code is StatusCode.ERROR
-    assert span.status.description == f"TranscriptionError: {raised.value}"
+    assert span.status.description == str(raised.value)
+
+    [exception] = span.events
+    attributes = dict(exception.attributes or {})
+    assert exception.name == "exception"
+    assert attributes["exception.type"] == f"ricky.voice.stt.{error_type}"
+    assert attributes["exception.message"] == str(raised.value)
+    assert error_type in str(attributes["exception.stacktrace"])

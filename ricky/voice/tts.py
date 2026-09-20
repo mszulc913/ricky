@@ -1,4 +1,3 @@
-import asyncio
 from abc import ABC, abstractmethod
 from typing import Self
 
@@ -6,21 +5,17 @@ import numpy as np
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
-from ricky.logging import get_logger
+from ricky.retry import RetryPolicy
 from ricky.robot import PCM
 from ricky.tracing import fail_span
 
-logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
 
-class TextToSpeechError(Exception):
-    def __init__(self, message: str, status: int = 0) -> None:
-        super().__init__(message)
-        self.status = status
+class TextToSpeechError(Exception): ...
 
 
-class RetryableSynthesisError(TextToSpeechError): ...
+class RetryableTextToSpeechError(TextToSpeechError): ...
 
 
 class TextToSpeech(ABC):
@@ -36,8 +31,12 @@ class TextToSpeech(ABC):
         self._model = model
         self._provider = provider
         self._voice = voice
-        self._max_retries = max_retries
-        self._backoff = backoff
+        self._retry = RetryPolicy(
+            label=type(self).__name__,
+            retry_on=(RetryableTextToSpeechError,),
+            max_retries=max_retries,
+            backoff=backoff,
+        )
 
     async def synthesize(self, text: str) -> PCM:
         if not text.strip():
@@ -52,25 +51,14 @@ class TextToSpeech(ABC):
             f"text_to_speech {self._model}",
             kind=SpanKind.CLIENT,
             attributes=attributes,
+            record_exception=False,
+            set_status_on_exception=False,
         ) as span:
-            for attempt in range(self._max_retries + 1):
-                try:
-                    return await self._attempt(text)
-                except RetryableSynthesisError as e:
-                    if attempt == self._max_retries:
-                        fail_span(span, e)
-                        raise TextToSpeechError(f"{type(self).__name__} request failed: {e}") from e
-                    logger.info(
-                        "retrying synthesis",
-                        attempt=attempt + 1,
-                        status=e.status,
-                        error=str(e),
-                    )
-                except TextToSpeechError as e:
-                    fail_span(span, e)
-                    raise TextToSpeechError(f"{type(self).__name__} request failed: {e}") from e
-                await asyncio.sleep(self._backoff * 2.0**attempt)
-        raise TextToSpeechError(f"{type(self).__name__} request failed: no attempts made")
+            try:
+                return await self._retry.run(self._attempt, text)
+            except TextToSpeechError as e:
+                fail_span(span, e)
+                raise
 
     async def __aenter__(self) -> Self:
         return self

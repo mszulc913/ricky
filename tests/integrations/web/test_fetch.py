@@ -77,7 +77,7 @@ async def test_retryable_error_is_retried_until_success() -> None:
 async def test_terminal_error_is_not_retried() -> None:
     fetcher = FakeScriptedPageFetcher([FetchError("unsupported url")])
 
-    with pytest.raises(FetchError, match="FakeScriptedPageFetcher request failed: unsupported url"):
+    with pytest.raises(FetchError, match="unsupported url"):
         await fetcher.fetch("https://example.com/", 1_000)
 
     assert len(fetcher.urls) == 1
@@ -86,7 +86,7 @@ async def test_terminal_error_is_not_retried() -> None:
 async def test_exhausted_retries_raise() -> None:
     fetcher = FakeScriptedPageFetcher([RetryableFetchError("timeout")], max_retries=2)
 
-    with pytest.raises(FetchError, match="request failed"):
+    with pytest.raises(FetchError, match="timeout"):
         await fetcher.fetch("https://example.com/", 1_000)
 
     assert len(fetcher.urls) == 3

@@ -1,7 +1,7 @@
-import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Sequence
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Self
 
@@ -24,19 +24,17 @@ from ricky.llm.types import (
     UsageEvent,
 )
 from ricky.logging import get_logger
-from ricky.tracing import error_type, fail_span
+from ricky.retry import RetryPolicy
+from ricky.tracing import fail_span
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
 
-class CompletionError(Exception):
-    def __init__(self, message: str, status: int = 0) -> None:
-        super().__init__(message)
-        self.status = status
+class CompletionError(Exception): ...
 
 
-class RetryableError(CompletionError): ...
+class RetryableCompletionError(CompletionError): ...
 
 
 @dataclass(frozen=True)
@@ -172,8 +170,12 @@ class Completion(ABC):
     ) -> None:
         self._model = model
         self._provider = provider
-        self._max_retries = max_retries
-        self._backoff = backoff
+        self._retry = RetryPolicy(
+            label=type(self).__name__,
+            retry_on=(RetryableCompletionError,),
+            max_retries=max_retries,
+            backoff=backoff,
+        )
 
     async def __aenter__(self) -> Self:
         return self
@@ -191,7 +193,6 @@ class Completion(ABC):
     def _attempt(self, request: Request) -> AsyncGenerator[Event]: ...
 
     async def _complete(self, request: Request) -> AsyncGenerator[Event]:
-        emitted = False
         with (
             trace.use_span(
                 tracer.start_span(
@@ -207,30 +208,10 @@ class Completion(ABC):
             ) as span,
             _CompletionTelemetry(self._provider, self._model, span) as telemetry,
         ):
-            for attempt in range(self._max_retries + 1):
-                attempt_started = time.monotonic()
-                events = telemetry.observe(self._attempt(request))
-                try:
-                    async for event in events:
-                        # A stream that already produced events must not be retried.
-                        emitted = True
-                        telemetry.time_to_first_chunk(attempt_started)
-                        yield event
-                    return
-                except RetryableError as e:
-                    if emitted or attempt == self._max_retries:
-                        raise CompletionError(f"{type(self).__name__} request failed: {e}") from e
-                    logger.info(
-                        "retrying completion",
-                        attempt=attempt + 1,
-                        status=e.status,
-                        error=str(e),
-                    )
-                except CompletionError as e:
-                    raise CompletionError(f"{type(self).__name__} request failed: {e}") from e
-                finally:
-                    await events.aclose()
-                await asyncio.sleep(self._backoff * 2.0**attempt)
+            attempts = self._retry.stream(lambda: telemetry.observe(self._attempt(request)))
+            async with aclosing(attempts) as events:
+                async for event in events:
+                    yield event
 
 
 class _CompletionTelemetry:
@@ -252,7 +233,7 @@ class _CompletionTelemetry:
             self._span.set_attribute("error.type", "abandoned")
         if isinstance(error, Exception):
             fail_span(self._span, error)
-            attributes = {**attributes, "error.type": error_type(error)}
+            attributes = {**attributes, "error.type": type(error).__name__}
         if self._usage is not None:
             self._span.set_attributes(_usage_attributes(self._usage))
         metrics.record_chat_operation(
@@ -263,15 +244,11 @@ class _CompletionTelemetry:
         )
         self._span.end()
 
-    def time_to_first_chunk(self, attempt_started: float) -> None:
-        if self._time_to_first_chunk is not None:
-            return
-        self._time_to_first_chunk = time.monotonic() - attempt_started
-        self._span.set_attribute("gen_ai.response.time_to_first_chunk", self._time_to_first_chunk)
-
     async def observe(self, events: AsyncGenerator[Event]) -> AsyncGenerator[Event]:
+        started = time.monotonic()
         try:
             async for event in events:
+                self._record_time_to_first_chunk(started)
                 if isinstance(event, UsageEvent):
                     self._usage = event.usage
                 yield event
@@ -279,25 +256,11 @@ class _CompletionTelemetry:
         finally:
             await events.aclose()
 
-
-def _chat_attributes(provider: str, model: str) -> dict[str, str]:
-    return {
-        "gen_ai.operation.name": "chat",
-        "gen_ai.provider.name": provider,
-        "gen_ai.request.model": model,
-    }
-
-
-def _usage_attributes(usage: Usage) -> dict[str, int]:
-    attributes = {
-        "gen_ai.usage.input_tokens": usage.prompt_tokens,
-        "gen_ai.usage.output_tokens": usage.completion_tokens,
-    }
-    if usage.cache_read_tokens:
-        attributes["gen_ai.usage.cache_read.input_tokens"] = usage.cache_read_tokens
-    if usage.cache_write_tokens:
-        attributes["gen_ai.usage.cache_write.input_tokens"] = usage.cache_write_tokens
-    return attributes
+    def _record_time_to_first_chunk(self, started: float) -> None:
+        if self._time_to_first_chunk is not None:
+            return
+        self._time_to_first_chunk = time.monotonic() - started
+        self._span.set_attribute("gen_ai.response.time_to_first_chunk", self._time_to_first_chunk)
 
 
 def _chat_attributes(provider: str, model: str) -> dict[str, str]:

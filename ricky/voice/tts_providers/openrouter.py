@@ -6,7 +6,7 @@ import numpy as np
 
 from ricky.http import api_base, is_retryable_status
 from ricky.robot import PCM
-from ricky.voice.tts import RetryableSynthesisError, TextToSpeech, TextToSpeechError
+from ricky.voice.tts import RetryableTextToSpeechError, TextToSpeech, TextToSpeechError
 
 _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _RESPONSE_FORMAT = "mp3"
@@ -60,11 +60,11 @@ class OpenRouterTextToSpeech(TextToSpeech):
                     body = await response.text()
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
-                        raise RetryableSynthesisError(message, status=response.status)
-                    raise TextToSpeechError(message, status=response.status)
+                        raise RetryableTextToSpeechError(message)
+                    raise TextToSpeechError(message)
                 audio = await response.read()
         except (aiohttp.ClientError, TimeoutError) as e:
-            raise RetryableSynthesisError(str(e)) from e
+            raise RetryableTextToSpeechError(str(e)) from e
         return await asyncio.to_thread(_decode, audio, self._sample_rate)
 
     async def aclose(self) -> None:

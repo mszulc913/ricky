@@ -1,6 +1,7 @@
-import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+
+from ricky.retry import RetryPolicy
 
 
 class SearchError(Exception): ...
@@ -19,22 +20,17 @@ class SearchResult:
 
 class SearchEngine(ABC):
     def __init__(self, *, max_retries: int = 2, backoff: float = 1.0) -> None:
-        self._max_retries = max_retries
-        self._backoff = backoff
+        self._retry = RetryPolicy(
+            label=type(self).__name__,
+            retry_on=(RetryableSearchError,),
+            max_retries=max_retries,
+            backoff=backoff,
+        )
 
     async def search(self, query: str) -> list[SearchResult]:
         if not query.strip():
             return []
-        for attempt in range(self._max_retries + 1):
-            try:
-                return await self._attempt(query)
-            except RetryableSearchError as e:
-                if attempt == self._max_retries:
-                    raise SearchError(f"{type(self).__name__} request failed: {e}") from e
-            except SearchError as e:
-                raise SearchError(f"{type(self).__name__} request failed: {e}") from e
-            await asyncio.sleep(self._backoff * 2.0**attempt)
-        raise AssertionError("unreachable")
+        return await self._retry.run(self._attempt, query)
 
     @abstractmethod
     async def _attempt(self, query: str) -> list[SearchResult]: ...

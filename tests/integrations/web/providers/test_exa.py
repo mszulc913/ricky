@@ -278,7 +278,7 @@ async def test_missing_content_raises(harness: Harness) -> None:
 async def test_search_terminal_status_is_not_retried(harness: Harness, code: int) -> None:
     harness.search_replies = [failure(code)]
 
-    with pytest.raises(SearchError, match=f"request failed: status {code}"):
+    with pytest.raises(SearchError, match=f"status {code}"):
         await harness.search(max_retries=2)
 
     assert len(harness.search_requests) == 1
@@ -304,7 +304,7 @@ async def test_search_retryable_status_is_retried(harness: Harness, code: int) -
 async def test_search_exhausted_retries_raise(harness: Harness) -> None:
     harness.search_replies = [failure(500)]
 
-    with pytest.raises(SearchError, match="ExaSearchEngine request failed"):
+    with pytest.raises(SearchError, match="status 500"):
         await harness.search(max_retries=2)
 
     assert len(harness.search_requests) == 3
@@ -356,7 +356,7 @@ async def test_fetch_retryable_status_is_retried(harness: Harness, code: int) ->
 async def test_fetch_terminal_status_is_not_retried(harness: Harness, code: int) -> None:
     harness.contents_replies = [failure(code)]
 
-    with pytest.raises(FetchError, match=f"request failed: status {code}"):
+    with pytest.raises(FetchError, match=f"status {code}"):
         await harness.fetch(max_retries=2)
 
     assert len(harness.contents_requests) == 1
@@ -365,7 +365,7 @@ async def test_fetch_terminal_status_is_not_retried(harness: Harness, code: int)
 async def test_fetch_exhausted_retries_raise(harness: Harness) -> None:
     harness.contents_replies = [failure(500)]
 
-    with pytest.raises(FetchError, match="ExaPageFetcher request failed"):
+    with pytest.raises(FetchError, match="status 500"):
         await harness.fetch(max_retries=2)
 
     assert len(harness.contents_requests) == 3
