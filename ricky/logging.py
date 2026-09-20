@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 import structlog
+from opentelemetry.trace import get_current_span
 from structlog.typing import EventDict, WrappedLogger
 
 
@@ -15,18 +16,12 @@ def setup_logging(level: int | str = logging.INFO) -> None:
     if isinstance(level, str):
         level = logging.getLevelNamesMapping()[level.upper()]
 
-    shared_processors = [
-        structlog.stdlib.add_log_level,
-        structlog.stdlib.add_logger_name,
-        structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S"),
-        _decompose_dataclasses,
-        _flatten_dicts,
-    ]
-
     structlog.configure(
         processors=[
-            *shared_processors,
-            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+            structlog.stdlib.filter_by_level,
+            _decompose_dataclasses,
+            _flatten_dicts,
+            structlog.stdlib.render_to_log_kwargs,
         ],
         logger_factory=structlog.stdlib.LoggerFactory(),
         wrapper_class=structlog.stdlib.BoundLogger,
@@ -38,7 +33,13 @@ def setup_logging(level: int | str = logging.INFO) -> None:
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             structlog.dev.ConsoleRenderer(),
         ],
-        foreign_pre_chain=shared_processors,
+        foreign_pre_chain=[
+            structlog.stdlib.ExtraAdder(),
+            structlog.stdlib.add_log_level,
+            structlog.stdlib.add_logger_name,
+            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S"),
+            _add_trace_context,
+        ],
     )
 
     handler = logging.StreamHandler()
@@ -51,6 +52,8 @@ def setup_logging(level: int | str = logging.INFO) -> None:
 
     logging.getLogger("websockets").setLevel(logging.WARNING)
     logging.getLogger("reachy_mini.media.audio_control_utils").setLevel(logging.WARNING)
+    logging.getLogger("primp").setLevel(logging.WARNING)
+    logging.getLogger("ddgs").setLevel(logging.WARNING)
 
 
 def get_uvicorn_log_config(log_level: str) -> dict:
@@ -102,3 +105,11 @@ def _flatten_dicts(
         else:
             flat[key] = value
     return flat
+
+
+def _add_trace_context(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
+    span_context = get_current_span().get_span_context()
+    if span_context.is_valid:
+        event_dict["trace_id"] = f"{span_context.trace_id:032x}"
+        event_dict["span_id"] = f"{span_context.span_id:016x}"
+    return event_dict

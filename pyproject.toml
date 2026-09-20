@@ -13,6 +13,11 @@ dependencies = [
     "pydantic>=2.13.4",
     "miniaudio>=1.71",
     "ddgs>=9.16",
+    "opentelemetry-sdk>=1.44.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.44.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.44.0",
+    "opentelemetry-instrumentation-aiohttp-client>=0.65b0",
+    "opentelemetry-instrumentation-logging>=0.65b0",
 ]
 keywords = [""]
 

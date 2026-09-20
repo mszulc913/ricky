@@ -2,8 +2,10 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
 from ricky.config import ConfigStore, ConversationConfig
@@ -12,9 +14,10 @@ from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
+from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
-from tests.fakes import FakeMotionDevice
-from tests.helpers import build_config_store, until
+from tests.fakes import FakeCompletion, FakeMotionDevice
+from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
 
 TIMEOUT = 0.05
 
@@ -80,6 +83,16 @@ class FakeRenderer(Renderer):
         self.calls.append("done")
 
 
+class StallingRenderer(Renderer):
+    def __init__(self) -> None:
+        self.first_event_received = asyncio.Event()
+
+    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+        async for _event in events:
+            self.first_event_received.set()
+            await asyncio.Event().wait()
+
+
 @dataclass
 class Harness:
     conversation: Conversation
@@ -96,9 +109,10 @@ def build(
     timeout: float = TIMEOUT,
     grace: float = TIMEOUT,
     stop_after: int | None = None,
+    storage: SessionStore | None = None,
 ) -> Harness:
     agent = FakeAgent(turns)
-    context = AgentContext(system_prompt="")
+    context = AgentContext(system_prompt="", storage=storage)
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
     config_store = build_config_store(
@@ -374,8 +388,14 @@ async def test_end_session_reaches_the_renderer() -> None:
 @pytest.mark.parametrize(
     "failure",
     [
-        RuntimeError("render failed"),
-        ExceptionGroup("render failed", [RuntimeError("render failed")]),
+        pytest.param(
+            RuntimeError("render failed"),
+            id="bare",
+        ),
+        pytest.param(
+            ExceptionGroup("render failed", [RuntimeError("render failed")]),
+            id="group",
+        ),
     ],
 )
 async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
@@ -477,3 +497,116 @@ async def test_waiting_until_responded_returns_at_once_without_a_response() -> N
     await asyncio.wait_for(harness.conversation.wait_until_responded(), TIMEOUT)
 
     assert harness.conversation.state is ConversationState.IDLE
+
+
+@pytest.mark.parametrize(
+    ("events", "ended_session"),
+    [
+        pytest.param([TextDelta(content="hi")], False, id="continues"),
+        pytest.param([TextDelta(content="bye"), EndSession()], True, id="ends-session"),
+    ],
+)
+async def test_a_turn_is_traced(
+    events: list[TurnEvent], ended_session: bool, otel: RecordedTelemetry
+) -> None:
+    harness = build([events])
+
+    harness.conversation.wake()
+    harness.conversation.submit("hello there")
+    await harness.conversation.wait_until_responded()
+
+    [turn] = spans_named(otel, "turn")
+    assert dict(turn.attributes or {}) == {
+        "ricky.turn.request": "hello there",
+        "ricky.turn.ended_session": ended_session,
+    }
+    assert turn.status.status_code is StatusCode.UNSET
+    assert turn.events == ()
+
+    await harness.conversation.aclose()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(
+            RuntimeError("render failed"),
+            id="bare",
+        ),
+        pytest.param(
+            ExceptionGroup("render failed", [RuntimeError("render failed")]),
+            id="group",
+        ),
+    ],
+)
+async def test_a_failed_turn_is_traced_as_an_error(
+    failure: Exception, otel: RecordedTelemetry
+) -> None:
+    harness = build()
+    harness.renderer.failure = failure
+
+    harness.conversation.submit("hello")
+    await harness.conversation.wait_until_responded()
+
+    [turn] = spans_named(otel, "turn")
+    [event] = turn.events
+    attributes = dict(event.attributes or {})
+    stacktrace = attributes.pop("exception.stacktrace")
+    assert turn.status.status_code is StatusCode.ERROR
+    assert turn.status.description == str(failure)
+    assert event.name == "exception"
+    assert attributes == {
+        "exception.type": type(failure).__name__,
+        "exception.message": str(failure),
+        "exception.escaped": "False",
+    }
+    assert isinstance(stacktrace, str)
+    assert type(failure).__name__ in stacktrace
+
+    await harness.conversation.aclose()
+
+
+async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
+    otel: RecordedTelemetry,
+) -> None:
+    context = AgentContext(system_prompt="")
+    completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
+    agent = Agent(completion, context, [], max_iterations=1)
+    renderer = StallingRenderer()
+    conversation = Conversation(
+        agent, context, renderer, FakeMotionDevice(), config=build_config_store().conversation
+    )
+
+    conversation.submit("hello")
+    await renderer.first_event_received.wait()
+    conversation.interrupt()
+    await conversation.aclose()
+
+    [turn] = spans_named(otel, "turn")
+    [chat] = spans_named(otel, "chat fake/model")
+    assert chat.parent == turn.context
+    assert turn.end_time is not None
+    assert chat.end_time is not None
+    assert chat.end_time <= turn.end_time
+    assert (turn.status.status_code, chat.status.status_code) == (
+        StatusCode.UNSET,
+        StatusCode.UNSET,
+    )
+
+
+async def test_a_turn_reports_the_session(otel: RecordedTelemetry, tmp_path: Path) -> None:
+    harness = build([[TextDelta(content="hi")]], storage=JsonlSessionStore(tmp_path))
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
+
+    harness.conversation.wake()
+    harness.conversation.submit("hello there")
+    await harness.conversation.wait_until_responded()
+
+    [turn] = spans_named(otel, "turn")
+    assert dict(turn.attributes or {}) == {
+        "ricky.turn.request": "hello there",
+        "ricky.turn.ended_session": False,
+        "gen_ai.conversation.id": str(harness.context.session_id),
+    }
+
+    await harness.conversation.aclose()

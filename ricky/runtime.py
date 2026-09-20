@@ -12,6 +12,7 @@ from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, MotionDevice
+from ricky.telemetry import telemetry
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -31,6 +32,7 @@ async def serve(
 ) -> None:
     check_config(config_store.current, voice=audio is not None)
     async with AsyncExitStack() as stack:
+        stack.enter_context(telemetry(config_store.current.telemetry))
         motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
 
@@ -78,7 +80,11 @@ async def _build_voice_io(
 
 def _build_completion(config_store: ConfigStore) -> Completion:
     config = config_store.current
-    return OpenRouterCompletion(config.api.key, config.llm.model, base_url=config.api.url)
+    return OpenRouterCompletion(
+        config.api.key,
+        config.llm.model,
+        base_url=config.api.url,
+    )
 
 
 def _build_stt(config_store: ConfigStore) -> SpeechToText:

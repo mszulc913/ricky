@@ -26,9 +26,13 @@ class OpenRouterTextToSpeech(TextToSpeech):
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
-        super().__init__(max_retries=max_retries, backoff=backoff)
-        self._voice = voice
-        self._model = model
+        super().__init__(
+            model=model,
+            provider="openrouter",
+            voice=voice,
+            max_retries=max_retries,
+            backoff=backoff,
+        )
         self._sample_rate = sample_rate
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
@@ -56,8 +60,8 @@ class OpenRouterTextToSpeech(TextToSpeech):
                     body = await response.text()
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
-                        raise RetryableSynthesisError(message)
-                    raise TextToSpeechError(message)
+                        raise RetryableSynthesisError(message, status=response.status)
+                    raise TextToSpeechError(message, status=response.status)
                 audio = await response.read()
         except (aiohttp.ClientError, TimeoutError) as e:
             raise RetryableSynthesisError(str(e)) from e

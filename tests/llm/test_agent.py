@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
 from ricky.llm.agent import Agent
@@ -26,6 +27,7 @@ from ricky.llm.types import (
     UsageEvent,
 )
 from tests.fakes import FakeCompletion
+from tests.helpers import RecordedTelemetry, point_count, recorded_points, spans_named, until
 
 USAGE = Usage(
     prompt_tokens=120,
@@ -190,10 +192,106 @@ async def test_tool_execution_is_logged() -> None:
         _events = await collect(harness.agent.turn("hello"))
 
     assert logs == [
-        {"event": "tool called", "tool": "move", "arguments": {"move": "nod"}, "log_level": "info"},
-        {"event": "tool completed", "tool": "move", "is_error": False, "log_level": "info"},
-        {"event": "completion text", "content": "done", "log_level": "info"},
+        {
+            "event": "tool called",
+            "tool": "move",
+            "content": {"arguments": {"move": "nod"}},
+            "log_level": "info",
+        },
+        {
+            "event": "tool completed",
+            "tool": "move",
+            "is_error": False,
+            "log_level": "info",
+        },
+        {
+            "event": "completion text",
+            "content": "done",
+            "log_level": "info",
+        },
     ]
+
+
+@pytest.mark.parametrize(
+    ("tool_call", "tools", "attributes", "status"),
+    [
+        pytest.param(
+            ToolCall(name="move", id="call-1", arguments='{"move": "nod"}'),
+            [Move(["nod"])],
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "move",
+                "gen_ai.tool.type": "function",
+                "gen_ai.tool.call.id": "call-1",
+                "gen_ai.tool.call.arguments": '{"move": "nod"}',
+                "gen_ai.tool.description": Move(["nod"]).description,
+                "gen_ai.tool.call.result": '{"move": "nod"}',
+            },
+            StatusCode.UNSET,
+            id="success",
+        ),
+        pytest.param(
+            ToolCall(name="failing", id="call-2", arguments="{}"),
+            [Failing()],
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "failing",
+                "gen_ai.tool.type": "function",
+                "gen_ai.tool.call.id": "call-2",
+                "gen_ai.tool.call.arguments": "{}",
+                "gen_ai.tool.description": "Always raises.",
+                "gen_ai.tool.call.result": json.dumps({"error": "Tool 'failing' failed: kaboom"}),
+            },
+            StatusCode.ERROR,
+            id="raising",
+        ),
+        pytest.param(
+            ToolCall(name="dance", id="call-3", arguments="{}"),
+            [Move(["nod"])],
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "dance",
+                "gen_ai.tool.type": "function",
+                "gen_ai.tool.call.id": "call-3",
+                "gen_ai.tool.call.arguments": "{}",
+                "gen_ai.tool.call.result": json.dumps({"error": "Unknown tool 'dance'"}),
+            },
+            StatusCode.ERROR,
+            id="unknown-tool",
+        ),
+        pytest.param(
+            ToolCall(name="move", id="call-4", arguments="{not json"),
+            [Move(["nod"])],
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "move",
+                "gen_ai.tool.type": "function",
+                "gen_ai.tool.call.id": "call-4",
+                "gen_ai.tool.call.arguments": "{not json",
+                "gen_ai.tool.description": Move(["nod"]).description,
+                "gen_ai.tool.call.result": json.dumps(
+                    {"error": "Arguments for 'move' are not valid JSON"}
+                ),
+            },
+            StatusCode.ERROR,
+            id="unparsable-arguments",
+        ),
+    ],
+)
+async def test_tool_calls_are_traced(
+    tool_call: ToolCall,
+    tools: list[Tool],
+    attributes: dict[str, str],
+    status: StatusCode,
+    otel: RecordedTelemetry,
+) -> None:
+    harness = build([[tool_call], [TextDelta(content="done")]], tools=tools)
+
+    _events = await collect(harness.agent.turn("hello"))
+
+    [span] = spans_named(otel, f"execute_tool {tool_call.name}")
+    assert dict(span.attributes or {}) == attributes
+    assert span.status.status_code is status
 
 
 async def test_tool_results_are_visible_to_the_next_request() -> None:
@@ -307,6 +405,36 @@ async def test_closing_the_turn_mid_answer_records_what_was_already_said() -> No
         Message(role="assistant", content=[Text(content="hi ")]),
         INTERRUPTED_MESSAGE,
     )
+
+
+async def test_an_interrupted_turn_ends_its_chat_operation(otel: RecordedTelemetry) -> None:
+    agent = build([[TextDelta(content="hi"), TextDelta(content="bye")]]).agent
+    events: list[TurnEvent] = []
+    blocker = asyncio.Event()
+
+    async def consume() -> None:
+        turn = agent.turn("hello")
+        try:
+            async for event in turn:
+                events.append(event)
+                # parks the chain with the completion stream at its own yield
+                await blocker.wait()
+        finally:
+            await turn.aclose()
+
+    task = asyncio.create_task(consume())
+    await until(lambda: len(events) == 1)
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+    [span] = spans_named(otel, "chat fake/model")
+    assert span.status.status_code is StatusCode.UNSET
+    assert span.events == ()
+    assert {(name, point_count(value)) for name, _, value in recorded_points(otel)} == {
+        ("gen_ai.client.operation.duration", 1),
+        ("gen_ai.client.operation.time_to_first_chunk", 1),
+    }
 
 
 async def test_cancelling_a_running_tool_still_answers_its_call() -> None:

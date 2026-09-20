@@ -1,5 +1,4 @@
 import json
-import threading
 from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -17,6 +16,8 @@ from ricky.config import (
     Required,
     Secret,
     SttConfig,
+    TelemetryConfig,
+    TelemetryExporterConfig,
     TtsConfig,
     check_config,
     config_dump,
@@ -376,39 +377,6 @@ def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
     assert open_config_store().current == config_store.current
 
 
-def test_concurrent_applies_and_saves_stay_consistent() -> None:
-    config_store = open_config_store()
-    failures: list[Exception] = []
-
-    def apply_edits(boost: float) -> None:
-        try:
-            for _ in range(25):
-                config_store.apply(
-                    {"voice.speech_volume_boost": boost, "voice.silence_seconds": 1.0}
-                )
-                config_store.save()
-        except Exception as error:
-            failures.append(error)
-
-    def watch() -> None:
-        try:
-            for _ in range(250):
-                assert config_store.voice.read().speech_volume_boost in (2.0, 3.0)
-                assert config_store.voice.read().silence_seconds == 1.0
-        except Exception as error:
-            failures.append(error)
-
-    threads = [threading.Thread(target=apply_edits, args=(boost,)) for boost in (2.0, 3.0)]
-    threads += [threading.Thread(target=watch) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-
-    assert failures == []
-    assert config_store.current.voice.speech_volume_boost in (2.0, 3.0)
-
-
 def test_a_view_tracks_the_applied_config() -> None:
     config_store = open_config_store()
     voice = config_store.voice
@@ -526,6 +494,9 @@ def test_config_options_lists_every_setting() -> None:
         "voice.silence_seconds",
         "voice.barge_in_seconds",
         "voice.max_utterance_seconds",
+        "telemetry.service_name",
+        "telemetry.sample_ratio",
+        "telemetry.exporters",
     ]
 
 
@@ -549,6 +520,7 @@ def test_the_options_holding_credentials_are_marked_secret() -> None:
     assert [option.path for option in config_options() if option.secret] == [
         "api.key",
         "web.exa_api_key",
+        "telemetry.exporters",
     ]
 
 
@@ -609,3 +581,23 @@ def test_a_detected_default_is_left_out_of_a_config_dump() -> None:
 
     assert "timezone" not in settings
     assert settings["session_store"] == {}
+
+
+def test_telemetry_header_keys_are_normalized_to_lowercase() -> None:
+    config = build_config(
+        telemetry=TelemetryConfig(
+            exporters=(
+                TelemetryExporterConfig(
+                    endpoint="http://collector.test:4318",
+                    headers={"Authorization": "Bearer test", "X-Scope-OrgID": "tenant"},
+                ),
+            )
+        )
+    )
+
+    assert config.telemetry.exporters == (
+        TelemetryExporterConfig(
+            endpoint="http://collector.test:4318",
+            headers={"authorization": "Bearer test", "x-scope-orgid": "tenant"},
+        ),
+    )

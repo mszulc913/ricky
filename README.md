@@ -46,3 +46,25 @@ Run `ricky config` for the full list of settings with descriptions, defaults and
 
 The following settings can be supplied through environment variables (they take
 precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`
+
+## Telemetry
+
+ricky exports [OpenTelemetry](https://opentelemetry.io/) traces, metrics and logs
+to any backend that accepts OTLP. Export is off
+until you list at least one endpoint in `telemetry.exporters`:
+
+```json
+{
+  "telemetry": {
+    "exporters": [
+      {
+        "endpoint": "http://localhost:4318",
+        "protocol": "http",
+        "headers": {"authorization": "Bearer <token>"},
+        "signals": ["traces", "metrics", "logs"]
+      }
+    ]
+  }
+}
+```
+Spans follow the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/).

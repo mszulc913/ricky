@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from opentelemetry.trace import StatusCode
 
 from ricky.llm.completion import CompletionError, Reasoning, Request
 from ricky.llm.providers.openrouter import OpenRouterCompletion
@@ -23,6 +24,7 @@ from ricky.llm.types import (
     ToolCall,
     Usage,
 )
+from tests.helpers import RecordedTelemetry, spans_named
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -179,7 +181,10 @@ async def harness() -> AsyncIterator[Harness]:
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": "look"},
+                        {
+                            "type": "text",
+                            "text": "look",
+                        },
                         {
                             "type": "image_url",
                             "image_url": {"url": "data:image/jpeg;base64,abc123"},
@@ -657,6 +662,25 @@ async def test_failing_stream_raises_after_expected_attempts(
         await harness.collect(max_retries=max_retries)
 
     assert len(harness.requests) == expected_hits
+
+
+async def test_a_status_failure_names_the_span_error_after_the_status(
+    harness: Harness, otel: RecordedTelemetry
+) -> None:
+    harness.replies = [status(401, "invalid key")]
+
+    with pytest.raises(CompletionError, match="invalid key"):
+        await harness.collect()
+
+    [span] = spans_named(otel, "chat test-model")
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": "test-model",
+        "gen_ai.request.stream": True,
+        "error.type": "401",
+    }
+    assert span.status.status_code is StatusCode.ERROR
 
 
 @pytest.mark.parametrize(

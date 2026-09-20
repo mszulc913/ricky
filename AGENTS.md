@@ -32,6 +32,7 @@ Do not commit your changes.
 
 ## Code style
 - Write modern, idiomatic Python: `list` instead of `List`, `match` statements where they read better than an `if`/`elif` chain, `pathlib` instead of `os.path`.
+- Keep every import at the top of the file; never import inside a function. Break import cycles by moving code to a different module, not by deferring imports. A function-level import is acceptable when the module is optional (an extra dependency group) or heavy enough to slow startup for code paths that rarely need it.
 - Do not add comments to code unless asked.
 - Order each file top to bottom: public API first, private helpers below.
 - Keep related things together: similar items sit next to each other and every row in the block follows the same shape, so adding one more does not add cognitive load. A trailing comma forces one item per line; if ruff would still reformat only some rows of a uniform block (e.g., wrap long lines inconsistently), suppress it with `# fmt: off`.

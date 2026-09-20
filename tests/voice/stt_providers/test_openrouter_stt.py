@@ -9,10 +9,13 @@ import numpy as np
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from opentelemetry.trace import StatusCode
+from structlog.testing import capture_logs
 
 from ricky.robot import AudioFrame
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
+from tests.helpers import RecordedTelemetry, spans_named
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -136,6 +139,18 @@ async def test_transcription_returns_text(harness: Harness) -> None:
     assert text == "hello"
 
 
+async def test_a_transcription_is_traced(harness: Harness, otel: RecordedTelemetry) -> None:
+    await harness.transcribe([frame(0.0, 0.5, -0.5, 1.0, -1.0)])
+
+    [span] = spans_named(otel, "speech_to_text test-model")
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "speech_to_text",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": "test-model",
+    }
+    assert span.status.status_code is StatusCode.UNSET
+
+
 async def test_audio_is_sent_as_mono_16khz_16bit_wav(harness: Harness) -> None:
     await harness.transcribe([frame(0.0, 0.5, -0.5, 1.0, -1.0)])
 
@@ -204,13 +219,17 @@ async def test_terminal_status_is_not_retried(harness: Harness, code: int) -> No
         pytest.param(500, id="server-error"),
     ],
 )
-async def test_retryable_status_is_retried(harness: Harness, code: int) -> None:
+async def test_retryable_status_is_retried(
+    harness: Harness, otel: RecordedTelemetry, code: int
+) -> None:
     harness.replies = [failure(code), body({"text": "hello"})]
 
     text = await harness.transcribe([frame(0.5)], max_retries=1)
 
     assert text == "hello"
     assert len(harness.requests) == 2
+    spans = spans_named(otel, "speech_to_text test-model")
+    assert [span.status.status_code for span in spans] == [StatusCode.UNSET]
 
 
 async def test_exhausted_retries_raise(harness: Harness) -> None:
@@ -238,3 +257,71 @@ async def test_malformed_body_raises(harness: Harness) -> None:
         await harness.transcribe([frame(0.5)])
 
     assert len(harness.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_type", "retries", "status"),
+    [
+        pytest.param(
+            failure(500),
+            "500",
+            1,
+            500,
+            id="retries-exhausted",
+        ),
+        pytest.param(
+            failure(400),
+            "400",
+            0,
+            None,
+            id="terminal-status",
+        ),
+        pytest.param(
+            dropped_connection(),
+            "RetryableTranscriptionError",
+            1,
+            0,
+            id="dropped-connection",
+        ),
+        pytest.param(
+            malformed_body(),
+            "TranscriptionError",
+            0,
+            None,
+            id="malformed-body",
+        ),
+    ],
+)
+async def test_a_failed_transcription_is_one_error_span(
+    harness: Harness,
+    otel: RecordedTelemetry,
+    reply: Reply,
+    error_type: str,
+    retries: int,
+    status: int | None,
+) -> None:
+    harness.replies = [reply]
+
+    with capture_logs() as logs, pytest.raises(TranscriptionError) as raised:
+        await harness.transcribe([frame(0.5)], max_retries=1)
+
+    retrying = [log for log in logs if log["event"] == "retrying transcription"]
+    if retries:
+        [log] = retrying
+        assert log["attempt"] == 1
+        assert log["status"] == status
+        assert log["error"]
+        assert log["log_level"] == "info"
+    else:
+        assert retrying == []
+    assert len(harness.requests) == 1 + retries
+
+    [span] = spans_named(otel, "speech_to_text test-model")
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "speech_to_text",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": "test-model",
+        "error.type": error_type,
+    }
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.status.description == f"TranscriptionError: {raised.value}"

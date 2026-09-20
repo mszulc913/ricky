@@ -7,10 +7,13 @@ import numpy as np
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from opentelemetry.trace import StatusCode
+from structlog.testing import capture_logs
 
 from ricky.robot import PCM
 from ricky.voice.tts import TextToSpeechError
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
+from tests.helpers import RecordedTelemetry, spans_named
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -143,6 +146,19 @@ async def test_request_carries_input_model_voice_and_auth(harness: Harness) -> N
     assert harness.requests[0].headers["Authorization"] == "Bearer test-key"
 
 
+async def test_a_synthesis_is_traced(harness: Harness, otel: RecordedTelemetry) -> None:
+    await harness.synthesize()
+
+    [span] = spans_named(otel, "text_to_speech test-model")
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "text_to_speech",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": "test-model",
+        "ricky.tts.voice": "test-voice",
+    }
+    assert span.status.status_code is StatusCode.UNSET
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -172,13 +188,17 @@ async def test_terminal_error_is_not_retried(harness: Harness) -> None:
     assert len(harness.requests) == 1
 
 
-async def test_retryable_error_is_retried_until_success(harness: Harness) -> None:
+async def test_retryable_error_is_retried_until_success(
+    harness: Harness, otel: RecordedTelemetry
+) -> None:
     harness.replies = [status(503), audio()]
 
     pcm = await harness.synthesize(max_retries=2)
 
     assert len(pcm) > 0
     assert len(harness.requests) == 2
+    spans = spans_named(otel, "text_to_speech test-model")
+    assert [span.status.status_code for span in spans] == [StatusCode.UNSET]
 
 
 async def test_retries_are_exhausted(harness: Harness) -> None:
@@ -206,3 +226,48 @@ async def test_undecodable_audio_raises(harness: Harness) -> None:
         await harness.synthesize()
 
     assert len(harness.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("reply", "error_type", "retries", "status"),
+    [
+        pytest.param(status(503), "503", 1, 503, id="retries-exhausted"),
+        pytest.param(status(400), "400", 0, None, id="terminal-status"),
+        pytest.param(truncated(), "RetryableSynthesisError", 1, 0, id="connection-cut"),
+        pytest.param(garbage(), "TextToSpeechError", 0, None, id="undecodable-audio"),
+    ],
+)
+async def test_a_failed_synthesis_is_one_error_span(
+    harness: Harness,
+    otel: RecordedTelemetry,
+    reply: Reply,
+    error_type: str,
+    retries: int,
+    status: int | None,
+) -> None:
+    harness.replies = [reply]
+
+    with capture_logs() as logs, pytest.raises(TextToSpeechError) as raised:
+        await harness.synthesize(max_retries=1)
+
+    retrying = [log for log in logs if log["event"] == "retrying synthesis"]
+    if retries:
+        [log] = retrying
+        assert log["attempt"] == 1
+        assert log["status"] == status
+        assert log["error"]
+        assert log["log_level"] == "info"
+    else:
+        assert retrying == []
+    assert len(harness.requests) == 1 + retries
+
+    [span] = spans_named(otel, "text_to_speech test-model")
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "text_to_speech",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": "test-model",
+        "ricky.tts.voice": "test-voice",
+        "error.type": error_type,
+    }
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.status.description == f"TextToSpeechError: {raised.value}"

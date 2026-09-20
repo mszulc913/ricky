@@ -5,6 +5,9 @@ from contextlib import suppress
 from enum import StrEnum
 from typing import Self
 
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind
+
 from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
@@ -13,8 +16,10 @@ from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
+from ricky.tracing import fail_span
 
 logger = get_logger()
+tracer = trace.get_tracer(__name__)
 
 
 class ConversationState(StrEnum):
@@ -127,23 +132,31 @@ class Conversation:
         if draining is not None:
             await draining
 
-        events = self._agent.turn(text)
-        turn = Turn(events)
-        try:
-            await self._renderer.render(turn)
-        except Exception as error:
-            _log_failed_response(error)
-            return
-        finally:
-            # An `async for` left early does not close what it was iterating, so the
-            # generator stays parked at its yield until the loop finalizes it at some
-            # later tick. Closing it here keeps that teardown inside the turn.
-            await events.aclose()
+        attributes = {"ricky.turn.request": text}
+        with tracer.start_as_current_span(
+            "turn", kind=SpanKind.CONSUMER, attributes=attributes
+        ) as span:
+            events = self._agent.turn(text)
+            turn = Turn(events)
+            try:
+                await self._renderer.render(turn)
+            except Exception as error:
+                fail_span(span, error)
+                _log_failed_response(error)
+                return
+            finally:
+                # An `async for` left early does not close what it was iterating, so the
+                # generator stays parked at its yield until the loop finalizes it at some
+                # later tick. Closing it here keeps that teardown inside the turn.
+                await events.aclose()
 
-        if turn.ended_session:
-            await self._close_session()
-        else:
-            self.keep_alive()
+            span.set_attribute("ricky.turn.ended_session", turn.ended_session)
+            if (session_id := self._context.session_id) is not None:
+                span.set_attribute("gen_ai.conversation.id", str(session_id))
+            if turn.ended_session:
+                await self._close_session()
+            else:
+                self.keep_alive()
 
     async def _drain(
         self, response: asyncio.Task[None], previous: asyncio.Task[None] | None

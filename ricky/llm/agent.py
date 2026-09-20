@@ -2,6 +2,9 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, Sequence
 
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+
 from ricky.llm.completion import Completion, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.tools import Tool, ToolResult
@@ -9,6 +12,7 @@ from ricky.llm.types import Effect, Message, Text, ToolCall, TurnEvent
 from ricky.logging import get_logger
 
 logger = get_logger()
+tracer = trace.get_tracer(__name__)
 
 _INTERRUPTED_NOTE = "The user interrupted you here; you did not finish speaking."
 _INTERRUPTED_TOOL_RESULT = "Interrupted by the user."
@@ -32,24 +36,23 @@ class Agent:
         await self._context.add_message(Message(role="user", content=[Text(content=text)]))
 
         for remaining in reversed(range(self._max_iterations)):
-            stream = self._completion.stream(
-                Request(
-                    self._context.messages(),
-                    tools=list(self._tools.values()),
-                    tool_choice="auto" if remaining else "none",
-                )
+            request = Request(
+                self._context.messages(),
+                tools=list(self._tools.values()),
+                tool_choice="auto" if remaining else "none",
             )
-            try:
-                async for event in stream:
-                    yield event
-            # CancelledError when this generator was the one awaiting
-            # GeneratorExit when it was parked on a yield and the consumer closed it.
-            except (asyncio.CancelledError, GeneratorExit):
-                await self._context.add_message(stream.message, stream.usage)
-                await self._context.add_message(
-                    Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
-                )
-                raise
+            async with self._completion.stream(request) as stream:
+                try:
+                    async for event in stream:
+                        yield event
+                # CancelledError when this generator was the one awaiting
+                # GeneratorExit when it was parked on a yield and the consumer closed it.
+                except (asyncio.CancelledError, GeneratorExit):
+                    await self._context.add_message(stream.message, stream.usage)
+                    await self._context.add_message(
+                        Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
+                    )
+                    raise
 
             await self._context.add_message(stream.message, stream.usage)
 
@@ -79,20 +82,45 @@ class Agent:
 
     async def _run_tool(self, tool_call: ToolCall) -> ToolResult:
         tool = self._tools.get(tool_call.name)
-        if tool is None:
-            return ToolResult.error(f"Unknown tool '{tool_call.name}'")
-        try:
-            arguments = json.loads(tool_call.arguments or "{}")
-        except json.JSONDecodeError:
-            return ToolResult.error(f"Arguments for '{tool_call.name}' are not valid JSON")
-        try:
-            logger.info("tool called", tool=tool_call.name, arguments=arguments)
-            result = await tool.run(arguments)
-            logger.info("tool completed", tool=tool_call.name, is_error=result.is_error)
+        attributes = _tool_attributes(tool_call, tool)
+        with tracer.start_as_current_span(
+            f"execute_tool {tool_call.name}", attributes=attributes
+        ) as span:
+            result = await _invoke_tool(tool_call, tool)
+            span.set_attribute("gen_ai.tool.call.result", result.result)
+            if result.is_error:
+                span.set_status(Status(StatusCode.ERROR, result.result))
             return result
-        except Exception as e:
-            logger.exception("tool failed", tool=tool_call.name)
-            return ToolResult.error(f"Tool '{tool_call.name}' failed: {e}")
+
+
+async def _invoke_tool(tool_call: ToolCall, tool: Tool | None) -> ToolResult:
+    if tool is None:
+        return ToolResult.error(f"Unknown tool '{tool_call.name}'")
+    try:
+        arguments = json.loads(tool_call.arguments or "{}")
+    except json.JSONDecodeError:
+        return ToolResult.error(f"Arguments for '{tool_call.name}' are not valid JSON")
+    try:
+        logger.info("tool called", tool=tool_call.name, content={"arguments": arguments})
+        result = await tool.run(arguments)
+        logger.info("tool completed", tool=tool_call.name, is_error=result.is_error)
+        return result
+    except Exception as e:
+        logger.exception("tool failed", tool=tool_call.name)
+        return ToolResult.error(f"Tool '{tool_call.name}' failed: {e}")
+
+
+def _tool_attributes(tool_call: ToolCall, tool: Tool | None) -> dict[str, str]:
+    attributes = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": tool_call.name,
+        "gen_ai.tool.type": "function",
+        "gen_ai.tool.call.id": tool_call.id,
+        "gen_ai.tool.call.arguments": tool_call.arguments,
+    }
+    if tool is not None:
+        attributes["gen_ai.tool.description"] = tool.description
+    return attributes
 
 
 def _tool_message(tool_call: ToolCall, result: str) -> Message:

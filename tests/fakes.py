@@ -1,6 +1,6 @@
 import asyncio
 from collections import deque
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -102,7 +102,7 @@ class FakeMotionDevice(MotionDevice):
 
 class FakeSpeechToText(SpeechToText):
     def __init__(self, transcripts: Sequence[str | Exception] = ()) -> None:
-        super().__init__(max_retries=0, backoff=0.0)
+        super().__init__(model="fake", provider="fake", max_retries=0, backoff=0.0)
         self._transcripts = deque(transcripts)
         self.transcribed: list[int] = []
 
@@ -118,7 +118,7 @@ class FakeSpeechToText(SpeechToText):
 
 class FakeTextToSpeech(TextToSpeech):
     def __init__(self, samples_per_char: int = 4) -> None:
-        super().__init__()
+        super().__init__(model="fake", provider="fake", voice="fake")
         self._samples_per_char = samples_per_char
         self.synthesized: list[str] = []
 
@@ -178,14 +178,20 @@ class FakeCompletion(Completion):
         turns: Sequence[Sequence[Event]] = (),
         *,
         error: Exception | None = None,
+        model: str = "fake/model",
     ) -> None:
-        super().__init__(max_retries=0, backoff=0.0)
+        super().__init__(
+            model=model,
+            provider="fake",
+            max_retries=0,
+            backoff=0.0,
+        )
         self._turns = deque(turns)
         self._error = error
         self.requests: list[Request] = []
         self.closed = False
 
-    async def _attempt(self, request: Request) -> AsyncIterator[Event]:
+    async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
         self.requests.append(request)
         if not self._turns:
             raise AssertionError(f"no scripted turn for request {len(self.requests)}")

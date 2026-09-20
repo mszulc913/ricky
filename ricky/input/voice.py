@@ -87,7 +87,7 @@ class VoiceInput(Input):
             logger.exception("transcription failed")
             return
 
-        logger.info("transcribed", text=text, duration=recording.duration)
+        logger.info("transcribed", content=text, duration=recording.duration)
 
         if recording.needs_wake:
             detection = self._wake_words.detect(text)
@@ -96,7 +96,7 @@ class VoiceInput(Input):
                 return
             self._conversation.wake()
             text = detection.remainder
-            logger.info("woken", request=text)
+            logger.info("woken", content=text)
 
         if text:
             self._conversation.submit(text)

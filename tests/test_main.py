@@ -129,6 +129,11 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "barge_in_seconds": 0.4,
             "max_utterance_seconds": 30.0,
         },
+        "telemetry": {
+            "service_name": "ricky",
+            "sample_ratio": 1.0,
+            "exporters": [],
+        },
     }
 
 
