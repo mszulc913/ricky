@@ -71,7 +71,7 @@ async def test_retryable_error_is_retried_until_success() -> None:
 async def test_terminal_error_is_not_retried() -> None:
     engine = FakeScriptedSearchEngine([SearchError("bad request")])
 
-    with pytest.raises(SearchError, match="FakeScriptedSearchEngine request failed: bad request"):
+    with pytest.raises(SearchError, match="bad request"):
         await engine.search("reachy mini")
 
     assert len(engine.queries) == 1
@@ -80,7 +80,7 @@ async def test_terminal_error_is_not_retried() -> None:
 async def test_exhausted_retries_raise() -> None:
     engine = FakeScriptedSearchEngine([RetryableSearchError("overloaded")], max_retries=2)
 
-    with pytest.raises(SearchError, match="request failed"):
+    with pytest.raises(SearchError, match="overloaded"):
         await engine.search("reachy mini")
 
     assert len(engine.queries) == 3

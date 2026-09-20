@@ -10,7 +10,7 @@ from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
 from ricky.llm.agent import Agent
-from ricky.llm.completion import CompletionError, RetryableError
+from ricky.llm.completion import CompletionError, RetryableCompletionError
 from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult
@@ -373,7 +373,7 @@ async def test_tool_raising_is_reported_to_the_model() -> None:
     )
 
 
-@pytest.mark.parametrize("error", [CompletionError("down"), RetryableError("busy", 429)])
+@pytest.mark.parametrize("error", [CompletionError("down"), RetryableCompletionError("busy")])
 async def test_failing_stream_leaves_no_partial_message_behind(error: Exception) -> None:
     harness = build([[TextDelta(content="hi ")]], error=error)
 

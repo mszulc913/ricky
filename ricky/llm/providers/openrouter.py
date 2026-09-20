@@ -10,7 +10,7 @@ from ricky.llm.completion import (
     CompletionError,
     Reasoning,
     Request,
-    RetryableError,
+    RetryableCompletionError,
 )
 from ricky.llm.tools import Tool
 from ricky.llm.types import (
@@ -63,20 +63,18 @@ class OpenRouterCompletion(Completion):
 
     async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
         payload = _build_payload(self._model, request)
-        status = -1
         try:
             async with self._session.post("chat/completions", json=payload) as response:
-                status = response.status
                 if response.status != 200:
                     body = await response.text()
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
-                        raise RetryableError(message, response.status)
-                    raise CompletionError(message, response.status)
+                        raise RetryableCompletionError(message)
+                    raise CompletionError(message)
                 async for event in _parse_stream(response):
                     yield event
         except (aiohttp.ClientError, TimeoutError) as e:
-            raise RetryableError(str(e), status) from e
+            raise RetryableCompletionError(str(e)) from e
 
     async def aclose(self) -> None:
         await self._session.close()
@@ -349,7 +347,7 @@ async def _parse_stream(response: aiohttp.ClientResponse) -> AsyncIterator[Event
             if _is_terminal_error(chunk.error.code):
                 raise CompletionError(f"code {chunk.error.code}: {message}")
             # An error chunk can precede any event, so retries are still possible.
-            raise RetryableError(message, response.status)
+            raise RetryableCompletionError(message)
         if chunk.usage is not None:
             yield UsageEvent(_to_usage(chunk.usage))
         if not chunk.choices:

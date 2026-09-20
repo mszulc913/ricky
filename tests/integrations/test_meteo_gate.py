@@ -240,7 +240,7 @@ async def test_terminal_error_is_not_retried(harness: Harness) -> None:
 async def test_exhausted_retries_raise(harness: Harness) -> None:
     harness.replies = [failure(500)]
 
-    with pytest.raises(WeatherError, match="request failed"):
+    with pytest.raises(WeatherError, match="status 500"):
         await harness.fetch(max_retries=2)
 
     assert len(harness.requests) == 3

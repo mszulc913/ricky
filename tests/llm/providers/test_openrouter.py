@@ -664,7 +664,7 @@ async def test_failing_stream_raises_after_expected_attempts(
     assert len(harness.requests) == expected_hits
 
 
-async def test_a_status_failure_names_the_span_error_after_the_status(
+async def test_a_terminal_status_names_the_span_error_after_the_exception_class(
     harness: Harness, otel: RecordedTelemetry
 ) -> None:
     harness.replies = [status(401, "invalid key")]
@@ -678,7 +678,7 @@ async def test_a_status_failure_names_the_span_error_after_the_status(
         "gen_ai.provider.name": "openrouter",
         "gen_ai.request.model": "test-model",
         "gen_ai.request.stream": True,
-        "error.type": "401",
+        "error.type": "CompletionError",
     }
     assert span.status.status_code is StatusCode.ERROR
 

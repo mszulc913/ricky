@@ -52,8 +52,8 @@ class OpenRouterSpeechToText(SpeechToText):
                     body = await response.text()
                     message = f"status {response.status}: {body}"
                     if is_retryable_status(response.status):
-                        raise RetryableTranscriptionError(message, status=response.status)
-                    raise TranscriptionError(message, status=response.status)
+                        raise RetryableTranscriptionError(message)
+                    raise TranscriptionError(message)
                 body = await response.text()
         except (aiohttp.ClientError, TimeoutError) as e:
             raise RetryableTranscriptionError(str(e)) from e

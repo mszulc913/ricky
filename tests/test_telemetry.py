@@ -136,8 +136,9 @@ async def test_spans_reach_the_collector(
     assert provider is not None
     with provider.get_tracer(__name__).start_as_current_span("hello collector"):
         pass
+    # The collector shares this event loop, so exporting on it would stall until timeout.
     await asyncio.to_thread(provider.force_flush)
-    provider.shutdown()
+    await asyncio.to_thread(provider.shutdown)
 
     [exchange] = received
     assert exchange.path == "/v1/traces"
@@ -164,7 +165,6 @@ async def test_metrics_reach_the_collector(
     assert provider is not None
     provider.get_meter(__name__).create_counter("e2e_counter").add(1)
     await asyncio.to_thread(provider.force_flush)
-    provider.shutdown()
 
     [exchange] = received
     assert exchange.path == "/v1/metrics"
@@ -174,6 +174,8 @@ async def test_metrics_reach_the_collector(
     [scope_metrics] = resource_metrics.scope_metrics
     [metric] = scope_metrics.metrics
     assert metric.name == "e2e_counter"
+
+    await asyncio.to_thread(provider.shutdown)
 
 
 async def test_logs_reach_the_collector(collector: tuple[TestServer, list[Exchange]]) -> None:
@@ -193,7 +195,7 @@ async def test_logs_reach_the_collector(collector: tuple[TestServer, list[Exchan
         root.addHandler(handler)
         logging.getLogger(__name__).info("hello collector", extra={"answer": 42})
         await asyncio.to_thread(provider.force_flush)
-        provider.shutdown()
+        await asyncio.to_thread(provider.shutdown)
     finally:
         root.removeHandler(handler)
         root.setLevel(level)
@@ -234,7 +236,7 @@ async def test_the_sample_ratio_filters_traces(
     with provider.get_tracer(__name__).start_as_current_span("sampled"):
         pass
     await asyncio.to_thread(provider.force_flush)
-    provider.shutdown()
+    await asyncio.to_thread(provider.shutdown)
 
     assert [exchange.path for exchange in received] == paths
 
@@ -298,12 +300,14 @@ async def _export_one_of_each(config: TelemetryConfig) -> list[TelemetrySignal]:
     if tracer is not None:
         tracer.get_tracer(__name__).start_span("one").end()
         await asyncio.to_thread(tracer.force_flush)
+        await asyncio.to_thread(tracer.shutdown)
         exported.append("traces")
 
     meter = meter_of(config)
     if meter is not None:
         meter.get_meter(__name__).create_counter("one").add(1)
         await asyncio.to_thread(meter.force_flush)
+        await asyncio.to_thread(meter.shutdown)
         exported.append("metrics")
 
     logs = logger_of(config)
@@ -316,6 +320,7 @@ async def _export_one_of_each(config: TelemetryConfig) -> list[TelemetrySignal]:
         finally:
             root.removeHandler(handler)
         await asyncio.to_thread(logs.force_flush)
+        await asyncio.to_thread(logs.shutdown)
         exported.append("logs")
 
     return exported

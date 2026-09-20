@@ -1,9 +1,8 @@
-import asyncio
-
 import aiohttp
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError
 
 from ricky.http import api_base, is_retryable_status
+from ricky.retry import RetryPolicy
 
 _DEFAULT_BASE_URL = "https://observations.meteogate.eu/collections/observations/locations/"
 
@@ -34,20 +33,15 @@ class MeteoGate:
         self, *, base_url: str | None = None, max_retries: int = 2, backoff: float = 1.0
     ) -> None:
         self._base_url = base_url
-        self._max_retries = max_retries
-        self._backoff = backoff
+        self._retry = RetryPolicy(
+            label=type(self).__name__,
+            retry_on=(RetryableWeatherError,),
+            max_retries=max_retries,
+            backoff=backoff,
+        )
 
     async def fetch_weather(self, wigos_id: str) -> StationObservations:
-        for attempt in range(self._max_retries + 1):
-            try:
-                return await self._attempt(wigos_id)
-            except RetryableWeatherError as e:
-                if attempt == self._max_retries:
-                    raise WeatherError(f"{type(self).__name__} request failed: {e}") from e
-            except WeatherError as e:
-                raise WeatherError(f"{type(self).__name__} request failed: {e}") from e
-            await asyncio.sleep(self._backoff * 2.0**attempt)
-        raise AssertionError("unreachable")
+        return await self._retry.run(self._attempt, wigos_id)
 
     async def _attempt(self, wigos_id: str) -> StationObservations:
         async with aiohttp.ClientSession(
