@@ -494,7 +494,8 @@ class ConfigStore:
         return _View(lambda: self._current.voice)
 
     def apply(self, edits: Mapping[str, Any]) -> None:
-        if unknown := sorted(path for path in edits if path not in _paths()):
+        unknown = sorted(path for path in edits if path not in _paths())
+        if unknown:
             raise ConfigError(f"unknown settings: {', '.join(unknown)}")
 
         with self._lock:
@@ -612,9 +613,11 @@ def _row(option: ConfigOption, width: int, config: Config | None) -> str:
     row = f"  {option.name:<{width}}  {_type_label(option.annotation)}"
     if option.default not in (None, "", ()):
         row += f"  default: {_value(option.default)}"
-    if config is not None and (value := option.read(config)) != option.default:
-        shown = "<set>" if option.secret else _value(value)
-        row += f"  current: {shown}"
+    if config is not None:
+        value = option.read(config)
+        if value != option.default:
+            shown = "<set>" if option.secret else _value(value)
+            row += f"  current: {shown}"
     return row
 
 

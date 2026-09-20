@@ -113,7 +113,8 @@ class Conversation:
 
     async def _expire(self) -> None:
         while self._deadline is not None:
-            if remaining := max(self._deadline - time.monotonic(), 0):
+            remaining = max(self._deadline - time.monotonic(), 0)
+            if remaining:
                 await asyncio.sleep(remaining)
             elif self._response is not None and not self._response.done():
                 # wait(), not await: an interrupted response would cancel us too.
