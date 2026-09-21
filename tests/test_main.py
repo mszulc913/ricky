@@ -107,7 +107,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
     assert settings == {
         "log_level": "info",
         "api": {"url": "", "key": ""},
-        "llm": {"model": "", "max_iterations": 10},
+        "llm": {"model": "", "max_iterations": 10, "tool_timeout": 30.0},
         "stt": {"model": ""},
         "tts": {"model": "", "voice": "en_paul_neutral"},
         "audio": {"input_device": "", "output_device": ""},

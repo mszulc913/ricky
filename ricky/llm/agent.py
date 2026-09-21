@@ -26,11 +26,13 @@ class Agent:
         tools: Sequence[Tool],
         *,
         max_iterations: int,
+        tool_timeout: float,
     ) -> None:
         self._completion = completion
         self._context = context
         self._tools = {tool.name: tool for tool in tools}
         self._max_iterations = max_iterations
+        self._tool_timeout = tool_timeout
 
     async def turn(self, text: str) -> AsyncGenerator[TurnEvent]:
         await self._context.add_message(Message(role="user", content=[Text(content=text)]))
@@ -86,28 +88,33 @@ class Agent:
         with tracer.start_as_current_span(
             f"execute_tool {tool_call.name}", attributes=attributes
         ) as span:
-            result = await _invoke_tool(tool_call, tool)
+            result = await self._invoke_tool(tool_call, tool)
             span.set_attribute("gen_ai.tool.call.result", result.result)
             if result.is_error:
                 span.set_status(Status(StatusCode.ERROR, result.result))
             return result
 
-
-async def _invoke_tool(tool_call: ToolCall, tool: Tool | None) -> ToolResult:
-    if tool is None:
-        return ToolResult.error(f"Unknown tool '{tool_call.name}'")
-    try:
-        arguments = json.loads(tool_call.arguments or "{}")
-    except json.JSONDecodeError:
-        return ToolResult.error(f"Arguments for '{tool_call.name}' are not valid JSON")
-    try:
+    async def _invoke_tool(self, tool_call: ToolCall, tool: Tool | None) -> ToolResult:
+        if tool is None:
+            return ToolResult.error(f"Unknown tool '{tool_call.name}'")
+        try:
+            arguments = json.loads(tool_call.arguments or "{}")
+        except json.JSONDecodeError:
+            return ToolResult.error(f"Arguments for '{tool_call.name}' are not valid JSON")
         logger.info("tool called", tool=tool_call.name, content={"arguments": arguments})
-        result = await tool.run(arguments)
+        timeout = self._tool_timeout
+        try:
+            async with asyncio.timeout(timeout):
+                try:
+                    result = await tool.run(arguments)
+                except Exception as e:
+                    logger.exception("tool failed", tool=tool_call.name)
+                    return ToolResult.error(f"Tool '{tool_call.name}' failed: {e}")
+        except TimeoutError:
+            logger.warning("tool timed out", tool=tool_call.name, timeout=timeout)
+            return ToolResult.error(f"Tool '{tool_call.name}' timed out after {timeout:g} seconds")
         logger.info("tool completed", tool=tool_call.name, is_error=result.is_error)
         return result
-    except Exception as e:
-        logger.exception("tool failed", tool=tool_call.name)
-        return ToolResult.error(f"Tool '{tool_call.name}' failed: {e}")
 
 
 def _tool_attributes(tool_call: ToolCall, tool: Tool | None) -> dict[str, str]:

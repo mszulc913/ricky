@@ -90,6 +90,7 @@ def build(
     tools: Sequence[Tool] = (),
     error: Exception | None = None,
     max_iterations: int = 3,
+    tool_timeout: float = 60.0,
     storage: SessionStore | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
@@ -99,6 +100,7 @@ def build(
         context,
         tools or [Move(["nod"]), Sleep()],
         max_iterations=max_iterations,
+        tool_timeout=tool_timeout,
     )
     return Harness(agent, completion, context)
 
@@ -276,6 +278,23 @@ async def test_tool_execution_is_logged() -> None:
             StatusCode.ERROR,
             id="unparsable-arguments",
         ),
+        pytest.param(
+            ToolCall(name="blocking", id="call-5", arguments="{}"),
+            [Blocking()],
+            {
+                "gen_ai.operation.name": "execute_tool",
+                "gen_ai.tool.name": "blocking",
+                "gen_ai.tool.type": "function",
+                "gen_ai.tool.call.id": "call-5",
+                "gen_ai.tool.call.arguments": "{}",
+                "gen_ai.tool.description": "Never returns.",
+                "gen_ai.tool.call.result": json.dumps(
+                    {"error": "Tool 'blocking' timed out after 0.01 seconds"}
+                ),
+            },
+            StatusCode.ERROR,
+            id="timed-out",
+        ),
     ],
 )
 async def test_tool_calls_are_traced(
@@ -285,7 +304,7 @@ async def test_tool_calls_are_traced(
     status: StatusCode,
     otel: RecordedTelemetry,
 ) -> None:
-    harness = build([[tool_call], [TextDelta(content="done")]], tools=tools)
+    harness = build([[tool_call], [TextDelta(content="done")]], tools=tools, tool_timeout=0.01)
 
     _events = await collect(harness.agent.turn("hello"))
 
@@ -435,6 +454,59 @@ async def test_an_interrupted_turn_ends_its_chat_operation(otel: RecordedTelemet
         ("gen_ai.client.operation.duration", 1),
         ("gen_ai.client.operation.time_to_first_chunk", 1),
     }
+
+
+async def test_tool_timing_out_is_reported_to_the_model() -> None:
+    tool_call = ToolCall(name="blocking", id="call-1", arguments="{}")
+    harness = build(
+        [[tool_call], [TextDelta(content="sorry")]], tools=[Blocking()], tool_timeout=0.01
+    )
+
+    events = await collect(harness.agent.turn("hello"))
+
+    assert events == [tool_call, TextDelta(content="sorry")]
+    assert harness.context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[tool_call]),
+        Message(
+            role="tool",
+            content=[
+                Text(content=json.dumps({"error": "Tool 'blocking' timed out after 0.01 seconds"}))
+            ],
+            tool_call_id="call-1",
+        ),
+        Message(role="assistant", content=[Text(content="sorry")]),
+    )
+
+
+async def test_tool_timing_out_is_logged() -> None:
+    tool_call = ToolCall(name="blocking", id="call-1", arguments="{}")
+    harness = build(
+        [[tool_call], [TextDelta(content="sorry")]], tools=[Blocking()], tool_timeout=0.01
+    )
+
+    with capture_logs() as logs:
+        _events = await collect(harness.agent.turn("hello"))
+
+    assert logs == [
+        {
+            "event": "tool called",
+            "tool": "blocking",
+            "content": {"arguments": {}},
+            "log_level": "info",
+        },
+        {
+            "event": "tool timed out",
+            "tool": "blocking",
+            "timeout": 0.01,
+            "log_level": "warning",
+        },
+        {
+            "event": "completion text",
+            "content": "sorry",
+            "log_level": "info",
+        },
+    ]
 
 
 async def test_cancelling_a_running_tool_still_answers_its_call() -> None:
