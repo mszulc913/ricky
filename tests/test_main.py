@@ -109,7 +109,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "api": {"url": "", "key": ""},
         "llm": {"model": "", "max_iterations": 10},
         "stt": {"model": ""},
-        "tts": {"model": "", "voice": "en_paul_neutral", "sample_rate": 16_000},
+        "tts": {"model": "", "voice": "en_paul_neutral"},
         "audio": {"input_device": "", "output_device": ""},
         "web": {
             "exa_api_key": "",
@@ -124,6 +124,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "wake_min_remainder_len": 2,
             "vad_threshold": 0.5,
             "speech_volume_boost": 1.0,
+            "speech_speed": 1.0,
             "preroll_seconds": 0.6,
             "silence_seconds": 0.8,
             "barge_in_seconds": 0.4,

@@ -6,7 +6,7 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
 from ricky.retry import RetryPolicy
-from ricky.robot import PCM
+from ricky.robot import PCM, Audio
 from ricky.tracing import fail_span
 
 tracer = trace.get_tracer(__name__)
@@ -25,12 +25,14 @@ class TextToSpeech(ABC):
         model: str,
         provider: str,
         voice: str,
+        sample_rate: int,
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
         self._model = model
         self._provider = provider
         self._voice = voice
+        self._sample_rate = sample_rate
         self._retry = RetryPolicy(
             label=type(self).__name__,
             retry_on=(RetryableTextToSpeechError,),
@@ -38,9 +40,9 @@ class TextToSpeech(ABC):
             backoff=backoff,
         )
 
-    async def synthesize(self, text: str) -> PCM:
+    async def synthesize(self, text: str) -> Audio:
         if not text.strip():
-            return np.zeros(0, dtype=np.float32)
+            return Audio(pcm=np.zeros(0, dtype=np.float32), sample_rate=self._sample_rate)
         attributes = {
             "gen_ai.operation.name": "text_to_speech",
             "gen_ai.provider.name": self._provider,
@@ -55,10 +57,11 @@ class TextToSpeech(ABC):
             set_status_on_exception=False,
         ) as span:
             try:
-                return await self._retry.run(self._attempt, text)
+                pcm = await self._retry.run(self._attempt, text)
             except TextToSpeechError as e:
                 fail_span(span, e)
                 raise
+        return Audio(pcm=pcm, sample_rate=self._sample_rate)
 
     async def __aenter__(self) -> Self:
         return self

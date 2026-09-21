@@ -1,3 +1,3 @@
-from ricky.robot.base import PCM, AudioDevice, AudioFrame, MotionDevice
+from ricky.robot.base import PCM, Audio, AudioDevice, AudioFrame, MotionDevice
 
-__all__ = ["PCM", "AudioDevice", "AudioFrame", "MotionDevice"]
+__all__ = ["PCM", "Audio", "AudioDevice", "AudioFrame", "MotionDevice"]

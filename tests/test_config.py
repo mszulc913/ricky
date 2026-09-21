@@ -248,6 +248,15 @@ def test_the_speech_volume_boost_comes_from_the_settings_file() -> None:
     assert config.voice.speech_volume_boost == 2.5
 
 
+@pytest.mark.parametrize("speed", [0.5, 1.5, 2.0])
+def test_the_speech_speed_comes_from_the_settings_file(speed: float) -> None:
+    write_settings({"voice": {"speech_speed": speed}})
+
+    config = open_config_store().current
+
+    assert config.voice.speech_speed == speed
+
+
 def test_the_timezone_is_autodetected_from_the_tz_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -355,12 +364,13 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
     "edits",
     [
         {"llm.max_iterations": 0},
-        {"tts.sample_rate": 0},
         {"web.max_results": -1},
         {"conversation.timeout": 0},
         {"conversation.turn_grace": -1},
         {"voice.vad_threshold": 1.5},
         {"voice.speech_volume_boost": -1},
+        {"voice.speech_speed": 0.4},
+        {"voice.speech_speed": 2.1},
         {"voice.max_utterance_seconds": 0},
     ],
 )
@@ -476,7 +486,6 @@ def test_config_options_lists_every_setting() -> None:
         "stt.model",
         "tts.model",
         "tts.voice",
-        "tts.sample_rate",
         "audio.input_device",
         "audio.output_device",
         "web.exa_api_key",
@@ -490,6 +499,7 @@ def test_config_options_lists_every_setting() -> None:
         "voice.wake_min_remainder_len",
         "voice.vad_threshold",
         "voice.speech_volume_boost",
+        "voice.speech_speed",
         "voice.preroll_seconds",
         "voice.silence_seconds",
         "voice.barge_in_seconds",
@@ -504,15 +514,15 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
     by_path = {option.path: option for option in config_options()}
     wake_phrases = by_path["voice.wake_phrases"]
     search_provider = by_path["web.search_provider"]
-    sample_rate = by_path["tts.sample_rate"]
+    max_results = by_path["web.max_results"]
     tts_model = by_path["tts.model"]
 
     assert wake_phrases.annotation == tuple[str, ...]
     assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky")
     assert search_provider.annotation == Literal["ddgs", "exa"]
     assert search_provider.default == "ddgs"
-    assert sample_rate.annotation is int
-    assert sample_rate.default == 16_000
+    assert max_results.annotation is int
+    assert max_results.default == 5
     assert tts_model.default == ""
 
 

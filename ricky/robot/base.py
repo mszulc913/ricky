@@ -10,18 +10,29 @@ PCM = NDArray[np.float32]
 
 
 @dataclass(frozen=True)
-class AudioFrame:
+class Audio:
     pcm: PCM
-    sample_rate: int = 16000
-    # 0 is hard left, pi/2 dead ahead, pi hard right
-    doa: float | None = None
+    sample_rate: int
 
     @property
     def duration(self) -> float:
         return len(self.pcm) / self.sample_rate
 
 
+@dataclass(frozen=True)
+class AudioFrame(Audio):
+    # 0 is hard left, pi/2 dead ahead, pi hard right
+    doa: float | None = None
+
+
 class AudioDevice(ABC):
+    def __init__(self, *, playback_rate: int) -> None:
+        self._playback_rate = playback_rate
+
+    @property
+    def playback_rate(self) -> int:
+        return self._playback_rate
+
     def __enter__(self) -> Self:
         return self
 
@@ -34,8 +45,12 @@ class AudioDevice(ABC):
     @abstractmethod
     async def frame(self) -> AudioFrame: ...
 
-    @abstractmethod
-    def play(self, pcm: PCM) -> None: ...
+    def play(self, audio: Audio) -> None:
+        if audio.sample_rate != self._playback_rate:
+            raise ValueError(
+                f"cannot play {audio.sample_rate} Hz audio on a {self._playback_rate} Hz speaker"
+            )
+        self._play(audio)
 
     @abstractmethod
     def stop(self) -> None: ...
@@ -48,6 +63,9 @@ class AudioDevice(ABC):
 
     async def wait_until_drained(self) -> None:
         await self.wait_until_near_finish(0.0)
+
+    @abstractmethod
+    def _play(self, audio: Audio) -> None: ...
 
 
 class MotionDevice(ABC):

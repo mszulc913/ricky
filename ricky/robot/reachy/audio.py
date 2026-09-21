@@ -5,7 +5,7 @@ import numpy as np
 from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
-from ricky.robot import PCM, AudioDevice, AudioFrame
+from ricky.robot import Audio, AudioDevice, AudioFrame
 from ricky.robot.playback import PlaybackClock
 
 logger = get_logger()
@@ -24,12 +24,15 @@ _STALL_WARNING_AFTER = 1.0
 
 class ReachyAudioDevice(AudioDevice):
     def __init__(self, mini: ReachyMini) -> None:
-        self._mini = mini
-        self._sample_rate = mini.media.get_input_audio_samplerate()
-        if self._sample_rate <= 0:
+        capture_rate = mini.media.get_input_audio_samplerate()
+        playback_rate = mini.media.get_output_audio_samplerate()
+        if capture_rate <= 0 or playback_rate <= 0:
             raise RuntimeError("reachy audio device is unavailable")
 
-        self._frame_samples = self._sample_rate * FRAME_MILLISECONDS // 1000
+        super().__init__(playback_rate=playback_rate)
+        self._mini = mini
+        self._capture_rate = capture_rate
+        self._frame_samples = capture_rate * FRAME_MILLISECONDS // 1000
         self._pending = np.zeros(0, dtype=np.float32)
         self._doa: float | None = None
         self._doa_read_at = 0.0
@@ -40,7 +43,8 @@ class ReachyAudioDevice(AudioDevice):
         mini.media.start_playing()
         logger.info(
             "reachy audio ready",
-            sample_rate=self._sample_rate,
+            capture_rate=capture_rate,
+            playback_rate=playback_rate,
             frame_samples=self._frame_samples,
         )
 
@@ -52,11 +56,11 @@ class ReachyAudioDevice(AudioDevice):
             self._pending[: self._frame_samples],
             self._pending[self._frame_samples :],
         )
-        return AudioFrame(pcm=pcm, sample_rate=self._sample_rate, doa=self._doa)
+        return AudioFrame(pcm=pcm, sample_rate=self._capture_rate, doa=self._doa)
 
-    def play(self, pcm: PCM) -> None:
-        self._playback.add(len(pcm) / self._sample_rate)
-        self._mini.media.push_audio_sample(pcm)
+    def _play(self, audio: Audio) -> None:
+        self._playback.add(audio.duration)
+        self._mini.media.push_audio_sample(audio.pcm)
 
     def stop(self) -> None:
         # Mic and speaker share one gstreamer pipeline, so stop_playing() would

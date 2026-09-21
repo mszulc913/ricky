@@ -8,7 +8,7 @@ import miniaudio
 import numpy as np
 
 from ricky.logging import get_logger
-from ricky.robot import PCM, AudioDevice, AudioFrame
+from ricky.robot import PCM, Audio, AudioDevice, AudioFrame
 from ricky.robot.playback import PlaybackClock
 
 logger = get_logger()
@@ -23,7 +23,7 @@ MAX_BACKLOG_MILLISECONDS = 1000
 
 class HostAudioDevice(AudioDevice):
     def __init__(self, *, input_device: str = "", output_device: str = "") -> None:
-        self._sample_rate = SAMPLE_RATE
+        super().__init__(playback_rate=SAMPLE_RATE)
         self._frame_samples = SAMPLE_RATE * FRAME_MILLISECONDS // 1000
         self._loop = asyncio.get_running_loop()
         self._captured: asyncio.Queue[PCM] = asyncio.Queue(
@@ -84,11 +84,11 @@ class HostAudioDevice(AudioDevice):
             self._pending[: self._frame_samples],
             self._pending[self._frame_samples :],
         )
-        return AudioFrame(pcm=pcm, sample_rate=self._sample_rate)
+        return AudioFrame(pcm=pcm, sample_rate=SAMPLE_RATE)
 
-    def play(self, pcm: PCM) -> None:
-        self._clock.add(len(pcm) / self._sample_rate)
-        self._buffer.write(pcm)
+    def _play(self, audio: Audio) -> None:
+        self._clock.add(audio.duration)
+        self._buffer.write(audio.pcm)
 
     def stop(self) -> None:
         self._clock.clear()

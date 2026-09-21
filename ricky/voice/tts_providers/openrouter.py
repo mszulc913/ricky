@@ -30,10 +30,10 @@ class OpenRouterTextToSpeech(TextToSpeech):
             model=model,
             provider="openrouter",
             voice=voice,
+            sample_rate=sample_rate,
             max_retries=max_retries,
             backoff=backoff,
         )
-        self._sample_rate = sample_rate
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},

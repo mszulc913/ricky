@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestServer
 from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
-from ricky.robot import PCM
+from ricky.robot import Audio
 from ricky.voice.tts import TextToSpeechError
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from tests.helpers import RecordedTelemetry, spans_named
@@ -78,7 +78,7 @@ class Harness:
         *,
         sample_rate: int = SAMPLE_RATE,
         max_retries: int = 0,
-    ) -> PCM:
+    ) -> Audio:
         tts = OpenRouterTextToSpeech(
             "test-key",
             "test-voice",
@@ -126,12 +126,13 @@ async def harness() -> AsyncIterator[Harness]:
     ],
 )
 async def test_synthesize_resamples_to_target_rate(harness: Harness, sample_rate: int) -> None:
-    pcm = await harness.synthesize(sample_rate=sample_rate)
+    speech = await harness.synthesize(sample_rate=sample_rate)
 
     expected_duration = NATIVE_SAMPLES / NATIVE_SAMPLE_RATE
-    assert pcm.dtype == np.dtype(np.float32)
-    assert len(pcm) / sample_rate == pytest.approx(expected_duration, abs=0.01)
-    assert 0 < float(np.abs(pcm).max()) <= 1.0
+    assert speech.sample_rate == sample_rate
+    assert speech.pcm.dtype == np.dtype(np.float32)
+    assert speech.duration == pytest.approx(expected_duration, abs=0.01)
+    assert 0 < float(np.abs(speech.pcm).max()) <= 1.0
 
 
 async def test_request_carries_input_model_voice_and_auth(harness: Harness) -> None:
@@ -172,10 +173,13 @@ async def test_a_synthesis_is_traced(harness: Harness, otel: RecordedTelemetry) 
         ),
     ],
 )
-async def test_blank_text_returns_no_pcm_without_a_request(harness: Harness, text: str) -> None:
-    pcm = await harness.synthesize(text)
+async def test_blank_text_returns_empty_speech_without_a_request(
+    harness: Harness, text: str
+) -> None:
+    speech = await harness.synthesize(text)
 
-    assert len(pcm) == 0
+    assert speech.sample_rate == SAMPLE_RATE
+    assert len(speech.pcm) == 0
     assert harness.requests == []
 
 
@@ -193,9 +197,9 @@ async def test_retryable_error_is_retried_until_success(
 ) -> None:
     harness.replies = [status(503), audio()]
 
-    pcm = await harness.synthesize(max_retries=2)
+    speech = await harness.synthesize(max_retries=2)
 
-    assert len(pcm) > 0
+    assert len(speech.pcm) > 0
     assert len(harness.requests) == 2
     spans = spans_named(otel, "text_to_speech test-model")
     assert [span.status.status_code for span in spans] == [StatusCode.UNSET]
@@ -213,9 +217,9 @@ async def test_retries_are_exhausted(harness: Harness) -> None:
 async def test_connection_cut_mid_download_is_retried(harness: Harness) -> None:
     harness.replies = [truncated(), audio()]
 
-    pcm = await harness.synthesize(max_retries=2)
+    speech = await harness.synthesize(max_retries=2)
 
-    assert len(pcm) > 0
+    assert len(speech.pcm) > 0
     assert len(harness.requests) == 2
 
 

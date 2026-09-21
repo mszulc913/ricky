@@ -73,7 +73,7 @@ async def _build_voice_io(
     return VoiceIO(
         audio=audio,
         stt=await stack.enter_async_context(_build_stt(config_store)),
-        tts=await stack.enter_async_context(_build_tts(config_store)),
+        tts=await stack.enter_async_context(_build_tts(config_store, audio)),
         vad=_build_vad(config_store),
     )
 
@@ -92,13 +92,13 @@ def _build_stt(config_store: ConfigStore) -> SpeechToText:
     return OpenRouterSpeechToText(config.api.key, config.stt.model, base_url=config.api.url)
 
 
-def _build_tts(config_store: ConfigStore) -> TextToSpeech:
+def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
     config = config_store.current
     return OpenRouterTextToSpeech(
         config.api.key,
         config.tts.voice,
         config.tts.model,
-        config.tts.sample_rate,
+        audio.playback_rate,
         base_url=config.api.url,
     )
 

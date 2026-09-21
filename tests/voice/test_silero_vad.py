@@ -24,6 +24,10 @@ def speech_like(duration_s: float = 0.5) -> PCM:
     return (signal / np.abs(signal).max() * 0.5).astype(np.float32)
 
 
+def audio_frame(pcm: PCM) -> AudioFrame:
+    return AudioFrame(pcm=pcm, sample_rate=SAMPLE_RATE)
+
+
 def chunks(pcm: PCM) -> list[PCM]:
     usable = len(pcm) // CHUNK_SAMPLES * CHUNK_SAMPLES
     return list(pcm[:usable].reshape(-1, CHUNK_SAMPLES))
@@ -36,7 +40,7 @@ def silence(chunk_count: int = 1) -> PCM:
 async def test_silence_is_not_speech() -> None:
     vad = SileroVAD()
 
-    detections = [await vad.is_speech(AudioFrame(pcm=silence())) for _ in range(10)]
+    detections = [await vad.is_speech(audio_frame(silence())) for _ in range(10)]
 
     assert not any(detections)
 
@@ -44,7 +48,7 @@ async def test_silence_is_not_speech() -> None:
 async def test_speech_like_signal_is_speech() -> None:
     vad = SileroVAD()
 
-    detections = [await vad.is_speech(AudioFrame(pcm=chunk)) for chunk in chunks(speech_like())]
+    detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())]
 
     assert any(detections)
 
@@ -53,7 +57,7 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
     vad = SileroVAD()
     pcm = np.concatenate([silence(4), speech_like(duration_s=0.2)[: CHUNK_SAMPLES * 4]])
 
-    detected = await vad.is_speech(AudioFrame(pcm=pcm))
+    detected = await vad.is_speech(audio_frame(pcm))
 
     assert detected
 
@@ -68,7 +72,7 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
 async def test_threshold_governs_the_decision(threshold: float, expected: bool) -> None:
     vad = SileroVAD(threshold=threshold)
 
-    detections = [await vad.is_speech(AudioFrame(pcm=chunk)) for chunk in chunks(speech_like())]
+    detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())]
 
     assert all(detection is expected for detection in detections)
 
@@ -87,11 +91,11 @@ async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_cou
     pcm = np.zeros(sample_count, dtype=np.float32)
 
     with pytest.raises(ValueError, match=str(CHUNK_SAMPLES)):
-        await vad.is_speech(AudioFrame(pcm=pcm))
+        await vad.is_speech(audio_frame(pcm))
 
 
 async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
-    frames = [AudioFrame(pcm=chunk) for chunk in chunks(speech_like())]
+    frames = [audio_frame(chunk) for chunk in chunks(speech_like())]
     fresh, used = SileroVAD(), SileroVAD()
     expected = [await fresh.is_speech(frame) for frame in frames]
     for frame in frames:
