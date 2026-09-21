@@ -117,6 +117,14 @@ class LlmConfig(_Model):
         ge=1,
         description="Maximum number of tool-call rounds the agent may spend on one request.",
     )
+    tool_timeout: float = Field(
+        default=30.0,
+        gt=0,
+        description=(
+            "Seconds a single tool call may run before it is cancelled"
+            " and reported to the model as timed out."
+        ),
+    )
 
 
 class SttConfig(_Model):

@@ -82,6 +82,7 @@ def build_assistant(
             Sleep(),
         ],
         max_iterations=config.llm.max_iterations,
+        tool_timeout=config.llm.tool_timeout,
     )
     conversation = Conversation(
         agent,

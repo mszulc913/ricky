@@ -571,7 +571,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
 ) -> None:
     context = AgentContext(system_prompt="")
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
-    agent = Agent(completion, context, [], max_iterations=1)
+    agent = Agent(completion, context, [], max_iterations=1, tool_timeout=60.0)
     renderer = StallingRenderer()
     conversation = Conversation(
         agent, context, renderer, FakeMotionDevice(), config=build_config_store().conversation

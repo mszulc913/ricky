@@ -364,6 +364,8 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
     "edits",
     [
         {"llm.max_iterations": 0},
+        {"llm.tool_timeout": 0},
+        {"llm.tool_timeout": -1},
         {"web.max_results": -1},
         {"conversation.timeout": 0},
         {"conversation.turn_grace": -1},
@@ -483,6 +485,7 @@ def test_config_options_lists_every_setting() -> None:
         "api.key",
         "llm.model",
         "llm.max_iterations",
+        "llm.tool_timeout",
         "stt.model",
         "tts.model",
         "tts.voice",
