@@ -45,6 +45,10 @@ ricky = ["**/*"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "ignore:'pkgutil.get_loader' is deprecated:DeprecationWarning",
+    "ignore:'pkgutil.find_loader' is deprecated:DeprecationWarning",
+]
 
 [tool.ruff]
 target-version = "py313"
