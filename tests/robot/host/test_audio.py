@@ -1,4 +1,5 @@
-from collections.abc import Generator
+import time
+from collections.abc import Awaitable, Generator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -6,6 +7,7 @@ import miniaudio
 import numpy as np
 import pytest
 
+from ricky.robot import Audio
 from ricky.robot.host.audio import (
     BUFFER_MILLISECONDS,
     FRAME_MILLISECONDS,
@@ -15,6 +17,7 @@ from ricky.robot.host.audio import (
     PlaybackBuffer,
     find_device,
 )
+from ricky.robot.playback import PLAYBACK_MARGIN
 
 SAMPLES = np.array([0.1, 0.2, 0.3, 0.4], dtype=np.float32)
 DEVICES = [
@@ -22,6 +25,8 @@ DEVICES = [
     {"name": "USB Audio Device", "id": "usb"},
 ]
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MILLISECONDS // 1000
+QUEUED = 0.15
+TOLERANCE = 0.03
 
 
 class FakeDevice:
@@ -60,6 +65,18 @@ class FakeBackend:
         generator = self.microphones[-1].generator
         assert generator is not None
         return generator
+
+    @property
+    def playing(self) -> Generator[Any, Any]:
+        generator = self.speakers[-1].generator
+        assert generator is not None
+        return generator
+
+
+async def elapsed(waiting: Awaitable[None]) -> float:
+    started = time.monotonic()
+    await waiting
+    return time.monotonic() - started
 
 
 # HostAudioDevice opens real  in __init__, and the tests run where there is none.
@@ -110,6 +127,38 @@ async def test_the_oldest_audio_is_dropped_once_the_backlog_is_full(
     frame = await device.frame()
 
     assert np.array_equal(frame.pcm, np.ones(FRAME_SAMPLES, dtype=np.float32))
+
+
+async def test_played_audio_reaches_the_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = fake_backend(monkeypatch)
+    device = HostAudioDevice()
+
+    device.play(Audio(pcm=SAMPLES, sample_rate=SAMPLE_RATE))
+
+    assert np.array_equal(backend.playing.send(len(SAMPLES)), SAMPLES)
+
+
+async def test_played_audio_is_waited_on_for_its_duration(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_backend(monkeypatch)
+    device = HostAudioDevice()
+    pcm = np.zeros(round(QUEUED * SAMPLE_RATE), dtype=np.float32)
+
+    device.play(Audio(pcm=pcm, sample_rate=SAMPLE_RATE))
+    waited = await elapsed(device.wait_until_drained())
+
+    assert waited == pytest.approx(QUEUED + PLAYBACK_MARGIN, abs=TOLERANCE)
+
+
+async def test_audio_at_another_sample_rate_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = fake_backend(monkeypatch)
+    device = HostAudioDevice()
+    pcm = np.full(round(QUEUED * 24_000), 0.1, dtype=np.float32)
+
+    with pytest.raises(ValueError, match="24000 Hz audio on a 16000 Hz speaker"):
+        device.play(Audio(pcm=pcm, sample_rate=24_000))
+
+    assert np.array_equal(backend.playing.send(len(SAMPLES)), np.zeros_like(SAMPLES))
+    assert await elapsed(device.wait_until_drained()) == pytest.approx(0.0, abs=TOLERANCE)
 
 
 async def test_the_microphone_is_closed_when_the_speaker_will_not_start(

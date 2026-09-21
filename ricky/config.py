@@ -135,11 +135,6 @@ class TtsConfig(_Model):
         default="en_paul_neutral",
         description="Voice used by the text-to-speech model.",
     )
-    sample_rate: int = Field(
-        default=16_000,
-        gt=0,
-        description="Sample rate in Hz requested from the text-to-speech model.",
-    )
 
 
 class AudioConfig(_Model):
@@ -232,6 +227,15 @@ class VoiceConfig(_Model):
         default=1.0,
         ge=0,
         description="Linear gain applied to synthesized speech; 1.0 leaves it unchanged.",
+    )
+    speech_speed: float = Field(
+        default=1.0,
+        ge=0.5,
+        le=2.0,
+        description=(
+            "Speed multiplier for synthesized speech that keeps its pitch; "
+            "1.0 leaves it unchanged, 2.0 speaks twice as fast."
+        ),
     )
     preroll_seconds: float = Field(
         default=0.6,

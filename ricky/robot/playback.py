@@ -4,11 +4,11 @@ from contextlib import suppress
 
 # Sinks do not report how much audio they still hold, so the margin covers the
 # buffering a clock cannot see.
-_PLAYBACK_MARGIN = 0.05
+PLAYBACK_MARGIN = 0.05
 
 
 class PlaybackClock:
-    def __init__(self, margin: float = _PLAYBACK_MARGIN) -> None:
+    def __init__(self, margin: float = PLAYBACK_MARGIN) -> None:
         self._margin = margin
         self._playing_until = 0.0
         self._pacing = False

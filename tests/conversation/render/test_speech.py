@@ -44,21 +44,17 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 
 
 async def test_an_applied_edit_reaches_a_running_renderer() -> None:
-    tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
+    tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
     config_store = build_config_store()
     renderer = SpeechRenderer(tts, audio, config_store.voice)
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
-    config_store.apply({"voice.speech_volume_boost": 2.0})
+    config_store.apply({"voice.speech_volume_boost": 2.0, "voice.speech_speed": 2.0})
     await renderer.render(stream([TextDelta(content=FIRST)]))
 
-    assert np.array_equal(
-        audio.played,
-        [
-            np.full(len(FIRST), 0.1, dtype=np.float32),
-            np.full(len(FIRST), 0.2, dtype=np.float32),
-        ],
-    )
+    before, after = audio.played
+    assert np.array_equal(before, np.full(len(FIRST) * 512, 0.1, dtype=np.float32))
+    assert after == pytest.approx(np.full(len(FIRST) * 512 // 2, 0.2), abs=1e-6)
 
 
 async def test_speaks_each_sentence_as_it_completes() -> None:

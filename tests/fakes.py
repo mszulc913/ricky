@@ -10,24 +10,30 @@ from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
-from ricky.robot import PCM, AudioDevice, AudioFrame, MotionDevice
+from ricky.robot import PCM, Audio, AudioDevice, AudioFrame, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
 
-FRAME_SECONDS = CHUNK_SAMPLES / AudioFrame.sample_rate
+SAMPLE_RATE = 16_000
+FRAME_SECONDS = CHUNK_SAMPLES / SAMPLE_RATE
 
 
 def silence_frame(doa: float | None = None) -> AudioFrame:
-    return AudioFrame(pcm=np.zeros(CHUNK_SAMPLES, dtype=np.float32), doa=doa)
+    return AudioFrame(
+        pcm=np.zeros(CHUNK_SAMPLES, dtype=np.float32), sample_rate=SAMPLE_RATE, doa=doa
+    )
 
 
 def speech_frame(doa: float | None = None) -> AudioFrame:
-    return AudioFrame(pcm=np.full(CHUNK_SAMPLES, 0.5, dtype=np.float32), doa=doa)
+    return AudioFrame(
+        pcm=np.full(CHUNK_SAMPLES, 0.5, dtype=np.float32), sample_rate=SAMPLE_RATE, doa=doa
+    )
 
 
 class FakeAudioDevice(AudioDevice):
     def __init__(self, frames: Sequence[AudioFrame] = ()) -> None:
+        super().__init__(playback_rate=SAMPLE_RATE)
         self._frames = deque(frames)
         self.played: list[PCM] = []
         self.served = 0
@@ -44,8 +50,8 @@ class FakeAudioDevice(AudioDevice):
         # A real microphone never runs dry; it keeps delivering silence.
         return self._frames.popleft() if self._frames else silence_frame()
 
-    def play(self, pcm: PCM) -> None:
-        self.played.append(pcm)
+    def _play(self, audio: Audio) -> None:
+        self.played.append(audio.pcm)
 
     def stop(self) -> None:
         self.stops += 1
@@ -118,7 +124,7 @@ class FakeSpeechToText(SpeechToText):
 
 class FakeTextToSpeech(TextToSpeech):
     def __init__(self, samples_per_char: int = 4) -> None:
-        super().__init__(model="fake", provider="fake", voice="fake")
+        super().__init__(model="fake", provider="fake", voice="fake", sample_rate=SAMPLE_RATE)
         self._samples_per_char = samples_per_char
         self.synthesized: list[str] = []
 
