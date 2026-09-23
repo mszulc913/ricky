@@ -1,11 +1,14 @@
 import threading
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from queue import Empty, Queue
+from typing import ClassVar, Self
 
 import numpy as np
 from numpy.typing import NDArray
+from opentelemetry import trace
+from opentelemetry.context import Context, get_current
 from reachy_mini import ReachyMini
 from reachy_mini.motion.move import Move
 from reachy_mini.motion.recorded_move import RecordedMoves
@@ -13,8 +16,10 @@ from reachy_mini.utils import create_head_pose
 
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
+from ricky.tracing import fail_span
 
 logger = get_logger()
+tracer = trace.get_tracer(__name__)
 
 EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
@@ -29,13 +34,12 @@ type _Command = _Wake | _Sleep | _Think | _Look | _Play
 
 
 class ReachyMotionDevice(MotionDevice):
-    def __init__(self, mini: ReachyMini) -> None:
+    def __init__(self, mini: ReachyMini, libraries: Sequence[RecordedMoves]) -> None:
         self._mini = mini
-        libraries = (RecordedMoves(EMOTIONS_DATASET), RecordedMoves(DANCES_DATASET))
         self._libraries = {move: library for library in libraries for move in library.list_moves()}
         logger.info("registered moves", moves=len(self._libraries))
 
-        self._commands_queue: Queue[_Command] = Queue()
+        self._commands_queue: Queue[_QueuedCommand] = Queue()
         self._stopped = threading.Event()
         self._awake = False
         self._idle: _Idle | None = None
@@ -45,6 +49,10 @@ class ReachyMotionDevice(MotionDevice):
         mini.enable_motors()
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
+
+    @classmethod
+    def from_datasets(cls, mini: ReachyMini) -> Self:
+        return cls(mini, [RecordedMoves(EMOTIONS_DATASET), RecordedMoves(DANCES_DATASET)])
 
     @property
     def moves(self) -> Sequence[str]:
@@ -79,7 +87,7 @@ class ReachyMotionDevice(MotionDevice):
     def _run(self) -> None:
         while True:
             try:
-                command = self._commands_queue.get(timeout=_TICK)
+                queued = self._commands_queue.get(timeout=_TICK)
             except Empty:
                 if self._stopped.is_set():
                     break
@@ -90,21 +98,29 @@ class ReachyMotionDevice(MotionDevice):
                 continue
             if self._stopped.is_set():
                 continue
-            try:
-                self._handle(command)
-            except Exception:
-                logger.exception("motion command failed", command=command)
-        command = _Sleep()
-        try:
-            self._handle(command)
-        except Exception:
-            logger.exception("motion command failed", command=command)
+            self._execute(queued)
+        self._execute(_QueuedCommand(_Sleep()))
 
     def _enqueue(self, command: _Command) -> None:
         if self._stopped.is_set():
             logger.debug("motion command dropped after close", command=command)
             return
-        self._commands_queue.put(command)
+        self._commands_queue.put(_QueuedCommand(command))
+
+    def _execute(self, queued: "_QueuedCommand") -> None:
+        command = queued.command
+        with tracer.start_as_current_span(
+            command.span_name,
+            context=queued.context,
+            attributes={"ricky.motion.queue_seconds": time.monotonic() - queued.enqueued_at},
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                self._handle(command)
+            except Exception as error:
+                fail_span(span, error)
+                logger.exception("motion command failed", command=command)
 
     def _handle(self, command: _Command) -> None:
         match command:
@@ -165,26 +181,38 @@ class ReachyMotionDevice(MotionDevice):
 
 
 @dataclass(frozen=True)
-class _Wake: ...
+class _Wake:
+    span_name: ClassVar[str] = "motion wake"
 
 
 @dataclass(frozen=True)
-class _Sleep: ...
+class _Sleep:
+    span_name: ClassVar[str] = "motion sleep"
 
 
 @dataclass(frozen=True)
 class _Think:
+    span_name: ClassVar[str] = "motion think"
     on: bool
 
 
 @dataclass(frozen=True)
 class _Look:
+    span_name: ClassVar[str] = "motion look"
     angle: float
 
 
 @dataclass(frozen=True)
 class _Play:
+    span_name: ClassVar[str] = "motion play"
     move: str
+
+
+@dataclass(frozen=True)
+class _QueuedCommand:
+    command: _Command
+    context: Context = field(default_factory=get_current)
+    enqueued_at: float = field(default_factory=time.monotonic)
 
 
 # Distances in meters, angles in degrees, frequencies in Hz.

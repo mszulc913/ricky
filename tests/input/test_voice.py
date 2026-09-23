@@ -4,6 +4,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 
 import pytest
+from opentelemetry.trace import SpanKind, StatusCode
 
 from ricky.config import VoiceConfig
 from ricky.conversation import ConversationState
@@ -22,7 +23,7 @@ from tests.fakes import (
     silence_frame,
     speech_frame,
 )
-from tests.helpers import build_config_store, until
+from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
 
 # The scripted frames are only the start of the stream: the device keeps handing out
 # silence once they run out, so a recording always closes on its own and the counts
@@ -54,15 +55,19 @@ class Harness:
 
 def build(
     *,
-    frames: Sequence[AudioFrame],
+    frames: Sequence[AudioFrame] = (),
     transcripts: Sequence[str | Exception] = (),
     state: ConversationState = ConversationState.IDLE,
     max_utterance: float = MAX_UTTERANCE,
+    audio: FakeAudioDevice | None = None,
+    stt: FakeSpeechToText | None = None,
+    conversation: FakeConversation | None = None,
+    motion: FakeMotionDevice | None = None,
 ) -> Harness:
-    audio = FakeAudioDevice(frames)
-    stt = FakeSpeechToText(transcripts)
-    conversation = FakeConversation(state)
-    motion = FakeMotionDevice()
+    audio = FakeAudioDevice(frames) if audio is None else audio
+    stt = FakeSpeechToText(transcripts) if stt is None else stt
+    conversation = FakeConversation(state) if conversation is None else conversation
+    motion = FakeMotionDevice() if motion is None else motion
     voice = VoiceInput(
         audio,
         FakeVoiceActivityDetector(),
@@ -98,6 +103,32 @@ class GatedAudio(FakeAudioDevice):
 
     def resume(self) -> None:
         self._resume.set()
+
+
+class StalledSpeechToText(FakeSpeechToText):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+
+    async def _attempt(self, frames: Sequence[AudioFrame]) -> str:  # noqa: ARG002
+        self.started.set()
+        await asyncio.Event().wait()
+        return ""
+
+
+class StuckMotionDevice(FakeMotionDevice):
+    def look_towards(self, angle: float) -> None:  # noqa: ARG002
+        raise RuntimeError("head stuck")
+
+
+class ExpiredConversation(FakeConversation):
+    def keep_alive(self) -> None:
+        raise RuntimeError("session expired")
+
+
+class RejectingConversation(FakeConversation):
+    def submit(self, text: str) -> None:  # noqa: ARG002
+        raise RuntimeError("submission rejected")
 
 
 async def run_until(voice: VoiceInput, predicate: Callable[[], bool]) -> None:
@@ -229,7 +260,7 @@ async def test_the_head_turns_towards_the_frame_that_opened_the_recording(doa: f
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.motion.angles == [doa]
+    assert [angle for angle, _ in harness.motion.looks] == [doa]
 
 
 async def test_the_head_does_not_move_without_a_direction() -> None:
@@ -237,7 +268,7 @@ async def test_the_head_does_not_move_without_a_direction() -> None:
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.motion.angles == []
+    assert harness.motion.looks == []
 
 
 async def test_sustained_speech_interrupts_a_response() -> None:
@@ -340,3 +371,126 @@ async def test_a_failed_transcription_is_dropped_and_listening_continues() -> No
     assert harness.conversation.interactions == Interactions(
         submitted=("go",), wakes=1, keep_alives=4
     )
+
+
+async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    [transcription] = spans_named(otel, "speech_to_text fake")
+    assert utterance.kind is SpanKind.PRODUCER
+    assert utterance.parent is None
+    assert utterance.status.status_code is StatusCode.UNSET
+    assert transcription.parent == utterance.context
+
+
+async def test_the_recording_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:
+    doa = 1.5
+    harness = build(frames=[speech_frame(doa=doa)] * 3, transcripts=["hey ricky go"])
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    assert harness.motion.looks == [(doa, utterance.context)]
+    assert harness.conversation.keep_alives == [utterance.context] * 2
+    assert harness.conversation.submissions == [("go", utterance.context)]
+
+
+async def test_each_utterance_is_its_own_trace(otel: RecordedTelemetry) -> None:
+    frames = [speech_frame()] * 2 + [silence_frame()] * 7 + [speech_frame()] * 2
+    harness = build(
+        frames=frames,
+        transcripts=["first", "second"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 2)
+
+    [first, second] = spans_named(otel, "utterance")
+    assert [first.parent, second.parent] == [None, None]
+    assert harness.conversation.submissions == [
+        ("first", first.context),
+        ("second", second.context),
+    ]
+
+
+async def test_a_barge_in_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:
+    harness = build(
+        frames=[speech_frame()] * 4,
+        transcripts=["stop talking"],
+        state=ConversationState.RESPONDING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    assert harness.conversation.interrupts == [utterance.context]
+
+
+async def test_a_recording_open_at_shutdown_ends_its_utterance(otel: RecordedTelemetry) -> None:
+    audio = GatedAudio([speech_frame()] * 3, pause_after=2)
+    harness = build(audio=audio)
+
+    await run_until(harness.voice, audio.paused.is_set)
+
+    [utterance] = spans_named(otel, "utterance")
+    assert utterance.status.status_code is StatusCode.UNSET
+
+
+async def test_a_transcription_open_at_shutdown_ends_its_utterance(
+    otel: RecordedTelemetry,
+) -> None:
+    stt = StalledSpeechToText()
+    harness = build(frames=[speech_frame()] * 3, stt=stt)
+
+    await run_until(harness.voice, stt.started.is_set)
+
+    [utterance] = spans_named(otel, "utterance")
+    assert utterance.status.status_code is StatusCode.UNSET
+
+
+@pytest.mark.parametrize(
+    ("frames", "motion", "conversation", "message"),
+    [
+        pytest.param(
+            [speech_frame(doa=1.5)],
+            StuckMotionDevice(),
+            FakeConversation(ConversationState.LISTENING),
+            "head stuck",
+            id="on-speech-start",
+        ),
+        pytest.param(
+            [speech_frame()] * 2,
+            FakeMotionDevice(),
+            ExpiredConversation(ConversationState.LISTENING),
+            "session expired",
+            id="on-a-recording-frame",
+        ),
+        pytest.param(
+            [speech_frame()] * 3,
+            FakeMotionDevice(),
+            RejectingConversation(ConversationState.LISTENING),
+            "submission rejected",
+            id="on-submit",
+        ),
+    ],
+)
+async def test_a_failure_while_recording_fails_the_utterance(
+    frames: Sequence[AudioFrame],
+    motion: FakeMotionDevice,
+    conversation: FakeConversation,
+    message: str,
+    otel: RecordedTelemetry,
+) -> None:
+    harness = build(frames=frames, transcripts=["hello"], motion=motion, conversation=conversation)
+
+    with pytest.raises(RuntimeError, match=message):
+        await harness.voice.run()
+
+    [utterance] = spans_named(otel, "utterance")
+    assert dict(utterance.attributes or {}) == {"error.type": "RuntimeError"}
+    assert utterance.status.status_code is StatusCode.ERROR
+    assert utterance.status.description == message
+    assert [event.name for event in utterance.events] == ["exception"]

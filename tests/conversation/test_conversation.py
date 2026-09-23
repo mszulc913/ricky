@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from opentelemetry.trace import StatusCode
+from opentelemetry import trace
+from opentelemetry.trace import INVALID_SPAN_CONTEXT, StatusCode
 from structlog.testing import capture_logs
 
 from ricky.config import ConfigStore, ConversationConfig
@@ -265,6 +266,16 @@ async def test_session_expires_after_timeout() -> None:
 
     assert not harness.motion.awake
     assert harness.context.messages() == ()
+
+
+async def test_an_expired_session_sleeps_outside_the_trace_that_woke_it() -> None:
+    harness = build()
+
+    with trace.get_tracer(__name__).start_as_current_span("utterance"):
+        harness.conversation.wake()
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+
+    assert harness.motion.sleeps == [INVALID_SPAN_CONTEXT]
 
 
 async def test_keep_alive_extends_deadline() -> None:

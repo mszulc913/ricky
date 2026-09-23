@@ -2,8 +2,10 @@ import asyncio
 from collections import deque
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
+from opentelemetry import trace
 
 from ricky.conversation import Conversation, ConversationState
 from ricky.integrations.web.fetch import Page, PageFetcher
@@ -14,6 +16,9 @@ from ricky.robot import PCM, Audio, AudioDevice, AudioFrame, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
+
+if TYPE_CHECKING:
+    from opentelemetry.trace import SpanContext
 
 SAMPLE_RATE = 16_000
 FRAME_SECONDS = CHUNK_SAMPLES / SAMPLE_RATE
@@ -78,7 +83,8 @@ class FakeMotionDevice(MotionDevice):
         self.is_thinking = False
         self.closed = False
         self.played: list[str] = []
-        self.angles: list[float] = []
+        self.looks: list[tuple[float, SpanContext]] = []
+        self.sleeps: list[SpanContext] = []
 
     @property
     def moves(self) -> Sequence[str]:
@@ -89,6 +95,7 @@ class FakeMotionDevice(MotionDevice):
 
     def sleep(self) -> None:
         self.awake = False
+        self.sleeps.append(trace.get_current_span().get_span_context())
 
     def thinking(self) -> None:
         self.is_thinking = True
@@ -97,7 +104,7 @@ class FakeMotionDevice(MotionDevice):
         self.is_thinking = False
 
     def look_towards(self, angle: float) -> None:
-        self.angles.append(angle)
+        self.looks.append((angle, trace.get_current_span().get_span_context()))
 
     def play(self, move: str) -> None:
         self.played.append(move)
@@ -229,25 +236,30 @@ class FakeConversation(Conversation):
         self.current = state
         self.responded = responded
         self.closed = False
-        self.submitted: list[str] = []
+        self.submissions: list[tuple[str, SpanContext]] = []
+        self.keep_alives: list[SpanContext] = []
+        self.interrupts: list[SpanContext] = []
         self.wakes = 0
-        self.keep_alives = 0
-        self.interrupts = 0
 
     @property
     def interactions(self) -> Interactions:
-        return Interactions(tuple(self.submitted), self.wakes, self.keep_alives, self.interrupts)
+        return Interactions(
+            tuple(text for text, _ in self.submissions),
+            self.wakes,
+            len(self.keep_alives),
+            len(self.interrupts),
+        )
 
     @property
     def state(self) -> ConversationState:
         return self.current
 
     def submit(self, text: str) -> None:
-        self.submitted.append(text)
+        self.submissions.append((text, trace.get_current_span().get_span_context()))
         self.current = ConversationState.LISTENING
 
     def interrupt(self) -> None:
-        self.interrupts += 1
+        self.interrupts.append(trace.get_current_span().get_span_context())
         self.current = ConversationState.LISTENING
 
     def wake(self) -> None:
@@ -255,7 +267,7 @@ class FakeConversation(Conversation):
         self.current = ConversationState.LISTENING
 
     def keep_alive(self) -> None:
-        self.keep_alives += 1
+        self.keep_alives.append(trace.get_current_span().get_span_context())
 
     async def wait_until_responded(self) -> None:
         if self.responded is not None:
