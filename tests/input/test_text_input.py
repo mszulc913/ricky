@@ -38,7 +38,7 @@ async def test_the_last_answer_is_heard_out_before_running_ends() -> None:
     text = TextInput(conversation, stream(["hello\n"]))
 
     running = asyncio.create_task(text.run())
-    await until(lambda: conversation.submitted == ["hello"])
+    await until(lambda: conversation.interactions.submitted == ("hello",))
     still_responding = not running.done()
     responded.set()
     await running
@@ -64,7 +64,7 @@ async def test_the_prompt_for_the_next_line_waits_for_the_answer() -> None:
     text = TextInput(conversation, stream(["hello\n"]), out=out)
 
     running = asyncio.create_task(text.run())
-    await until(lambda: conversation.submitted == ["hello"])
+    await until(lambda: conversation.interactions.submitted == ("hello",))
     while_answering = out.getvalue()
     responded.set()
     await running

@@ -2,15 +2,30 @@ import asyncio
 
 import numpy as np
 import pytest
+from opentelemetry import trace
+from opentelemetry.trace import StatusCode
 
 from ricky.config import VoiceConfig
 from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from ricky.llm.types import TextDelta, ToolCall
+from ricky.robot import PCM
 from tests.fakes import FakeAudioDevice, FakeTextToSpeech
-from tests.helpers import build_config_store, gated_stream, stream, until
+from tests.helpers import (
+    RecordedTelemetry,
+    build_config_store,
+    gated_stream,
+    spans_named,
+    stream,
+    until,
+)
 
 FIRST = "The first sentence is here."
 SECOND = "And the second one follows."
+
+
+class FailingTextToSpeech(FakeTextToSpeech):
+    async def _attempt(self, text: str) -> PCM:  # noqa: ARG002
+        raise RuntimeError("tts is down")
 
 
 def speech_renderer(tts: FakeTextToSpeech, audio: FakeAudioDevice) -> SpeechRenderer:
@@ -161,6 +176,37 @@ async def test_a_barge_in_while_the_speaker_is_behind_wastes_no_synthesis() -> N
 
     assert tts.synthesized == []
     assert audio.stops == 1
+
+
+async def test_each_sentence_is_traced_inside_the_turn(otel: RecordedTelemetry) -> None:
+    renderer = speech_renderer(FakeTextToSpeech(), FakeAudioDevice())
+
+    with trace.get_tracer(__name__).start_as_current_span("turn") as turn:
+        await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+
+    sentences = spans_named(otel, "speech speak_sentence")
+    children = [
+        [span.name for span in otel.spans.get_finished_spans() if span.parent == sentence.context]
+        for sentence in sentences
+    ]
+    assert [dict(sentence.attributes or {}) for sentence in sentences] == [
+        {"ricky.speech.characters": len(FIRST)},
+        {"ricky.speech.characters": len(SECOND)},
+    ]
+    assert [sentence.parent for sentence in sentences] == [turn.get_span_context()] * 2
+    assert children == [["text_to_speech fake"]] * 2
+
+
+async def test_a_failed_synthesis_fails_the_sentence(otel: RecordedTelemetry) -> None:
+    renderer = speech_renderer(FailingTextToSpeech(), FakeAudioDevice())
+
+    with pytest.raises(RuntimeError, match="tts is down"):
+        await renderer.render(stream([TextDelta(content=FIRST)]))
+
+    [sentence] = spans_named(otel, "speech speak_sentence")
+    assert dict(sentence.attributes or {}) == {"ricky.speech.characters": len(FIRST)}
+    assert sentence.status.status_code is StatusCode.ERROR
+    assert [event.name for event in sentence.events] == ["exception"]
 
 
 @pytest.mark.parametrize(

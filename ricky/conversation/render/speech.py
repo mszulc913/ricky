@@ -2,12 +2,16 @@ import asyncio
 import re
 from collections.abc import AsyncIterable, Iterator
 
+from opentelemetry import trace
+
 from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, TurnEvent
 from ricky.robot import AudioDevice
 from ricky.voice.effects import apply_effects
 from ricky.voice.tts import TextToSpeech
+
+tracer = trace.get_tracer(__name__)
 
 # a fragment shorter than this is not worth its own tts request
 _MIN_SENTENCE_CHARS = 12
@@ -40,16 +44,19 @@ class SpeechRenderer(Renderer):
             raise
 
     async def _speak(self, sentence: str) -> None:
-        await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
-        speech = await self._tts.synthesize(sentence)
-        config = self._config.read()
-        shaped = await asyncio.to_thread(
-            apply_effects,
-            speech,
-            speed=config.speech_speed,
-            volume_boost=config.speech_volume_boost,
-        )
-        self._audio.play(shaped)
+        with tracer.start_as_current_span(
+            "speech speak_sentence", attributes={"ricky.speech.characters": len(sentence)}
+        ):
+            await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
+            speech = await self._tts.synthesize(sentence)
+            config = self._config.read()
+            shaped = await asyncio.to_thread(
+                apply_effects,
+                speech,
+                speed=config.speech_speed,
+                volume_boost=config.speech_volume_boost,
+            )
+            self._audio.play(shaped)
 
 
 class _SentenceBuffer:

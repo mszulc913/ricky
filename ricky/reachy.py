@@ -36,7 +36,7 @@ async def _serve(
     await serve(
         config_store=config_store,
         audio=partial(ReachyAudioDevice, reachy_mini),
-        motion=partial(ReachyMotionDevice, reachy_mini),
+        motion=partial(ReachyMotionDevice.from_datasets, reachy_mini),
         stopped=partial(_stopped, stop_event),
     )
 

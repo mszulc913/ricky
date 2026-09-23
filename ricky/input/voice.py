@@ -1,16 +1,22 @@
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
+
+from opentelemetry import trace
+from opentelemetry.trace import Span, SpanKind
 
 from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, AudioFrame, MotionDevice
+from ricky.tracing import fail_span
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
 from ricky.voice.wake_words import WakeWords
 
 logger = get_logger()
+tracer = trace.get_tracer(__name__)
 
 
 class VoiceInput(Input):
@@ -37,18 +43,25 @@ class VoiceInput(Input):
         self._continuous_speech_duration = 0.0
 
     async def run(self) -> None:
-        while True:
-            frame = await self._audio.frame()
-            is_speech = await self._vad.is_speech(frame)
-            self._continuous_speech_duration = (
-                (self._continuous_speech_duration + frame.duration) if is_speech else 0.0
-            )
-            self._preroll.append(frame)
+        try:
+            while True:
+                frame = await self._audio.frame()
+                is_speech = await self._vad.is_speech(frame)
+                self._continuous_speech_duration = (
+                    (self._continuous_speech_duration + frame.duration) if is_speech else 0.0
+                )
+                self._preroll.append(frame)
 
+                if self._recording is not None:
+                    with self._recording.use_span():
+                        await self._on_recording_frame(self._recording, frame, is_speech)
+                elif is_speech:
+                    self._on_speech_start(frame)
+        except BaseException as error:
             if self._recording is not None:
-                await self._on_recording_frame(self._recording, frame, is_speech)
-            elif is_speech:
-                self._on_speech_start(frame)
+                self._recording.end(error)
+                self._recording = None
+            raise
 
     async def _on_recording_frame(
         self, recording: "_Recording", frame: AudioFrame, is_speech: bool
@@ -65,20 +78,25 @@ class VoiceInput(Input):
 
         self._recording = None
         logger.debug("recording stopped", duration=recording.duration)
-        await self._submit(recording)
+        with recording.ending():
+            await self._submit(recording)
 
     def _on_speech_start(self, frame: AudioFrame) -> None:
-        if self._conversation.state is ConversationState.RESPONDING:
-            if self._continuous_speech_duration < self._config.read().barge_in_seconds:
-                logger.debug("barge-in too short", duration=self._continuous_speech_duration)
-                return
-            logger.info("barge-in", speech_length=self._continuous_speech_duration)
-            self._conversation.interrupt()
-        if frame.doa is not None:
-            self._motion.look_towards(frame.doa)
-        needs_wake = self._conversation.state is ConversationState.IDLE
+        state = self._conversation.state
+        barge_in = state is ConversationState.RESPONDING
+        if barge_in and self._continuous_speech_duration < self._config.read().barge_in_seconds:
+            logger.debug("barge-in too short", duration=self._continuous_speech_duration)
+            return
+
+        needs_wake = state is ConversationState.IDLE
         logger.debug("recording started", needs_wake=needs_wake)
         self._recording = _Recording(self._preroll.snapshot(), needs_wake=needs_wake)
+        with self._recording.use_span():
+            if barge_in:
+                logger.info("barge-in", speech_length=self._continuous_speech_duration)
+                self._conversation.interrupt()
+            if frame.doa is not None:
+                self._motion.look_towards(frame.doa)
 
     async def _submit(self, recording: "_Recording") -> None:
         try:
@@ -108,6 +126,7 @@ class _Recording:
         self.silence = 0.0
         self._frames = list(preroll)
         self.duration = sum(frame.duration for frame in self._frames)
+        self._span = tracer.start_span("utterance", kind=SpanKind.PRODUCER)
 
     @property
     def frames(self) -> Sequence[AudioFrame]:
@@ -117,6 +136,23 @@ class _Recording:
         self._frames.append(frame)
         self.duration += frame.duration
         self.silence = 0.0 if is_speech else self.silence + frame.duration
+
+    def use_span(self) -> AbstractContextManager[Span]:
+        return trace.use_span(self._span, record_exception=False, set_status_on_exception=False)
+
+    @contextmanager
+    def ending(self) -> Iterator[None]:
+        try:
+            yield
+        except BaseException as error:
+            self.end(error)
+            raise
+        self.end()
+
+    def end(self, error: BaseException | None = None) -> None:
+        if isinstance(error, Exception):
+            fail_span(self._span, error)
+        self._span.end()
 
 
 class _Preroll:

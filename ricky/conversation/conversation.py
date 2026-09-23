@@ -16,7 +16,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import MotionDevice
-from ricky.tracing import fail_span
+from ricky.tracing import fail_span, untraced_context
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -85,7 +85,7 @@ class Conversation:
             self._motion.wake()
         self._extend()
         if self._expiry is None:
-            self._expiry = asyncio.create_task(self._expire())
+            self._expiry = asyncio.create_task(self._expire(), context=untraced_context())
 
     def keep_alive(self) -> None:
         if self._deadline is not None:
