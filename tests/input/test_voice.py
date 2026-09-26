@@ -2,15 +2,17 @@ import asyncio
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
-from opentelemetry.trace import SpanKind, StatusCode
+from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 
-from ricky.config import VoiceConfig
+from ricky.config import VoiceConfig, WakeArchiveConfig
 from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
 from ricky.robot import AudioFrame
 from ricky.voice.stt import TranscriptionError
+from ricky.voice.wake_archive import WakeArchive
 from ricky.voice.wake_words import WakeWords
 from tests.fakes import (
     FRAME_SECONDS,
@@ -23,7 +25,13 @@ from tests.fakes import (
     silence_frame,
     speech_frame,
 )
-from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
+from tests.helpers import (
+    RecordedTelemetry,
+    build_config_store,
+    read_metadata,
+    spans_named,
+    until,
+)
 
 # The scripted frames are only the start of the stream: the device keeps handing out
 # silence once they run out, so a recording always closes on its own and the counts
@@ -51,6 +59,7 @@ class Harness:
     stt: FakeSpeechToText
     conversation: FakeConversation
     motion: FakeMotionDevice
+    archive_root: Path
 
 
 def build(
@@ -63,11 +72,21 @@ def build(
     stt: FakeSpeechToText | None = None,
     conversation: FakeConversation | None = None,
     motion: FakeMotionDevice | None = None,
+    archive_enabled: bool = False,
 ) -> Harness:
     audio = FakeAudioDevice(frames) if audio is None else audio
     stt = FakeSpeechToText(transcripts) if stt is None else stt
     conversation = FakeConversation(state) if conversation is None else conversation
     motion = FakeMotionDevice() if motion is None else motion
+    config_store = build_config_store(
+        voice=VoiceConfig(
+            preroll_seconds=PREROLL,
+            silence_seconds=SILENCE,
+            barge_in_seconds=BARGE_IN,
+            max_utterance_seconds=max_utterance,
+        ),
+        wake_archive=WakeArchiveConfig(enabled=archive_enabled),
+    )
     voice = VoiceInput(
         audio,
         FakeVoiceActivityDetector(),
@@ -75,16 +94,10 @@ def build(
         motion,
         conversation,
         wake_words=WakeWords(PHRASES, min_remainder_len=2),
-        config=build_config_store(
-            voice=VoiceConfig(
-                preroll_seconds=PREROLL,
-                silence_seconds=SILENCE,
-                barge_in_seconds=BARGE_IN,
-                max_utterance_seconds=max_utterance,
-            )
-        ).voice,
+        archive=WakeArchive(config_store.wake_archive),
+        config=config_store.voice,
     )
-    return Harness(voice, audio, stt, conversation, motion)
+    return Harness(voice, audio, stt, conversation, motion, config_store.current.wake_archive.root)
 
 
 class GatedAudio(FakeAudioDevice):
@@ -339,6 +352,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         motion,
         conversation,
         wake_words=WakeWords(PHRASES, min_remainder_len=2),
+        archive=WakeArchive(config_store.wake_archive),
         config=config_store.voice,
     )
     task = asyncio.create_task(voice.run())
@@ -371,6 +385,99 @@ async def test_a_failed_transcription_is_dropped_and_listening_continues() -> No
     assert harness.conversation.interactions == Interactions(
         submitted=("go",), wakes=1, keep_alives=4
     )
+
+
+@pytest.mark.parametrize(
+    ("transcript", "detected", "remainder", "interactions"),
+    [
+        (
+            "Hey Ricky what time is it?",
+            True,
+            "what time is it?",
+            Interactions(submitted=("what time is it?",), wakes=1, keep_alives=2),
+        ),
+        ("Hey Ricky", True, "", Interactions(wakes=1, keep_alives=2)),
+        ("what time is it?", False, "", Interactions(keep_alives=2)),
+    ],
+)
+async def test_every_attempt_to_wake_is_archived(
+    otel: RecordedTelemetry,
+    transcript: str,
+    detected: bool,
+    remainder: str,
+    interactions: Interactions,
+) -> None:
+    doa = 1.5
+    harness = build(
+        frames=[speech_frame(doa=doa)] * 3, transcripts=[transcript], archive_enabled=True
+    )
+
+    await run_until(harness.voice, lambda: len(read_metadata(harness.archive_root)) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    [metadata] = read_metadata(harness.archive_root)
+    del metadata["timestamp"]
+    assert metadata == {
+        "duration": pytest.approx((1 + 2 + SILENCE_FRAMES) * FRAME_SECONDS),
+        "transcript": transcript,
+        "detected": detected,
+        "remainder": remainder,
+        "doa": doa,
+        "trace_id": format_trace_id(utterance.context.trace_id),
+    }
+    assert harness.conversation.interactions == interactions
+
+
+async def test_a_failed_transcription_is_archived_as_a_missed_wake(
+    otel: RecordedTelemetry,
+) -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=[TranscriptionError("stt is down")],
+        archive_enabled=True,
+    )
+
+    await run_until(harness.voice, lambda: len(read_metadata(harness.archive_root)) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    [metadata] = read_metadata(harness.archive_root)
+    del metadata["timestamp"]
+    assert metadata == {
+        "duration": pytest.approx((1 + 2 + SILENCE_FRAMES) * FRAME_SECONDS),
+        "transcript": None,
+        "detected": False,
+        "remainder": "",
+        "doa": None,
+        "trace_id": format_trace_id(utterance.context.trace_id),
+    }
+    assert harness.conversation.interactions == Interactions(keep_alives=2)
+
+
+@pytest.mark.parametrize("state", [ConversationState.LISTENING, ConversationState.RESPONDING])
+async def test_an_awake_session_archives_nothing(state: ConversationState) -> None:
+    awake_frames = [speech_frame()] * 4 + [silence_frame()] * 6
+    audio = GatedAudio(awake_frames + [speech_frame()] * 3, pause_after=len(awake_frames))
+    harness = build(
+        audio=audio,
+        transcripts=["and the weather?", "hey ricky"],
+        state=state,
+        archive_enabled=True,
+    )
+    task = asyncio.create_task(harness.voice.run())
+    try:
+        await until(audio.paused.is_set)
+
+        harness.conversation.current = ConversationState.IDLE
+        audio.resume()
+        await until(lambda: len(read_metadata(harness.archive_root)) == 1)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    assert [metadata["transcript"] for metadata in read_metadata(harness.archive_root)] == [
+        "hey ricky"
+    ]
 
 
 async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> None:

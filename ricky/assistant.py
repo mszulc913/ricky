@@ -29,6 +29,7 @@ from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
+from ricky.voice.wake_archive import WakeArchive
 from ricky.voice.wake_words import WakeWords
 
 
@@ -126,6 +127,7 @@ def _build_inputs(
                     list(wake.wake_phrases),
                     min_remainder_len=wake.wake_min_remainder_len,
                 ),
+                archive=WakeArchive(config_store.wake_archive),
                 config=config_store.voice,
             )
         )
