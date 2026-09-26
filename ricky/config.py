@@ -63,6 +63,10 @@ def _sessions_root() -> Path:
     return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "sessions"
 
 
+def _wake_archive_root() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "wake_archive"
+
+
 def _detect_timezone() -> ZoneInfo:
     keys = []
     if tz := os.environ.get("TZ", "").removeprefix(":"):
@@ -206,6 +210,28 @@ class SessionStoreConfig(_Model):
             "Directory where session transcripts are stored. Defaults to "
             "$XDG_DATA_HOME/ricky/sessions, or ~/.local/share/ricky/sessions when unset."
         ),
+    )
+
+
+class WakeArchiveConfig(_Model):
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Store the audio and transcript (when available) of every utterance heard "
+            "while idle, whether or not it woke the assistant."
+        ),
+    )
+    root: Annotated[Path, Detected()] = Field(
+        default_factory=_wake_archive_root,
+        description=(
+            "Directory where wake attempts are stored. Defaults to "
+            "$XDG_DATA_HOME/ricky/wake_archive, or ~/.local/share/ricky/wake_archive when unset."
+        ),
+    )
+    max_bytes: int = Field(
+        default=2_000_000_000,
+        ge=0,
+        description="Disk budget for the archive; the oldest wake attempts are deleted beyond it.",
     )
 
 
@@ -356,6 +382,9 @@ class Config(_Model):
     session_store: SessionStoreConfig = Field(
         default_factory=SessionStoreConfig, description="Session transcript storage."
     )
+    wake_archive: WakeArchiveConfig = Field(
+        default_factory=WakeArchiveConfig, description="Wake attempt recordings."
+    )
     voice: VoiceConfig = Field(
         default_factory=VoiceConfig, description="Wake word and audio capture behaviour."
     )
@@ -500,6 +529,10 @@ class ConfigStore:
     @property
     def session_store(self) -> ConfigView[SessionStoreConfig]:
         return _View(lambda: self._current.session_store)
+
+    @property
+    def wake_archive(self) -> ConfigView[WakeArchiveConfig]:
+        return _View(lambda: self._current.wake_archive)
 
     @property
     def voice(self) -> ConfigView[VoiceConfig]:

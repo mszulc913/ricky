@@ -1,3 +1,4 @@
+import asyncio
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -13,6 +14,7 @@ from ricky.robot import AudioDevice, AudioFrame, MotionDevice
 from ricky.tracing import fail_span
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
+from ricky.voice.wake_archive import WakeArchive
 from ricky.voice.wake_words import WakeWords
 
 logger = get_logger()
@@ -29,6 +31,7 @@ class VoiceInput(Input):
         conversation: Conversation,
         *,
         wake_words: WakeWords,
+        archive: WakeArchive,
         config: ConfigView[VoiceConfig],
     ) -> None:
         self._audio = audio
@@ -37,12 +40,21 @@ class VoiceInput(Input):
         self._motion = motion
         self._conversation = conversation
         self._wake_words = wake_words
+        self._archive = archive
         self._config = config
         self._preroll = _Preroll(config)
         self._recording: _Recording | None = None
         self._continuous_speech_duration = 0.0
 
     async def run(self) -> None:
+        archiving = asyncio.create_task(self._archive.run())
+        try:
+            await self._listen()
+        finally:
+            archiving.cancel()
+            await asyncio.gather(archiving, return_exceptions=True)
+
+    async def _listen(self) -> None:
         try:
             while True:
                 frame = await self._audio.frame()
@@ -90,7 +102,7 @@ class VoiceInput(Input):
 
         needs_wake = state is ConversationState.IDLE
         logger.debug("recording started", needs_wake=needs_wake)
-        self._recording = _Recording(self._preroll.snapshot(), needs_wake=needs_wake)
+        self._recording = _Recording(self._preroll.snapshot(), needs_wake=needs_wake, doa=frame.doa)
         with self._recording.use_span():
             if barge_in:
                 logger.info("barge-in", speech_length=self._continuous_speech_duration)
@@ -99,30 +111,45 @@ class VoiceInput(Input):
                 self._motion.look_towards(frame.doa)
 
     async def _submit(self, recording: "_Recording") -> None:
+        transcript = await self._transcribe(recording)
+        if recording.needs_wake:
+            self._handle_wake_attempt(recording, transcript)
+        elif transcript:
+            self._conversation.submit(transcript)
+
+    async def _transcribe(self, recording: "_Recording") -> str | None:
         try:
             text = await self._stt.transcribe(recording.frames)
         except TranscriptionError:
             logger.exception("transcription failed")
-            return
-
+            return None
         logger.info("transcribed", content=text, duration=recording.duration)
+        return text
 
-        if recording.needs_wake:
-            detection = self._wake_words.detect(text)
-            if not detection.detected:
-                logger.debug("no wake word")
-                return
+    def _handle_wake_attempt(self, recording: "_Recording", transcript: str | None) -> None:
+        detection = self._wake_words.detect(transcript or "")
+        if detection.detected:
             self._conversation.wake()
-            text = detection.remainder
-            logger.info("woken", content=text)
-
-        if text:
-            self._conversation.submit(text)
+            logger.info("woken", content=detection.remainder)
+            if detection.remainder:
+                self._conversation.submit(detection.remainder)
+        else:
+            logger.debug("no wake word")
+        self._archive.record(
+            recording.frames,
+            transcript=transcript,
+            detection=detection,
+            duration=recording.duration,
+            doa=recording.doa,
+        )
 
 
 class _Recording:
-    def __init__(self, preroll: Iterable[AudioFrame], *, needs_wake: bool) -> None:
+    def __init__(
+        self, preroll: Iterable[AudioFrame], *, needs_wake: bool, doa: float | None
+    ) -> None:
         self.needs_wake = needs_wake
+        self.doa = doa
         self.silence = 0.0
         self._frames = list(preroll)
         self.duration = sum(frame.duration for frame in self._frames)

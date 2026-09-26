@@ -1,5 +1,8 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
@@ -99,6 +102,14 @@ def build_config(**overrides: Any) -> Config:
 
 def build_config_store(**overrides: Any) -> ConfigStore:
     return ConfigStore(config_dump(build_config(**overrides)))
+
+
+def read_metadata(root: Path) -> list[dict[str, Any]]:
+    metadata = []
+    for path in sorted(root.glob("*/*.json")):
+        with suppress(FileNotFoundError):
+            metadata.append(json.loads(path.read_text()))
+    return metadata
 
 
 async def stream[T](items: Sequence[T]) -> AsyncIterator[T]:

@@ -99,7 +99,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
     assert config.audio.input_device == "usb"
 
 
-def test_the_sessions_root_comes_from_xdg_data_home(
+def test_data_roots_come_from_xdg_data_home(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
@@ -107,6 +107,7 @@ def test_the_sessions_root_comes_from_xdg_data_home(
     config = open_config_store().current
 
     assert config.session_store.root == tmp_path / "data" / "ricky" / "sessions"
+    assert config.wake_archive.root == tmp_path / "data" / "ricky" / "wake_archive"
 
 
 def test_the_data_home_falls_back_to_the_user_home(
@@ -118,6 +119,7 @@ def test_the_data_home_falls_back_to_the_user_home(
     config = open_config_store().current
 
     assert config.session_store.root == tmp_path / ".local/share/ricky/sessions"
+    assert config.wake_archive.root == tmp_path / ".local/share/ricky/wake_archive"
 
 
 def test_settings_are_read_from_xdg_config_home() -> None:
@@ -374,6 +376,7 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"voice.speech_speed": 0.4},
         {"voice.speech_speed": 2.1},
         {"voice.max_utterance_seconds": 0},
+        {"wake_archive.max_bytes": -1},
     ],
 )
 def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
@@ -498,6 +501,9 @@ def test_config_options_lists_every_setting() -> None:
         "conversation.timeout",
         "conversation.turn_grace",
         "session_store.root",
+        "wake_archive.enabled",
+        "wake_archive.root",
+        "wake_archive.max_bytes",
         "voice.wake_phrases",
         "voice.wake_min_remainder_len",
         "voice.vad_threshold",
@@ -583,10 +589,12 @@ def test_the_options_resolved_from_this_machine_are_marked_detected(
     assert [option.path for option in config_options() if option.detected] == [
         "timezone",
         "session_store.root",
+        "wake_archive.root",
     ]
     assert by_path["timezone"].annotation is ZoneInfo
     assert by_path["timezone"].default == ZoneInfo("Asia/Tokyo")
     assert by_path["session_store.root"].default == tmp_path / "ricky" / "sessions"
+    assert by_path["wake_archive.root"].default == tmp_path / "ricky" / "wake_archive"
 
 
 def test_a_detected_default_is_left_out_of_a_config_dump() -> None:

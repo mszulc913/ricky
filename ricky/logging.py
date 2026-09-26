@@ -4,7 +4,7 @@ import logging
 from typing import Any
 
 import structlog
-from opentelemetry.trace import get_current_span
+from opentelemetry.trace import format_span_id, format_trace_id, get_current_span
 from structlog.typing import EventDict, WrappedLogger
 
 
@@ -110,6 +110,6 @@ def _flatten_dicts(
 def _add_trace_context(_logger: WrappedLogger, _method: str, event_dict: EventDict) -> EventDict:
     span_context = get_current_span().get_span_context()
     if span_context.is_valid:
-        event_dict["trace_id"] = f"{span_context.trace_id:032x}"
-        event_dict["span_id"] = f"{span_context.span_id:016x}"
+        event_dict["trace_id"] = format_trace_id(span_context.trace_id)
+        event_dict["span_id"] = format_span_id(span_context.span_id)
     return event_dict

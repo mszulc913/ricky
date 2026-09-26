@@ -1,17 +1,15 @@
 import base64
-import io
-import wave
 from collections.abc import Sequence
 from typing import Any
 
 import aiohttp
-import numpy as np
 from pydantic import BaseModel, ValidationError
 
 from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
-from ricky.robot import PCM, AudioFrame
+from ricky.robot import AudioFrame
 from ricky.voice.stt import RetryableTranscriptionError, SpeechToText, TranscriptionError
+from ricky.voice.wav import encode_wav
 
 logger = get_logger()
 
@@ -93,15 +91,4 @@ def _build_payload(model: str, audio_b64: str) -> dict[str, Any]:
 
 
 def _encode_audio(frames: Sequence[AudioFrame]) -> str:
-    rates = {frame.sample_rate for frame in frames}
-    if len(rates) > 1:
-        raise ValueError(f"frames with mixed sample rates: {sorted(rates)}")
-    pcm: PCM = np.concatenate([frame.pcm for frame in frames])
-    samples = (np.clip(pcm, -1.0, 1.0) * 32767.0).astype("<i2")
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(rates.pop())
-        wav_file.writeframes(samples.tobytes())
-    return base64.b64encode(buffer.getvalue()).decode("ascii")
+    return base64.b64encode(encode_wav(frames)).decode("ascii")

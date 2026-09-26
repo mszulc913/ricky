@@ -119,6 +119,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         },
         "conversation": {"timeout": 120.0, "turn_grace": 60.0},
         "session_store": {},
+        "wake_archive": {"enabled": False, "max_bytes": 2_000_000_000},
         "voice": {
             "wake_phrases": ["hej ricky", "hej riki", "hey ricky"],
             "wake_min_remainder_len": 2,
