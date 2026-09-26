@@ -604,6 +604,19 @@ def test_a_detected_default_is_left_out_of_a_config_dump() -> None:
     assert settings["session_store"] == {}
 
 
+def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+
+    settings = config_dump(
+        build_config(timezone="Europe/Warsaw", session_store={"root": tmp_path / "custom"})
+    )
+
+    assert settings["timezone"] == "Europe/Warsaw"
+    assert settings["session_store"] == {"root": str(tmp_path / "custom")}
+
+
 def test_telemetry_header_keys_are_normalized_to_lowercase() -> None:
     config = build_config(
         telemetry=TelemetryConfig(

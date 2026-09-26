@@ -1,12 +1,27 @@
 import json
 import sys
+from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from ricky.config import Config, _type_label, format_settings, open_config_store, settings_path
+from ricky.config import (
+    Config,
+    _type_label,
+    format_settings,
+    open_config_store,
+    settings_path,
+)
+from ricky.deploy import ShellHost
 from ricky.main import _parse_args, _print_default_config, main
+
+DEPLOYABLE_SETTINGS = {
+    "api": {"url": "https://api.example/v1", "key": "sekret"},
+    "llm": {"model": "test-model"},
+    "stt": {"model": "stt-model"},
+    "tts": {"model": "tts-model"},
+}
 
 
 def normalized_rows(out: str) -> set[str]:
@@ -37,6 +52,106 @@ def test_parse_args(
     assert args.command == command
     assert args.text is text
     assert args.debug is debug
+
+
+@pytest.mark.parametrize(
+    ("argv", "copy_settings", "expected"),
+    [
+        (
+            ["ricky", "deploy"],
+            True,
+            {
+                "host": ShellHost("pollen@reachy-mini.local"),
+                "dashboard_endpoint": None,
+                "project_root": Path(),
+            },
+        ),
+        (
+            ["ricky", "deploy", "--local", "--dashboard-endpoint", "http://dashboard.local:4318"],
+            True,
+            {
+                "host": ShellHost(),
+                "dashboard_endpoint": "http://dashboard.local:4318",
+                "project_root": Path(),
+            },
+        ),
+        (
+            [
+                "ricky",
+                "deploy",
+                "--no-copy-settings",
+                "--target",
+                "pollen@reachy.local",
+                "--project-root",
+                "/src/ricky",
+            ],
+            False,
+            {
+                "host": ShellHost("pollen@reachy.local"),
+                "dashboard_endpoint": None,
+                "project_root": Path("/src/ricky"),
+            },
+        ),
+    ],
+)
+def test_the_deploy_command_passes_its_flags_through(
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    copy_settings: bool,
+    expected: dict[str, object],
+) -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(DEPLOYABLE_SETTINGS), encoding="utf-8")
+    captured: dict[str, object] = {}
+    # The real deploy runs ssh and sudo against a robot.
+    monkeypatch.setattr(
+        "ricky.main.deploy", lambda host, **kwargs: captured.update(host=host, **kwargs)
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+
+    main()
+
+    assert captured == {
+        **expected,
+        "config": Config.model_validate(DEPLOYABLE_SETTINGS) if copy_settings else None,
+    }
+
+
+def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json", encoding="utf-8")
+    captured: dict[str, object] = {}
+    # The real deploy runs ssh and sudo against a robot.
+    monkeypatch.setattr(
+        "ricky.main.deploy", lambda host, **kwargs: captured.update(host=host, **kwargs)
+    )
+    monkeypatch.setattr(sys, "argv", ["ricky", "deploy", "--local", "--no-copy-settings"])
+
+    main()
+
+    assert captured == {
+        "host": ShellHost(),
+        "config": None,
+        "dashboard_endpoint": None,
+        "project_root": Path(),
+    }
+
+
+def test_the_deploy_command_rejects_a_target_that_looks_like_an_option(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sys, "argv", ["ricky", "deploy", "--no-copy-settings", "--target=-oProxyCommand=id"]
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == "invalid SSH destination: -oProxyCommand=id"
 
 
 def test_the_config_command_lists_options_with_defaults_and_descriptions(

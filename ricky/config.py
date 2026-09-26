@@ -430,7 +430,7 @@ def config_options() -> tuple[ConfigOption, ...]:
 def config_dump(config: Config) -> dict[str, object]:
     dump = config.model_dump(mode="json")
     for option in config_options():
-        if option.detected:
+        if option.detected and option.read(config) == option.default:
             _discard(dump, option.path)
     return dump
 
