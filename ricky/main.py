@@ -4,6 +4,7 @@ import json
 import sys
 from contextlib import suppress
 from functools import partial
+from pathlib import Path
 
 from ricky.config import (
     Config,
@@ -13,6 +14,7 @@ from ricky.config import (
     format_settings,
     open_config_store,
 )
+from ricky.deploy import DeployError, ShellHost, deploy
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
 from ricky.reachy import RickyApp
@@ -31,6 +33,14 @@ def main() -> None:
             case "local":
                 with suppress(KeyboardInterrupt):
                     asyncio.run(_run_local(_build_config_store(debug=args.debug), text=args.text))
+            case "deploy":
+                setup_logging(level="debug" if args.debug else "info")
+                deploy(
+                    ShellHost(None if args.local else args.target),
+                    config=open_config_store().current if args.copy_settings else None,
+                    dashboard_endpoint=args.dashboard_endpoint,
+                    project_root=args.project_root,
+                )
             case "config":
                 try:
                     config = _build_config_store(debug=False).current
@@ -41,7 +51,7 @@ def main() -> None:
                 sys.stdout.write(format_settings(config))
             case "default-config":
                 _print_default_config()
-    except ConfigError as e:
+    except (ConfigError, DeployError) as e:
         raise SystemExit(str(e)) from None
 
 
@@ -92,6 +102,41 @@ def _parse_args() -> argparse.Namespace:
     )
 
     subparsers.add_parser("config", help="list the available settings with descriptions")
+
+    deploy_parser = subparsers.add_parser(
+        "deploy", help="install and restart ricky and its collector on the robot"
+    )
+    host = deploy_parser.add_mutually_exclusive_group()
+    host.add_argument(
+        "--target",
+        default="pollen@reachy-mini.local",
+        help="SSH destination of the robot, for example pollen@reachy.local",
+    )
+    host.add_argument(
+        "--local",
+        action="store_true",
+        help="deploy on this host instead of over SSH",
+    )
+    deploy_parser.add_argument(
+        "--dashboard-endpoint",
+        help=(
+            "OTLP endpoint of the dashboard the robot's collector forwards to, for example "
+            "http://192.168.1.14:4318, or here:4318 for a dashboard on this computer. "
+            "Omit to deploy without a collector and turn telemetry off"
+        ),
+    )
+    deploy_parser.add_argument(
+        "--project-root",
+        type=Path,
+        default=Path(),
+        help="source checkout to deploy from, defaults to the current directory",
+    )
+    deploy_parser.add_argument(
+        "--copy-settings",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="copy ricky's settings to the robot",
+    )
 
     subparsers.add_parser("default-config", help="print a default settings file to stdout")
 

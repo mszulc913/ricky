@@ -1,0 +1,16 @@
+[Unit]
+Description=ricky assistant
+After=network-online.target reachy-mini-daemon.service
+Wants=network-online.target reachy-mini-daemon.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$user
+WorkingDirectory=$install_root
+ExecStart=$venv/bin/ricky reachy
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

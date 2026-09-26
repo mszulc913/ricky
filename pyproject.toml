@@ -33,14 +33,13 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 package-dir = { "" = "." }
-include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["ricky*"]
 
 [tool.setuptools.package-data]
-ricky = ["**/*"]
+"ricky.deploy_assets" = ["*.yaml", "*.service"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
