@@ -20,7 +20,7 @@ _MAX_CHARACTERS = 4_000
 
 _WARSAW_WIGOS_ID = "0-20000-0-12375"
 
-_TIME_FORMAT = "%d %a %Y, %H:%M"
+_TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
 
 @dataclass
