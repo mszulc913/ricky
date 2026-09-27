@@ -45,7 +45,7 @@ class VoiceInput(Input):
         self._preroll = _Preroll(config)
         self._recording: _Recording | None = None
         self._continuous_speech_duration = 0.0
-        self._tracked_doa: Doa | None = None
+        self._last_doa: Doa | None = None
 
     async def run(self) -> None:
         archiving = asyncio.create_task(self._archive.run())
@@ -65,9 +65,9 @@ class VoiceInput(Input):
                 )
                 self._preroll.append(frame)
 
-                if is_speech and frame.doa is not None and frame.doa != self._tracked_doa:
+                if is_speech and frame.doa is not None and frame.doa != self._last_doa:
                     self._motion.track_speaker(frame.doa)
-                    self._tracked_doa = frame.doa
+                    self._last_doa = frame.doa
 
                 if self._recording is not None:
                     await self._on_recording_frame(self._recording, frame, is_speech)

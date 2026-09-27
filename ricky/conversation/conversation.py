@@ -56,7 +56,7 @@ class Conversation:
         self._motion = motion
         self._config = config
         self._response: asyncio.Task[None] | None = None
-        self._draining: asyncio.Task[None] | None = None
+        self._teardown: asyncio.Task[None] | None = None
         self._deadline: float | None = None
         self._expiry: asyncio.Task[None] | None = None
 
@@ -71,12 +71,12 @@ class Conversation:
     def submit(self, text: str) -> None:
         self.interrupt()
         self.wake()
-        self._response = asyncio.create_task(self._respond(text, self._draining))
+        self._response = asyncio.create_task(self._respond(text, self._teardown))
 
     def interrupt(self) -> None:
         if self._response is None or self._response.done():
             return
-        self._draining = asyncio.create_task(self._drain(self._response, self._draining))
+        self._teardown = asyncio.create_task(self._tear_down(self._response, self._teardown))
         self._response.cancel()
         self._response = None
 
@@ -103,8 +103,8 @@ class Conversation:
 
     async def aclose(self) -> None:
         self.interrupt()
-        if self._draining is not None:
-            await self._draining
+        if self._teardown is not None:
+            await self._teardown
         if self._expiry is not None:
             self._expiry.cancel()
             with suppress(asyncio.CancelledError):
@@ -129,11 +129,10 @@ class Conversation:
                 await self._close_session()
                 return
 
-    async def _respond(self, text: str, draining: asyncio.Task[None] | None) -> None:
-        if draining is not None:
-            await draining
+    async def _respond(self, text: str, teardown: asyncio.Task[None] | None) -> None:
+        if teardown is not None:
+            await teardown
 
-        # After the drain, so the interrupted turn stops its cues before this one starts.
         self._motion.acknowledging()
         try:
             await self._run_turn(text)
@@ -167,7 +166,7 @@ class Conversation:
             else:
                 self.keep_alive()
 
-    async def _drain(
+    async def _tear_down(
         self, response: asyncio.Task[None], previous: asyncio.Task[None] | None
     ) -> None:
         # chained: a second interrupt mid-drain must not let the new response

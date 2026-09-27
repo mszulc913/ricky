@@ -23,6 +23,7 @@ class Audio:
 class Doa:
     # 0 is hard left, pi/2 dead ahead, pi hard right
     angle: float
+    head_yaw: float
     measured_at: float
 
 

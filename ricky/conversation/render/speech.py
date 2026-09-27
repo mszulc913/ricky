@@ -74,7 +74,8 @@ async def _sentences(events: AsyncIterable[TurnEvent]) -> AsyncGenerator[str]:
         if isinstance(event, TextDelta):
             for sentence in buffer.feed(event.content):
                 yield sentence
-    if tail := buffer.drain():
+    tail = buffer.drain()
+    if tail:
         yield tail
 
 

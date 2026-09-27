@@ -266,9 +266,10 @@ async def test_speech_keeps_the_session_alive() -> None:
 
 
 async def test_each_direction_heard_in_speech_is_tracked_once() -> None:
-    first, second = Doa(angle=1.5, measured_at=0.1), Doa(angle=1.6, measured_at=0.2)
+    first = Doa(angle=1.5, head_yaw=0.0, measured_at=0.1)
+    second = Doa(angle=1.6, head_yaw=0.0, measured_at=0.2)
     frames = [
-        silence_frame(doa=Doa(angle=0.7, measured_at=0.0)),
+        silence_frame(doa=Doa(angle=0.7, head_yaw=0.0, measured_at=0.0)),
         speech_frame(doa=first),
         speech_frame(doa=first),
         speech_frame(),
@@ -404,7 +405,7 @@ async def test_every_attempt_to_wake_is_archived(
     remainder: str,
     interactions: Interactions,
 ) -> None:
-    doa = Doa(angle=1.5, measured_at=0.0)
+    doa = Doa(angle=1.5, head_yaw=0.0, measured_at=0.0)
     harness = build(
         frames=[speech_frame(doa=doa)] * 3, transcripts=[transcript], archive_enabled=True
     )
@@ -557,7 +558,7 @@ async def test_a_transcription_open_at_shutdown_ends_its_utterance(
     ("frames", "motion", "conversation", "message"),
     [
         pytest.param(
-            [speech_frame(), speech_frame(doa=Doa(angle=1.5, measured_at=0.0))],
+            [speech_frame(), speech_frame(doa=Doa(angle=1.5, head_yaw=0.0, measured_at=0.0))],
             StuckMotionDevice(),
             FakeConversation(ConversationState.LISTENING),
             "motion stuck",

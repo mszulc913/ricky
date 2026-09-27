@@ -14,7 +14,6 @@ FRAME_MILLISECONDS = 32
 # The XVF3800 mixes its four microphones down to two processed streams:
 # channel 0 is voiced for listening, channel 1 is the beam picked for ASR.
 ASR_CHANNEL = 1
-
 # A direction read is a synchronous USB control transfer, too slow to do per frame.
 _DOA_INTERVAL = 0.1
 # A healthy pipeline hands over a frame every FRAME_MILLISECONDS; a gap this long
@@ -102,9 +101,15 @@ class ReachyAudioDevice(AudioDevice):
         if now - self._doa_read_at < _DOA_INTERVAL:
             return
         self._doa_read_at = now
+        self._doa = None
 
         match self._mini.media.get_DoA():
             case (angle, True):
-                self._doa = Doa(angle=angle, measured_at=now)
-            case _:
-                self._doa = None
+                try:
+                    head_pose = self._mini.get_current_head_pose()
+                except AssertionError:
+                    # The SDK asserts until the daemon has sent its first state message.
+                    logger.debug("doa dropped before the robot state arrived")
+                    return
+                head_yaw = float(np.arctan2(head_pose[1, 0], head_pose[0, 0]))
+                self._doa = Doa(angle=angle, head_yaw=head_yaw, measured_at=now)

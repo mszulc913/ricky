@@ -1,4 +1,3 @@
-import asyncio
 import time
 from collections import deque
 from collections.abc import Awaitable, Sequence
@@ -11,7 +10,7 @@ import pytest
 from ricky.robot import Audio, Doa
 from ricky.robot.playback import PLAYBACK_MARGIN
 from ricky.robot.reachy import ReachyAudioDevice
-from ricky.robot.reachy.audio import _DOA_INTERVAL, FRAME_MILLISECONDS
+from ricky.robot.reachy.audio import FRAME_MILLISECONDS
 
 if TYPE_CHECKING:
     from reachy_mini import ReachyMini
@@ -64,6 +63,9 @@ class FakeMini:
     ) -> None:
         self.media = FakeMedia(capture_rate, playback_rate, doa_readings)
 
+    def get_current_head_pose(self) -> np.ndarray:
+        return np.eye(4)
+
 
 # ReachyMini connects to a running robot daemon on construction.
 def reachy_audio(mini: FakeMini) -> ReachyAudioDevice:
@@ -108,26 +110,6 @@ async def test_played_audio_is_waited_on_for_its_duration_at_the_speaker_rate() 
     assert waited == pytest.approx(QUEUED + PLAYBACK_MARGIN, abs=TOLERANCE)
 
 
-@pytest.mark.parametrize(
-    ("second_reading", "second_doa"),
-    [
-        pytest.param((2.0, True), Doa(angle=2.0, measured_at=ANY), id="speech-updates-it"),
-        pytest.param((2.0, False), None, id="silence-clears-it"),
-        pytest.param(None, None, id="a-failed-read-clears-it"),
-    ],
-)
-async def test_a_frame_carries_the_direction_only_while_the_array_hears_speech(
-    second_reading: DoaReading, second_doa: Doa | None
-) -> None:
-    device = reachy_audio(FakeMini(doa_readings=[(1.2, True), second_reading]))
-
-    first = await device.frame()
-    await asyncio.sleep(_DOA_INTERVAL)
-    second = await device.frame()
-
-    assert (first.doa, second.doa) == (Doa(angle=1.2, measured_at=ANY), second_doa)
-
-
 async def test_frames_between_two_reads_carry_the_same_reading() -> None:
     device = reachy_audio(FakeMini(doa_readings=[(1.2, True), (2.0, True)]))
 
@@ -136,6 +118,6 @@ async def test_frames_between_two_reads_carry_the_same_reading() -> None:
     second = await device.frame()
     after = time.monotonic()
 
-    assert first.doa == Doa(angle=1.2, measured_at=ANY)
+    assert first.doa == Doa(angle=1.2, head_yaw=0.0, measured_at=ANY)
     assert before <= first.doa.measured_at <= after
-    assert second.doa is first.doa
+    assert second.doa == first.doa

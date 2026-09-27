@@ -72,7 +72,7 @@ def test_a_steady_level_stays_steady_when_stretched(speed: float) -> None:
 
 
 def test_no_effects_leave_the_speech_unchanged() -> None:
-    doa = Doa(angle=1.2, measured_at=0.0)
+    doa = Doa(angle=1.2, head_yaw=0.0, measured_at=0.0)
     speech = AudioFrame(pcm=rising_tones(SAMPLE_RATE), sample_rate=SAMPLE_RATE, doa=doa)
 
     shaped = apply_effects(speech, speed=1.0, volume_boost=1.0)

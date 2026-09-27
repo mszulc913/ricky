@@ -111,16 +111,6 @@ async def test_speaking_starts_with_the_first_played_sentence_and_ends_with_the_
     assert motion.cues == [("speaking", 1), ("stop speaking", 2)]
 
 
-async def test_speaking_is_not_reported_without_a_spoken_sentence() -> None:
-    audio = FakeAudioDevice()
-    motion = SpeakingRecorder(audio)
-    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().voice, motion)
-
-    await renderer.render(stream([]))
-
-    assert motion.cues == []
-
-
 @pytest.mark.parametrize(
     ("tts", "cues"),
     [

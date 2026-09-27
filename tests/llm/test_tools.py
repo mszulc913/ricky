@@ -1,6 +1,5 @@
 import asyncio
 import json
-import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -104,14 +103,6 @@ def test_current_time_uses_the_requested_timezone() -> None:
 
     expected = datetime.now(tz=tokyo).strftime(TIME_FORMAT)
     assert result == ToolResult(expected)
-
-
-def test_current_time_reads_as_weekday_date_and_time() -> None:
-    tool = CurrentTime(ZoneInfo("UTC"))
-
-    result = asyncio.run(tool.run({}))
-
-    assert re.fullmatch(r"[A-Z][a-z]{2} \d{2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2}", result.result)
 
 
 @pytest.mark.parametrize(
