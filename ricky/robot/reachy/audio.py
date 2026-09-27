@@ -5,7 +5,7 @@ import numpy as np
 from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
-from ricky.robot import Audio, AudioDevice, AudioFrame
+from ricky.robot import Audio, AudioDevice, AudioFrame, Doa
 from ricky.robot.playback import PlaybackClock
 
 logger = get_logger()
@@ -14,7 +14,6 @@ FRAME_MILLISECONDS = 32
 # The XVF3800 mixes its four microphones down to two processed streams:
 # channel 0 is voiced for listening, channel 1 is the beam picked for ASR.
 ASR_CHANNEL = 1
-
 # A direction read is a synchronous USB control transfer, too slow to do per frame.
 _DOA_INTERVAL = 0.1
 # A healthy pipeline hands over a frame every FRAME_MILLISECONDS; a gap this long
@@ -34,7 +33,7 @@ class ReachyAudioDevice(AudioDevice):
         self._capture_rate = capture_rate
         self._frame_samples = capture_rate * FRAME_MILLISECONDS // 1000
         self._pending = np.zeros(0, dtype=np.float32)
-        self._doa: float | None = None
+        self._doa: Doa | None = None
         self._doa_read_at = 0.0
         self._playback = PlaybackClock()
         self._closed = False
@@ -98,10 +97,19 @@ class ReachyAudioDevice(AudioDevice):
             logger.info("microphone recovered", stalled_for=time.monotonic() - started)
 
     def _read_doa(self) -> None:
-        if time.monotonic() - self._doa_read_at < _DOA_INTERVAL:
+        now = time.monotonic()
+        if now - self._doa_read_at < _DOA_INTERVAL:
             return
-        self._doa_read_at = time.monotonic()
+        self._doa_read_at = now
+        self._doa = None
 
         match self._mini.media.get_DoA():
             case (angle, True):
-                self._doa = angle
+                try:
+                    head_pose = self._mini.get_current_head_pose()
+                except AssertionError:
+                    # The SDK asserts until the daemon has sent its first state message.
+                    logger.debug("doa dropped before the robot state arrived")
+                    return
+                head_yaw = float(np.arctan2(head_pose[1, 0], head_pose[0, 0]))
+                self._doa = Doa(angle=angle, head_yaw=head_yaw, measured_at=now)

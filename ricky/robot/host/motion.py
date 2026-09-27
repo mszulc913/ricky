@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 
 from ricky.logging import get_logger
-from ricky.robot import MotionDevice
+from ricky.robot import Doa, MotionDevice
 
 logger = get_logger()
 
@@ -28,8 +28,20 @@ class ConsoleMotionDevice(MotionDevice):
     def stop_thinking(self) -> None:
         logger.info("motion", action="stop thinking")
 
-    def look_towards(self, angle: float) -> None:
-        logger.debug("motion", action="look", angle=angle)
+    def acknowledging(self) -> None:
+        logger.info("motion", action="acknowledging")
+
+    def stop_acknowledging(self) -> None:
+        logger.info("motion", action="stop acknowledging")
+
+    def speaking(self) -> None:
+        logger.info("motion", action="speaking")
+
+    def stop_speaking(self) -> None:
+        logger.info("motion", action="stop speaking")
+
+    def track_speaker(self, doa: Doa) -> None:
+        pass
 
     def play(self, move: str) -> None:
         if move not in self._moves:

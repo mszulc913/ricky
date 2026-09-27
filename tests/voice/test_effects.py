@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from ricky.robot import PCM, Audio, AudioFrame
+from ricky.robot import PCM, Audio, AudioFrame, Doa
 from ricky.voice.effects import apply_effects
 
 SAMPLE_RATE = 16_000
@@ -72,11 +72,12 @@ def test_a_steady_level_stays_steady_when_stretched(speed: float) -> None:
 
 
 def test_no_effects_leave_the_speech_unchanged() -> None:
-    speech = AudioFrame(pcm=rising_tones(SAMPLE_RATE), sample_rate=SAMPLE_RATE, doa=1.2)
+    doa = Doa(angle=1.2, head_yaw=0.0, measured_at=0.0)
+    speech = AudioFrame(pcm=rising_tones(SAMPLE_RATE), sample_rate=SAMPLE_RATE, doa=doa)
 
     shaped = apply_effects(speech, speed=1.0, volume_boost=1.0)
 
     assert type(shaped) is AudioFrame
     assert shaped.sample_rate == SAMPLE_RATE
-    assert shaped.doa == 1.2
+    assert shaped.doa == doa
     assert np.array_equal(shaped.pcm, speech.pcm)

@@ -10,7 +10,7 @@ from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
-from ricky.robot import AudioDevice, AudioFrame, MotionDevice
+from ricky.robot import AudioDevice, AudioFrame, Doa, MotionDevice
 from ricky.tracing import fail_span
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
@@ -45,6 +45,7 @@ class VoiceInput(Input):
         self._preroll = _Preroll(config)
         self._recording: _Recording | None = None
         self._continuous_speech_duration = 0.0
+        self._last_doa: Doa | None = None
 
     async def run(self) -> None:
         archiving = asyncio.create_task(self._archive.run())
@@ -64,9 +65,12 @@ class VoiceInput(Input):
                 )
                 self._preroll.append(frame)
 
+                if is_speech and frame.doa is not None and frame.doa != self._last_doa:
+                    self._motion.track_speaker(frame.doa)
+                    self._last_doa = frame.doa
+
                 if self._recording is not None:
-                    with self._recording.use_span():
-                        await self._on_recording_frame(self._recording, frame, is_speech)
+                    await self._on_recording_frame(self._recording, frame, is_speech)
                 elif is_speech:
                     self._on_speech_start(frame)
         except BaseException as error:
@@ -78,20 +82,21 @@ class VoiceInput(Input):
     async def _on_recording_frame(
         self, recording: "_Recording", frame: AudioFrame, is_speech: bool
     ) -> None:
-        recording.append(frame, is_speech)
-        if is_speech:
-            self._conversation.keep_alive()
+        with recording.use_span():
+            recording.append(frame, is_speech)
+            if is_speech:
+                self._conversation.keep_alive()
 
-        config = self._config.read()
-        if recording.duration >= config.max_utterance_seconds:
-            logger.warning("utterance too long, cutting off", duration=recording.duration)
-        elif recording.silence < config.silence_seconds:
-            return
+            config = self._config.read()
+            if recording.duration >= config.max_utterance_seconds:
+                logger.warning("utterance too long, cutting off", duration=recording.duration)
+            elif recording.silence < config.silence_seconds:
+                return
 
-        self._recording = None
-        logger.debug("recording stopped", duration=recording.duration)
-        with recording.ending():
-            await self._submit(recording)
+            self._recording = None
+            logger.debug("recording stopped", duration=recording.duration)
+            with recording.ending():
+                await self._submit(recording)
 
     def _on_speech_start(self, frame: AudioFrame) -> None:
         state = self._conversation.state
@@ -107,8 +112,6 @@ class VoiceInput(Input):
             if barge_in:
                 logger.info("barge-in", speech_length=self._continuous_speech_duration)
                 self._conversation.interrupt()
-            if frame.doa is not None:
-                self._motion.look_towards(frame.doa)
 
     async def _submit(self, recording: "_Recording") -> None:
         transcript = await self._transcribe(recording)
@@ -140,14 +143,12 @@ class VoiceInput(Input):
             transcript=transcript,
             detection=detection,
             duration=recording.duration,
-            doa=recording.doa,
+            doa=recording.doa.angle if recording.doa is not None else None,
         )
 
 
 class _Recording:
-    def __init__(
-        self, preroll: Iterable[AudioFrame], *, needs_wake: bool, doa: float | None
-    ) -> None:
+    def __init__(self, preroll: Iterable[AudioFrame], *, needs_wake: bool, doa: Doa | None) -> None:
         self.needs_wake = needs_wake
         self.doa = doa
         self.silence = 0.0

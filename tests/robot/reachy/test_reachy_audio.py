@@ -1,13 +1,16 @@
 import time
-from collections.abc import Awaitable
+from collections import deque
+from collections.abc import Awaitable, Sequence
 from typing import TYPE_CHECKING, cast
+from unittest.mock import ANY
 
 import numpy as np
 import pytest
 
-from ricky.robot import Audio
+from ricky.robot import Audio, Doa
 from ricky.robot.playback import PLAYBACK_MARGIN
 from ricky.robot.reachy import ReachyAudioDevice
+from ricky.robot.reachy.audio import FRAME_MILLISECONDS
 
 if TYPE_CHECKING:
     from reachy_mini import ReachyMini
@@ -18,10 +21,16 @@ QUEUED = 0.15
 TOLERANCE = 0.03
 
 
+type DoaReading = tuple[float, bool] | None
+
+
 class FakeMedia:
-    def __init__(self, capture_rate: int, playback_rate: int) -> None:
+    def __init__(
+        self, capture_rate: int, playback_rate: int, doa_readings: Sequence[DoaReading]
+    ) -> None:
         self._capture_rate = capture_rate
         self._playback_rate = playback_rate
+        self._doa_readings = deque(doa_readings)
 
     def get_input_audio_samplerate(self) -> int:
         return self._capture_rate
@@ -38,12 +47,24 @@ class FakeMedia:
     def push_audio_sample(self, pcm: np.ndarray) -> None:
         pass
 
+    def get_audio_sample(self) -> np.ndarray:
+        return np.zeros((self._capture_rate * FRAME_MILLISECONDS // 1000, 2), dtype=np.float32)
+
+    def get_DoA(self) -> DoaReading:  # noqa: N802
+        return self._doa_readings.popleft() if self._doa_readings else None
+
 
 class FakeMini:
     def __init__(
-        self, capture_rate: int = CAPTURE_RATE, playback_rate: int = PLAYBACK_RATE
+        self,
+        capture_rate: int = CAPTURE_RATE,
+        playback_rate: int = PLAYBACK_RATE,
+        doa_readings: Sequence[DoaReading] = (),
     ) -> None:
-        self.media = FakeMedia(capture_rate, playback_rate)
+        self.media = FakeMedia(capture_rate, playback_rate, doa_readings)
+
+    def get_current_head_pose(self) -> np.ndarray:
+        return np.eye(4)
 
 
 # ReachyMini connects to a running robot daemon on construction.
@@ -87,3 +108,16 @@ async def test_played_audio_is_waited_on_for_its_duration_at_the_speaker_rate() 
     waited = await elapsed(device.wait_until_drained())
 
     assert waited == pytest.approx(QUEUED + PLAYBACK_MARGIN, abs=TOLERANCE)
+
+
+async def test_frames_between_two_reads_carry_the_same_reading() -> None:
+    device = reachy_audio(FakeMini(doa_readings=[(1.2, True), (2.0, True)]))
+
+    before = time.monotonic()
+    first = await device.frame()
+    second = await device.frame()
+    after = time.monotonic()
+
+    assert first.doa == Doa(angle=1.2, head_yaw=0.0, measured_at=ANY)
+    assert before <= first.doa.measured_at <= after
+    assert second.doa == first.doa

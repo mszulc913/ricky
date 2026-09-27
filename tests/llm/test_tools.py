@@ -21,7 +21,7 @@ from ricky.llm.tools import (
 from ricky.llm.types import EndSession, PerformMove
 from tests.fakes import FakePageFetcher, FakeSearchEngine
 
-TIME_FORMAT = "%d %a %Y, %H:%M"
+TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
 
 class NodOnly(Move):

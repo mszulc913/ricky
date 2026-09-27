@@ -5,179 +5,28 @@ from dataclasses import dataclass, field
 from queue import Empty, Queue
 from typing import ClassVar, Self
 
-import numpy as np
-from numpy.typing import NDArray
 from opentelemetry import trace
 from opentelemetry.context import Context, get_current
 from reachy_mini import ReachyMini
-from reachy_mini.motion.move import Move
 from reachy_mini.motion.recorded_move import RecordedMoves
-from reachy_mini.utils import create_head_pose
 
 from ricky.logging import get_logger
-from ricky.robot import MotionDevice
+from ricky.robot import Doa, MotionDevice
+from ricky.robot.reachy.animation import Animation
+from ricky.robot.reachy.speaker_tracking import SpeakerDirection
 from ricky.tracing import fail_span
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
-EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
-DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
+_EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
+_DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
 
-_TICK = 0.01
 _JOIN_TIMEOUT = 5.0
-_DOA_CENTER = np.pi / 2
-_DOA_DEADBAND = np.deg2rad(5)
-_MAX_BODY_YAW = np.deg2rad(60)
-
-type _Command = _Wake | _Sleep | _Think | _Look | _Play
+_TICK_SECONDS = 1 / 30
 
 
-class ReachyMotionDevice(MotionDevice):
-    def __init__(self, mini: ReachyMini, libraries: Sequence[RecordedMoves]) -> None:
-        self._mini = mini
-        self._libraries = {move: library for library in libraries for move in library.list_moves()}
-        logger.info("registered moves", moves=len(self._libraries))
-
-        self._commands_queue: Queue[_QueuedCommand] = Queue()
-        self._stopped = threading.Event()
-        self._awake = False
-        self._idle: _Idle | None = None
-        self._idle_since = 0.0
-        self._yaw = 0.0
-
-        mini.enable_motors()
-        self._worker = threading.Thread(target=self._run, daemon=True)
-        self._worker.start()
-
-    @classmethod
-    def from_datasets(cls, mini: ReachyMini) -> Self:
-        return cls(mini, [RecordedMoves(EMOTIONS_DATASET), RecordedMoves(DANCES_DATASET)])
-
-    @property
-    def moves(self) -> Sequence[str]:
-        return tuple(self._libraries)
-
-    def wake(self) -> None:
-        self._enqueue(_Wake())
-
-    def sleep(self) -> None:
-        self._enqueue(_Sleep())
-
-    def thinking(self) -> None:
-        self._enqueue(_Think(on=True))
-
-    def stop_thinking(self) -> None:
-        self._enqueue(_Think(on=False))
-
-    def look_towards(self, angle: float) -> None:
-        self._enqueue(_Look(angle=angle))
-
-    def play(self, move: str) -> None:
-        self._enqueue(_Play(move=move))
-
-    def close(self) -> None:
-        self._stopped.set()
-        self._worker.join(_JOIN_TIMEOUT)
-        if self._worker.is_alive():
-            logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
-        # The worker sleeps before exiting; disabling here is the fallback for a hang past the join.
-        self._mini.disable_motors()
-
-    def _run(self) -> None:
-        while True:
-            try:
-                queued = self._commands_queue.get(timeout=_TICK)
-            except Empty:
-                if self._stopped.is_set():
-                    break
-                try:
-                    self._animate()
-                except Exception:
-                    logger.exception("motion animation failed")
-                continue
-            if self._stopped.is_set():
-                continue
-            self._execute(queued)
-        self._execute(_QueuedCommand(_Sleep()))
-
-    def _enqueue(self, command: _Command) -> None:
-        if self._stopped.is_set():
-            logger.debug("motion command dropped after close", command=command)
-            return
-        self._commands_queue.put(_QueuedCommand(command))
-
-    def _execute(self, queued: "_QueuedCommand") -> None:
-        command = queued.command
-        with tracer.start_as_current_span(
-            command.span_name,
-            context=queued.context,
-            attributes={"ricky.motion.queue_seconds": time.monotonic() - queued.enqueued_at},
-            record_exception=False,
-            set_status_on_exception=False,
-        ) as span:
-            try:
-                self._handle(command)
-            except Exception as error:
-                fail_span(span, error)
-                logger.exception("motion command failed", command=command)
-
-    def _handle(self, command: _Command) -> None:
-        match command:
-            case _Wake():
-                logger.info("waking up")
-                self._awake = True
-                self._mini.wake_up()
-                self._mini.enable_wobbling()
-                self._start_idle(_BREATHING)
-            case _Sleep() if self._awake:
-                logger.info("going to sleep")
-                self._awake = False
-                self._start_idle(None)
-                self._mini.disable_wobbling()
-                self._mini.set_target_body_yaw(0.0)
-                self._mini.goto_sleep()
-            case _Think(on=on) if self._awake:
-                logger.info("toggled thinking", on=on)
-                self._start_idle(_THINKING if on else _BREATHING)
-            case _Look(angle=angle) if self._awake:
-                self._look(angle)
-            case _Play(move=move) if self._awake:
-                self._play(move)
-            case _:
-                logger.debug("motion command ignored while asleep", command=command)
-
-    def _animate(self) -> None:
-        if self._idle is None:
-            return
-        head, antennas, _ = self._idle.evaluate(time.monotonic() - self._idle_since)
-        self._mini.set_target_head_pose(head)
-        self._mini.set_target_antenna_joint_positions(list(antennas))
-
-    def _start_idle(self, idle: "_Idle | None") -> None:
-        self._idle = idle
-        self._idle_since = time.monotonic()
-
-    def _look(self, angle: float) -> None:
-        yaw = float(np.clip(_DOA_CENTER - angle, -_MAX_BODY_YAW, _MAX_BODY_YAW))
-        if abs(yaw - self._yaw) < _DOA_DEADBAND:
-            return
-        self._yaw = yaw
-        self._mini.set_target_body_yaw(yaw)
-        logger.debug("setting body yaw", angle=angle, yaw=yaw)
-
-    def _play(self, move: str) -> None:
-        library = self._libraries.get(move)
-        if library is None:
-            logger.warning("unknown move", move=move)
-            return
-
-        head = self._mini.get_current_head_pose()
-        antennas = self._mini.get_present_antenna_joint_positions()
-        recorded = library.get(move)
-        logger.info("playing move", move=move)
-        self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
-        self._mini.goto_target(head, antennas)
+type _Command = _Wake | _Sleep | _Think | _Acknowledge | _Speak | _Play
 
 
 @dataclass(frozen=True)
@@ -197,9 +46,15 @@ class _Think:
 
 
 @dataclass(frozen=True)
-class _Look:
-    span_name: ClassVar[str] = "motion look"
-    angle: float
+class _Acknowledge:
+    span_name: ClassVar[str] = "motion acknowledge"
+    on: bool
+
+
+@dataclass(frozen=True)
+class _Speak:
+    span_name: ClassVar[str] = "motion speak"
+    on: bool
 
 
 @dataclass(frozen=True)
@@ -215,25 +70,161 @@ class _QueuedCommand:
     enqueued_at: float = field(default_factory=time.monotonic)
 
 
-# Distances in meters, angles in degrees, frequencies in Hz.
-@dataclass(frozen=True)
-class _Idle(Move):
-    z: float
-    z_swing: float
-    z_hz: float
-    pitch: float
-    sway: float
-    sway_hz: float
+class ReachyMotionDevice(MotionDevice):
+    def __init__(self, mini: ReachyMini, libraries: Sequence[RecordedMoves]) -> None:
+        self._mini = mini
+        self._libraries = {move: library for library in libraries for move in library.list_moves()}
+        logger.info("registered moves", moves=len(self._libraries))
+
+        self._commands_queue: Queue[_QueuedCommand] = Queue()
+        self._speaker_directions: Queue[SpeakerDirection] = Queue()
+        self._stopped = threading.Event()
+        self._awake = False
+        self._animation = Animation()
+
+        mini.enable_motors()
+        self._worker = threading.Thread(target=self._run, daemon=True)
+        self._worker.start()
+
+    @classmethod
+    def for_robot(cls, mini: ReachyMini) -> Self:
+        return cls(mini, [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)])
 
     @property
-    def duration(self) -> float:
-        return float("inf")
+    def moves(self) -> Sequence[str]:
+        return tuple(self._libraries)
 
-    def evaluate(self, t: float) -> tuple[NDArray[np.float64], NDArray[np.float64], None]:
-        z = self.z + self.z_swing * np.sin(2 * np.pi * self.z_hz * t)
-        sway = np.deg2rad(self.sway) * np.sin(2 * np.pi * self.sway_hz * t)
-        return create_head_pose(z=z, pitch=self.pitch), np.array([sway, -sway]), None
+    def wake(self) -> None:
+        self._enqueue(_Wake())
 
+    def sleep(self) -> None:
+        self._enqueue(_Sleep())
 
-_BREATHING = _Idle(z=0.02, z_swing=0.02, z_hz=0.1, pitch=0.0, sway=10.0, sway_hz=0.5)
-_THINKING = _Idle(z=0.02, z_swing=0.02, z_hz=0.1, pitch=0.0, sway=25.0, sway_hz=1.2)
+    def thinking(self) -> None:
+        self._enqueue(_Think(on=True))
+
+    def stop_thinking(self) -> None:
+        self._enqueue(_Think(on=False))
+
+    def acknowledging(self) -> None:
+        self._enqueue(_Acknowledge(on=True))
+
+    def stop_acknowledging(self) -> None:
+        self._enqueue(_Acknowledge(on=False))
+
+    def speaking(self) -> None:
+        self._enqueue(_Speak(on=True))
+
+    def stop_speaking(self) -> None:
+        self._enqueue(_Speak(on=False))
+
+    def track_speaker(self, doa: Doa) -> None:
+        self._speaker_directions.put(SpeakerDirection.from_doa(doa))
+
+    def play(self, move: str) -> None:
+        self._enqueue(_Play(move=move))
+
+    def close(self) -> None:
+        self._stopped.set()
+        self._worker.join(_JOIN_TIMEOUT)
+        if self._worker.is_alive():
+            logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
+        # The worker sleeps before exiting; disabling here is the fallback for a hang past the join.
+        self._mini.disable_motors()
+
+    def _run(self) -> None:
+        ticked_at = time.monotonic()
+        while True:
+            until_tick = ticked_at + _TICK_SECONDS - time.monotonic()
+            try:
+                queued = self._commands_queue.get(timeout=max(until_tick, 0))
+            except Empty:
+                if self._stopped.is_set():
+                    break
+                now = time.monotonic()
+                try:
+                    self._tick(now, elapsed=now - ticked_at)
+                except Exception:
+                    logger.exception("motion animation failed")
+                ticked_at = now
+                continue
+            if self._stopped.is_set():
+                continue
+            started = time.monotonic()
+            self._execute(queued)
+            # A command owns the robot while it runs, so the animation stands still meanwhile.
+            ticked_at += time.monotonic() - started
+        self._execute(_QueuedCommand(_Sleep()))
+
+    def _enqueue(self, command: _Command) -> None:
+        if self._stopped.is_set():
+            logger.debug("motion command dropped after close", command=command)
+            return
+        self._commands_queue.put(_QueuedCommand(command))
+
+    def _execute(self, queued: "_QueuedCommand") -> None:
+        command = queued.command
+        with tracer.start_as_current_span(
+            command.span_name,
+            context=queued.context,
+            attributes={"ricky.motion.queue_seconds": time.monotonic() - queued.enqueued_at},
+            record_exception=False,
+            set_status_on_exception=False,
+        ) as span:
+            try:
+                self._handle_command(command)
+            except Exception as error:
+                fail_span(span, error)
+                logger.exception("motion command failed", command=command)
+
+    def _handle_command(self, command: _Command) -> None:
+        match command:
+            case _Wake():
+                logger.info("waking up")
+                self._awake = True
+                self._mini.wake_up()
+                self._mini.enable_wobbling()
+                # wake_up and goto_sleep both bring the body back to zero yaw.
+                self._animation.reset_pose()
+            case _Sleep() if self._awake:
+                logger.info("going to sleep")
+                self._awake = False
+                self._animation.reset_pose()
+                self._mini.disable_wobbling()
+                self._mini.goto_sleep()
+            case _Think(on=on):
+                logger.info("toggled thinking", on=on)
+                self._animation.think(on)
+            case _Acknowledge(on=on):
+                logger.info("toggled acknowledging", on=on)
+                self._animation.acknowledge(on)
+            case _Speak(on=on):
+                logger.info("toggled speaking", on=on)
+                self._animation.speak(on)
+            case _Play(move=move) if self._awake:
+                self._play(move)
+            case _:
+                logger.debug("motion command ignored while asleep", command=command)
+
+    def _tick(self, now: float, elapsed: float) -> None:
+        while not self._speaker_directions.empty():
+            direction = self._speaker_directions.get_nowait()
+            if self._awake:
+                self._animation.track_speaker_direction(direction, now)
+        if self._awake:
+            target = self._animation.tick(elapsed)
+            self._mini.set_target(
+                head=target.head, antennas=target.antennas, body_yaw=target.body_yaw
+            )
+
+    def _play(self, move: str) -> None:
+        library = self._libraries.get(move)
+        if library is None:
+            logger.warning("unknown move", move=move)
+            return
+
+        pose = self._animation.pose
+        recorded = library.get(move)
+        logger.info("playing move", move=move)
+        self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
+        self._mini.goto_target(pose.head, pose.antennas, body_yaw=pose.body_yaw)
