@@ -9,7 +9,7 @@ from ricky.config import VoiceConfig
 from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from ricky.llm.types import TextDelta, ToolCall
 from ricky.robot import PCM
-from tests.fakes import FakeAudioDevice, FakeTextToSpeech
+from tests.fakes import FakeAudioDevice, FakeMotionDevice, FakeTextToSpeech
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
@@ -28,9 +28,29 @@ class FailingTextToSpeech(FakeTextToSpeech):
         raise RuntimeError("tts is down")
 
 
+class SecondSentenceFailingTextToSpeech(FakeTextToSpeech):
+    async def _attempt(self, text: str) -> PCM:
+        if text == SECOND:
+            raise RuntimeError("tts is down")
+        return await super()._attempt(text)
+
+
+class SpeakingRecorder(FakeMotionDevice):
+    def __init__(self, audio: FakeAudioDevice) -> None:
+        super().__init__()
+        self._audio = audio
+        self.cues: list[tuple[str, int]] = []
+
+    def speaking(self) -> None:
+        self.cues.append(("speaking", len(self._audio.played)))
+
+    def stop_speaking(self) -> None:
+        self.cues.append(("stop speaking", len(self._audio.played)))
+
+
 def speech_renderer(tts: FakeTextToSpeech, audio: FakeAudioDevice) -> SpeechRenderer:
     config_store = build_config_store()
-    return SpeechRenderer(tts, audio, config_store.voice)
+    return SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
 
 
 def sentences(text: str) -> list[str]:
@@ -51,7 +71,7 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 ) -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
     config_store = build_config_store(voice=VoiceConfig(speech_volume_boost=boost))
-    renderer = SpeechRenderer(tts, audio, config_store.voice)
+    renderer = SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
 
@@ -61,7 +81,7 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 async def test_an_applied_edit_reaches_a_running_renderer() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
     config_store = build_config_store()
-    renderer = SpeechRenderer(tts, audio, config_store.voice)
+    renderer = SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
     config_store.apply({"voice.speech_volume_boost": 2.0, "voice.speech_speed": 2.0})
@@ -79,6 +99,66 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
 
     assert tts.synthesized == [FIRST, SECOND]
     assert [len(pcm) for pcm in audio.played] == [len(FIRST), len(SECOND)]
+
+
+async def test_speaking_starts_with_the_first_played_sentence_and_ends_with_the_turn() -> None:
+    audio = FakeAudioDevice()
+    motion = SpeakingRecorder(audio)
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().voice, motion)
+
+    await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+
+    assert motion.cues == [("speaking", 1), ("stop speaking", 2)]
+
+
+async def test_speaking_is_not_reported_without_a_spoken_sentence() -> None:
+    audio = FakeAudioDevice()
+    motion = SpeakingRecorder(audio)
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().voice, motion)
+
+    await renderer.render(stream([]))
+
+    assert motion.cues == []
+
+
+@pytest.mark.parametrize(
+    ("tts", "cues"),
+    [
+        pytest.param(FailingTextToSpeech(), [], id="before-any-audio"),
+        pytest.param(
+            SecondSentenceFailingTextToSpeech(),
+            [("speaking", 1), ("stop speaking", 1)],
+            id="after-the-first-sentence",
+        ),
+    ],
+)
+async def test_a_failed_synthesis_stops_speaking_only_once_it_started(
+    tts: FakeTextToSpeech, cues: list[tuple[str, int]]
+) -> None:
+    audio = FakeAudioDevice()
+    motion = SpeakingRecorder(audio)
+    renderer = SpeechRenderer(tts, audio, build_config_store().voice, motion)
+
+    with pytest.raises(RuntimeError, match="tts is down"):
+        await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+
+    assert motion.cues == cues
+
+
+async def test_cancellation_stops_speaking() -> None:
+    audio = FakeAudioDevice()
+    motion = SpeakingRecorder(audio)
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().voice, motion)
+    gate = asyncio.Event()
+    events = [TextDelta(content=f"{FIRST} ")]
+
+    task = asyncio.create_task(renderer.render(gated_stream(events, gate)))
+    await until(lambda: len(audio.played) == 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert motion.cues == [("speaking", 1), ("stop speaking", 1)]
 
 
 async def test_speaks_before_the_model_has_finished() -> None:

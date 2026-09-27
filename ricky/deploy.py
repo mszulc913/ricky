@@ -359,7 +359,7 @@ def _install_sources(host: Host, sources: Sequence[Path]) -> None:
     host.sync(sources, _INSTALL_ROOT, owner=_SERVICE_USER)
     logger.info("installing dependencies", venv=str(_VENV))
     host.run(
-        [str(_UV), "sync", "--frozen", "--project", str(_INSTALL_ROOT)],
+        [str(_UV), "sync", "--frozen", "--no-dev", "--project", str(_INSTALL_ROOT)],
         user=_SERVICE_USER,
         env={"UV_PROJECT_ENVIRONMENT": str(_VENV)},
     )

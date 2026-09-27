@@ -12,7 +12,7 @@ from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
-from ricky.robot import PCM, Audio, AudioDevice, AudioFrame, MotionDevice
+from ricky.robot import PCM, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
@@ -24,13 +24,13 @@ SAMPLE_RATE = 16_000
 FRAME_SECONDS = CHUNK_SAMPLES / SAMPLE_RATE
 
 
-def silence_frame(doa: float | None = None) -> AudioFrame:
+def silence_frame(doa: Doa | None = None) -> AudioFrame:
     return AudioFrame(
         pcm=np.zeros(CHUNK_SAMPLES, dtype=np.float32), sample_rate=SAMPLE_RATE, doa=doa
     )
 
 
-def speech_frame(doa: float | None = None) -> AudioFrame:
+def speech_frame(doa: Doa | None = None) -> AudioFrame:
     return AudioFrame(
         pcm=np.full(CHUNK_SAMPLES, 0.5, dtype=np.float32), sample_rate=SAMPLE_RATE, doa=doa
     )
@@ -81,9 +81,11 @@ class FakeMotionDevice(MotionDevice):
         self._moves = tuple(moves)
         self.awake = False
         self.is_thinking = False
+        self.is_acknowledging = False
+        self.is_speaking = False
         self.closed = False
         self.played: list[str] = []
-        self.looks: list[tuple[float, SpanContext]] = []
+        self.doas: list[Doa] = []
         self.sleeps: list[SpanContext] = []
 
     @property
@@ -103,8 +105,20 @@ class FakeMotionDevice(MotionDevice):
     def stop_thinking(self) -> None:
         self.is_thinking = False
 
-    def look_towards(self, angle: float) -> None:
-        self.looks.append((angle, trace.get_current_span().get_span_context()))
+    def acknowledging(self) -> None:
+        self.is_acknowledging = True
+
+    def stop_acknowledging(self) -> None:
+        self.is_acknowledging = False
+
+    def speaking(self) -> None:
+        self.is_speaking = True
+
+    def stop_speaking(self) -> None:
+        self.is_speaking = False
+
+    def track_speaker(self, doa: Doa) -> None:
+        self.doas.append(doa)
 
     def play(self, move: str) -> None:
         self.played.append(move)

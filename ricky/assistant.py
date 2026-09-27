@@ -102,7 +102,7 @@ def _build_renderer(
 ) -> Renderer:
     speech = []
     if voice_io is not None:
-        speech.append(SpeechRenderer(voice_io.tts, voice_io.audio, config))
+        speech.append(SpeechRenderer(voice_io.tts, voice_io.audio, config, motion))
     return BroadcastRenderer([*speech, MotionRenderer(motion)])
 
 

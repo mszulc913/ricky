@@ -6,16 +6,15 @@ from queue import Empty, Queue
 from typing import ClassVar, Self
 
 import numpy as np
-from numpy.typing import NDArray
 from opentelemetry import trace
 from opentelemetry.context import Context, get_current
 from reachy_mini import ReachyMini
-from reachy_mini.motion.move import Move
 from reachy_mini.motion.recorded_move import RecordedMoves
 from reachy_mini.utils import create_head_pose
 
 from ricky.logging import get_logger
-from ricky.robot import MotionDevice
+from ricky.robot import Doa, MotionDevice
+from ricky.robot.reachy.speaker import Side, SpeakerTracker
 from ricky.tracing import fail_span
 
 logger = get_logger()
@@ -24,35 +23,51 @@ tracer = trace.get_tracer(__name__)
 EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
 
-_TICK = 0.01
+_TICK_SECONDS = 1 / 30
 _JOIN_TIMEOUT = 5.0
-_DOA_CENTER = np.pi / 2
-_DOA_DEADBAND = np.deg2rad(5)
-_MAX_BODY_YAW = np.deg2rad(60)
 
-type _Command = _Wake | _Sleep | _Think | _Look | _Play
+_DOA_MAX_AGE_SECONDS = 0.5
+_MAX_BODY_YAW = np.deg2rad(90)
+_BODY_YAW_SPEED = np.deg2rad(45)
+_BODY_YAW_STEP = np.deg2rad(45)
+
+
+type _Command = _Wake | _Sleep | _Think | _Acknowledge | _Speak | _Play
 
 
 class ReachyMotionDevice(MotionDevice):
-    def __init__(self, mini: ReachyMini, libraries: Sequence[RecordedMoves]) -> None:
+    def __init__(
+        self, mini: ReachyMini, libraries: Sequence[RecordedMoves], tracker: SpeakerTracker
+    ) -> None:
         self._mini = mini
         self._libraries = {move: library for library in libraries for move in library.list_moves()}
         logger.info("registered moves", moves=len(self._libraries))
 
         self._commands_queue: Queue[_QueuedCommand] = Queue()
+        self._speaker_samples: Queue[_SpeakerSample] = Queue()
         self._stopped = threading.Event()
         self._awake = False
-        self._idle: _Idle | None = None
-        self._idle_since = 0.0
-        self._yaw = 0.0
+        self._thinking = False
+        self._acknowledging = False
+        self._speaking = False
+        self._sway_phase = 0.0
+        self._breath_phase = 0.0
+        self._sway_amplitude = _CALM.amplitude
+        self._tracker = tracker
+        self._body_yaw = 0.0
+        self._body_yaw_target = 0.0
 
         mini.enable_motors()
         self._worker = threading.Thread(target=self._run, daemon=True)
         self._worker.start()
 
     @classmethod
-    def from_datasets(cls, mini: ReachyMini) -> Self:
-        return cls(mini, [RecordedMoves(EMOTIONS_DATASET), RecordedMoves(DANCES_DATASET)])
+    def for_robot(cls, mini: ReachyMini) -> Self:
+        return cls(
+            mini,
+            [RecordedMoves(EMOTIONS_DATASET), RecordedMoves(DANCES_DATASET)],
+            SpeakerTracker(),
+        )
 
     @property
     def moves(self) -> Sequence[str]:
@@ -70,8 +85,32 @@ class ReachyMotionDevice(MotionDevice):
     def stop_thinking(self) -> None:
         self._enqueue(_Think(on=False))
 
-    def look_towards(self, angle: float) -> None:
-        self._enqueue(_Look(angle=angle))
+    def acknowledging(self) -> None:
+        self._enqueue(_Acknowledge(on=True))
+
+    def stop_acknowledging(self) -> None:
+        self._enqueue(_Acknowledge(on=False))
+
+    def speaking(self) -> None:
+        self._enqueue(_Speak(on=True))
+
+    def stop_speaking(self) -> None:
+        self._enqueue(_Speak(on=False))
+
+    def track_speaker(self, doa: Doa) -> None:
+        try:
+            head_pose = self._mini.get_current_head_pose()
+        except AssertionError:
+            # The SDK asserts until the daemon has sent its first state message.
+            logger.debug("doa dropped before the robot state arrived")
+            return
+        head_yaw = np.arctan2(head_pose[1, 0], head_pose[0, 0])
+        # The microphones sit in the head.
+        speaker_yaw_from_head = np.pi / 2 - doa.angle
+        speaker_yaw_from_base = float(head_yaw + speaker_yaw_from_head)
+        self._speaker_samples.put(
+            _SpeakerSample(yaw_from_base=speaker_yaw_from_base, measured_at=doa.measured_at)
+        )
 
     def play(self, move: str) -> None:
         self._enqueue(_Play(move=move))
@@ -87,12 +126,12 @@ class ReachyMotionDevice(MotionDevice):
     def _run(self) -> None:
         while True:
             try:
-                queued = self._commands_queue.get(timeout=_TICK)
+                queued = self._commands_queue.get(timeout=_TICK_SECONDS)
             except Empty:
                 if self._stopped.is_set():
                     break
                 try:
-                    self._animate()
+                    self._tick()
                 except Exception:
                     logger.exception("motion animation failed")
                 continue
@@ -117,54 +156,119 @@ class ReachyMotionDevice(MotionDevice):
             set_status_on_exception=False,
         ) as span:
             try:
-                self._handle(command)
+                self._handle_command(command)
             except Exception as error:
                 fail_span(span, error)
                 logger.exception("motion command failed", command=command)
 
-    def _handle(self, command: _Command) -> None:
+    def _handle_command(self, command: _Command) -> None:
         match command:
             case _Wake():
                 logger.info("waking up")
                 self._awake = True
                 self._mini.wake_up()
                 self._mini.enable_wobbling()
-                self._start_idle(_BREATHING)
+                self._reset_pose()
             case _Sleep() if self._awake:
                 logger.info("going to sleep")
                 self._awake = False
-                self._start_idle(None)
+                self._reset_pose()
                 self._mini.disable_wobbling()
-                self._mini.set_target_body_yaw(0.0)
                 self._mini.goto_sleep()
-            case _Think(on=on) if self._awake:
+            case _Think(on=on):
                 logger.info("toggled thinking", on=on)
-                self._start_idle(_THINKING if on else _BREATHING)
-            case _Look(angle=angle) if self._awake:
-                self._look(angle)
+                self._thinking = on
+            case _Acknowledge(on=on):
+                logger.info("toggled acknowledging", on=on)
+                self._acknowledging = on
+            case _Speak(on=on):
+                logger.info("toggled speaking", on=on)
+                self._speaking = on
+                if on:
+                    self._acknowledging = False
             case _Play(move=move) if self._awake:
                 self._play(move)
             case _:
                 logger.debug("motion command ignored while asleep", command=command)
 
+    def _reset_pose(self) -> None:
+        self._thinking = False
+        self._acknowledging = False
+        self._speaking = False
+        self._sway_phase = 0.0
+        self._breath_phase = 0.0
+        self._sway_amplitude = _CALM.amplitude
+        # wake_up and goto_sleep both bring the body back to zero yaw.
+        self._body_yaw = 0.0
+        self._body_yaw_target = 0.0
+        self._tracker.reset()
+
+    def _tick(self) -> None:
+        self._follow_speaker(time.monotonic())
+        if self._awake:
+            self._animate()
+
+    def _follow_speaker(self, now: float) -> None:
+        while True:
+            try:
+                sample = self._speaker_samples.get_nowait()
+            except Empty:
+                return
+            if (
+                not self._awake
+                or self._speaking
+                or self._body_yaw != self._body_yaw_target  # moving
+                or now - sample.measured_at > _DOA_MAX_AGE_SECONDS  # expired yaw read
+            ):
+                continue
+            # The body joint lags its target, so the speaker is placed against where the body goes.
+            speaker_yaw = sample.yaw_from_base - self._body_yaw_target
+            logger.debug(
+                "doa",
+                speaker_yaw_degrees=float(np.degrees(speaker_yaw)),
+                body_yaw_degrees=float(np.degrees(self._body_yaw)),
+            )
+            side = self._tracker.vote(speaker_yaw, sample.measured_at)
+            if side is None:
+                continue
+            step = _BODY_YAW_STEP if side is Side.LEFT else -_BODY_YAW_STEP
+            self._body_yaw_target = float(
+                np.clip(self._body_yaw_target + step, -_MAX_BODY_YAW, _MAX_BODY_YAW)
+            )
+            logger.info(
+                "turning towards the speaker",
+                side=side.name,
+                target_degrees=float(np.degrees(self._body_yaw_target)),
+            )
+
     def _animate(self) -> None:
-        if self._idle is None:
-            return
-        head, antennas, _ = self._idle.evaluate(time.monotonic() - self._idle_since)
-        self._mini.set_target_head_pose(head)
-        self._mini.set_target_antenna_joint_positions(list(antennas))
+        target = self._target_sway()
+        self._sway_phase += 2 * np.pi * target.hz * _TICK_SECONDS
+        self._sway_amplitude = _move_towards(
+            self._sway_amplitude, target.amplitude, _SWAY_RAMP_PER_SECOND * _TICK_SECONDS
+        )
+        sway = float(np.deg2rad(self._sway_amplitude) * np.sin(self._sway_phase))
+        antennas = [sway, -sway]
 
-    def _start_idle(self, idle: "_Idle | None") -> None:
-        self._idle = idle
-        self._idle_since = time.monotonic()
-
-    def _look(self, angle: float) -> None:
-        yaw = float(np.clip(_DOA_CENTER - angle, -_MAX_BODY_YAW, _MAX_BODY_YAW))
-        if abs(yaw - self._yaw) < _DOA_DEADBAND:
+        if self._speaking:
+            # The speech wobble owns the head while the robot speaks.
+            self._mini.set_target(antennas=antennas)
             return
-        self._yaw = yaw
-        self._mini.set_target_body_yaw(yaw)
-        logger.debug("setting body yaw", angle=angle, yaw=yaw)
+
+        self._breath_phase += 2 * np.pi * _BREATH_Z_HZ * _TICK_SECONDS
+        self._body_yaw = _move_towards(
+            self._body_yaw, self._body_yaw_target, _BODY_YAW_SPEED * _TICK_SECONDS
+        )
+        z = _BREATH_Z - _BREATH_Z_SWING * np.cos(self._breath_phase)
+        head = create_head_pose(z=z, yaw=np.rad2deg(self._body_yaw))
+        self._mini.set_target(head=head, antennas=antennas, body_yaw=self._body_yaw)
+
+    def _target_sway(self) -> "_Sway":
+        if self._thinking:
+            return _THINKING
+        if self._acknowledging:
+            return _ACKNOWLEDGING
+        return _CALM
 
     def _play(self, move: str) -> None:
         library = self._libraries.get(move)
@@ -177,7 +281,21 @@ class ReachyMotionDevice(MotionDevice):
         recorded = library.get(move)
         logger.info("playing move", move=move)
         self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
-        self._mini.goto_target(head, antennas)
+        self._mini.goto_target(head, antennas, body_yaw=self._body_yaw)
+
+
+def _move_towards(current: float, target: float, max_step: float) -> float:
+    # Return the target itself: a turn is over only once body_yaw equals its target exactly.
+    if abs(target - current) <= max_step:
+        return target
+    step = max_step if target > current else -max_step
+    return current + step
+
+
+@dataclass(frozen=True)
+class _SpeakerSample:
+    yaw_from_base: float
+    measured_at: float
 
 
 @dataclass(frozen=True)
@@ -197,9 +315,15 @@ class _Think:
 
 
 @dataclass(frozen=True)
-class _Look:
-    span_name: ClassVar[str] = "motion look"
-    angle: float
+class _Acknowledge:
+    span_name: ClassVar[str] = "motion acknowledge"
+    on: bool
+
+
+@dataclass(frozen=True)
+class _Speak:
+    span_name: ClassVar[str] = "motion speak"
+    on: bool
 
 
 @dataclass(frozen=True)
@@ -216,24 +340,18 @@ class _QueuedCommand:
 
 
 # Distances in meters, angles in degrees, frequencies in Hz.
+_BREATH_Z = 0.0075
+_BREATH_Z_SWING = 0.0075
+_BREATH_Z_HZ = 0.1
+_SWAY_RAMP_PER_SECOND = 60.0
+
+
 @dataclass(frozen=True)
-class _Idle(Move):
-    z: float
-    z_swing: float
-    z_hz: float
-    pitch: float
-    sway: float
-    sway_hz: float
-
-    @property
-    def duration(self) -> float:
-        return float("inf")
-
-    def evaluate(self, t: float) -> tuple[NDArray[np.float64], NDArray[np.float64], None]:
-        z = self.z + self.z_swing * np.sin(2 * np.pi * self.z_hz * t)
-        sway = np.deg2rad(self.sway) * np.sin(2 * np.pi * self.sway_hz * t)
-        return create_head_pose(z=z, pitch=self.pitch), np.array([sway, -sway]), None
+class _Sway:
+    amplitude: float
+    hz: float
 
 
-_BREATHING = _Idle(z=0.02, z_swing=0.02, z_hz=0.1, pitch=0.0, sway=10.0, sway_hz=0.5)
-_THINKING = _Idle(z=0.02, z_swing=0.02, z_hz=0.1, pitch=0.0, sway=25.0, sway_hz=1.2)
+_CALM = _Sway(amplitude=10.0, hz=0.5)
+_ACKNOWLEDGING = _Sway(amplitude=20.0, hz=0.8)
+_THINKING = _Sway(amplitude=25.0, hz=1.2)

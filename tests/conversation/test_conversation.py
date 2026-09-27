@@ -173,6 +173,48 @@ async def test_submit_runs_agent_turn_and_returns_to_listening() -> None:
     await harness.conversation.aclose()
 
 
+async def test_acknowledging_lasts_until_the_turn_ends() -> None:
+    release = asyncio.Event()
+    harness = build(blockers=[release])
+
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    acknowledging_while_rendering = harness.motion.is_acknowledging
+    release.set()
+    await harness.conversation.wait_until_responded()
+
+    assert acknowledging_while_rendering
+    assert not harness.motion.is_acknowledging
+
+    await harness.conversation.aclose()
+
+
+async def test_an_interrupted_turn_stops_acknowledging() -> None:
+    harness = build(blockers=[asyncio.Event()])
+
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.interrupt()
+    await until(lambda: not harness.motion.is_acknowledging)
+
+    assert harness.renderer.calls == ["start", "cancelled"]
+
+    await harness.conversation.aclose()
+
+
+async def test_a_submission_that_cuts_off_a_turn_keeps_its_own_acknowledgement() -> None:
+    harness = build(blockers=[asyncio.Event(), asyncio.Event()])
+
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.submit("actually, wait")
+    await until(lambda: harness.renderer.calls == ["start", "cancelled", "start"])
+
+    assert harness.motion.is_acknowledging
+
+    await harness.conversation.aclose()
+
+
 async def test_state_is_responding_while_render_in_flight() -> None:
     release = asyncio.Event()
     harness = build(blockers=[release])

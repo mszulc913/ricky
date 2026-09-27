@@ -1,13 +1,14 @@
 import asyncio
 import re
-from collections.abc import AsyncIterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterable, Iterator
+from contextlib import aclosing
 
 from opentelemetry import trace
 
 from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, TurnEvent
-from ricky.robot import AudioDevice
+from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.effects import apply_effects
 from ricky.voice.tts import TextToSpeech
 
@@ -23,25 +24,33 @@ _LOOKAHEAD_SECONDS = 3.0
 
 class SpeechRenderer(Renderer):
     def __init__(
-        self, tts: TextToSpeech, audio: AudioDevice, config: ConfigView[VoiceConfig]
+        self,
+        tts: TextToSpeech,
+        audio: AudioDevice,
+        config: ConfigView[VoiceConfig],
+        motion: MotionDevice,
     ) -> None:
         self._tts = tts
         self._audio = audio
         self._config = config
+        self._motion = motion
 
     async def render(self, events: AsyncIterable[TurnEvent]) -> None:
-        sentences = _SentenceBuffer()
+        speaking = False
         try:
-            async for event in events:
-                if isinstance(event, TextDelta):
-                    for sentence in sentences.feed(event.content):
-                        await self._speak(sentence)
-            if tail := sentences.drain():
-                await self._speak(tail)
+            async with aclosing(_sentences(events)) as sentences:
+                async for sentence in sentences:
+                    await self._speak(sentence)
+                    if not speaking:
+                        self._motion.speaking()
+                        speaking = True
             await self._audio.wait_until_drained()
         except BaseException:
             self._audio.stop()
             raise
+        finally:
+            if speaking:
+                self._motion.stop_speaking()
 
     async def _speak(self, sentence: str) -> None:
         with tracer.start_as_current_span(
@@ -57,6 +66,16 @@ class SpeechRenderer(Renderer):
                 volume_boost=config.speech_volume_boost,
             )
             self._audio.play(shaped)
+
+
+async def _sentences(events: AsyncIterable[TurnEvent]) -> AsyncGenerator[str]:
+    buffer = _SentenceBuffer()
+    async for event in events:
+        if isinstance(event, TextDelta):
+            for sentence in buffer.feed(event.content):
+                yield sentence
+    if tail := buffer.drain():
+        yield tail
 
 
 class _SentenceBuffer:

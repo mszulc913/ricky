@@ -133,6 +133,14 @@ class Conversation:
         if draining is not None:
             await draining
 
+        # After the drain, so the interrupted turn stops its cues before this one starts.
+        self._motion.acknowledging()
+        try:
+            await self._run_turn(text)
+        finally:
+            self._motion.stop_acknowledging()
+
+    async def _run_turn(self, text: str) -> None:
         attributes = {"ricky.turn.request": text}
         with tracer.start_as_current_span(
             "turn", kind=SpanKind.CONSUMER, attributes=attributes

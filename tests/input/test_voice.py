@@ -10,7 +10,7 @@ from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 from ricky.config import VoiceConfig, WakeArchiveConfig
 from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
-from ricky.robot import AudioFrame
+from ricky.robot import AudioFrame, Doa
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.wake_archive import WakeArchive
 from ricky.voice.wake_words import WakeWords
@@ -49,7 +49,6 @@ SILENCE = (SILENCE_FRAMES - 0.5) * FRAME_SECONDS
 BARGE_IN = (BARGE_IN_FRAMES - 0.5) * FRAME_SECONDS
 MAX_UTTERANCE = (MAX_UTTERANCE_FRAMES - 0.5) * FRAME_SECONDS
 PHRASES = ["hey ricky"]
-STALE_ANGLE = 0.7
 
 
 @dataclass
@@ -130,8 +129,8 @@ class StalledSpeechToText(FakeSpeechToText):
 
 
 class StuckMotionDevice(FakeMotionDevice):
-    def look_towards(self, angle: float) -> None:  # noqa: ARG002
-        raise RuntimeError("head stuck")
+    def track_speaker(self, doa: Doa) -> None:  # noqa: ARG002
+        raise RuntimeError("motion stuck")
 
 
 class ExpiredConversation(FakeConversation):
@@ -266,22 +265,20 @@ async def test_speech_keeps_the_session_alive() -> None:
     )
 
 
-@pytest.mark.parametrize("doa", [0.0, 1.5, 3.0])
-async def test_the_head_turns_towards_the_frame_that_opened_the_recording(doa: float) -> None:
-    frames = [silence_frame(doa=STALE_ANGLE)] * 4 + [speech_frame(doa=doa)] * 2
+async def test_each_direction_heard_in_speech_is_tracked_once() -> None:
+    first, second = Doa(angle=1.5, measured_at=0.1), Doa(angle=1.6, measured_at=0.2)
+    frames = [
+        silence_frame(doa=Doa(angle=0.7, measured_at=0.0)),
+        speech_frame(doa=first),
+        speech_frame(doa=first),
+        speech_frame(),
+        speech_frame(doa=second),
+    ]
     harness = build(frames=frames, transcripts=["hey ricky go"])
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert [angle for angle, _ in harness.motion.looks] == [doa]
-
-
-async def test_the_head_does_not_move_without_a_direction() -> None:
-    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
-
-    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
-
-    assert harness.motion.looks == []
+    assert harness.motion.doas == [first, second]
 
 
 async def test_sustained_speech_interrupts_a_response() -> None:
@@ -407,7 +404,7 @@ async def test_every_attempt_to_wake_is_archived(
     remainder: str,
     interactions: Interactions,
 ) -> None:
-    doa = 1.5
+    doa = Doa(angle=1.5, measured_at=0.0)
     harness = build(
         frames=[speech_frame(doa=doa)] * 3, transcripts=[transcript], archive_enabled=True
     )
@@ -422,7 +419,7 @@ async def test_every_attempt_to_wake_is_archived(
         "transcript": transcript,
         "detected": detected,
         "remainder": remainder,
-        "doa": doa,
+        "doa": doa.angle,
         "trace_id": format_trace_id(utterance.context.trace_id),
     }
     assert harness.conversation.interactions == interactions
@@ -494,13 +491,11 @@ async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> 
 
 
 async def test_the_recording_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:
-    doa = 1.5
-    harness = build(frames=[speech_frame(doa=doa)] * 3, transcripts=["hey ricky go"])
+    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     [utterance] = spans_named(otel, "utterance")
-    assert harness.motion.looks == [(doa, utterance.context)]
     assert harness.conversation.keep_alives == [utterance.context] * 2
     assert harness.conversation.submissions == [("go", utterance.context)]
 
@@ -562,11 +557,11 @@ async def test_a_transcription_open_at_shutdown_ends_its_utterance(
     ("frames", "motion", "conversation", "message"),
     [
         pytest.param(
-            [speech_frame(doa=1.5)],
+            [speech_frame(), speech_frame(doa=Doa(angle=1.5, measured_at=0.0))],
             StuckMotionDevice(),
             FakeConversation(ConversationState.LISTENING),
-            "head stuck",
-            id="on-speech-start",
+            "motion stuck",
+            id="on-a-direction",
         ),
         pytest.param(
             [speech_frame()] * 2,

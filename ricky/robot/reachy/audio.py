@@ -5,7 +5,7 @@ import numpy as np
 from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
-from ricky.robot import Audio, AudioDevice, AudioFrame
+from ricky.robot import Audio, AudioDevice, AudioFrame, Doa
 from ricky.robot.playback import PlaybackClock
 
 logger = get_logger()
@@ -34,7 +34,7 @@ class ReachyAudioDevice(AudioDevice):
         self._capture_rate = capture_rate
         self._frame_samples = capture_rate * FRAME_MILLISECONDS // 1000
         self._pending = np.zeros(0, dtype=np.float32)
-        self._doa: float | None = None
+        self._doa: Doa | None = None
         self._doa_read_at = 0.0
         self._playback = PlaybackClock()
         self._closed = False
@@ -98,10 +98,13 @@ class ReachyAudioDevice(AudioDevice):
             logger.info("microphone recovered", stalled_for=time.monotonic() - started)
 
     def _read_doa(self) -> None:
-        if time.monotonic() - self._doa_read_at < _DOA_INTERVAL:
+        now = time.monotonic()
+        if now - self._doa_read_at < _DOA_INTERVAL:
             return
-        self._doa_read_at = time.monotonic()
+        self._doa_read_at = now
 
         match self._mini.media.get_DoA():
             case (angle, True):
-                self._doa = angle
+                self._doa = Doa(angle=angle, measured_at=now)
+            case _:
+                self._doa = None

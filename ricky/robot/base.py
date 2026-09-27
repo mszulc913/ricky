@@ -20,9 +20,15 @@ class Audio:
 
 
 @dataclass(frozen=True)
-class AudioFrame(Audio):
+class Doa:
     # 0 is hard left, pi/2 dead ahead, pi hard right
-    doa: float | None = None
+    angle: float
+    measured_at: float
+
+
+@dataclass(frozen=True)
+class AudioFrame(Audio):
+    doa: Doa | None = None
 
 
 class AudioDevice(ABC):
@@ -95,9 +101,19 @@ class MotionDevice(ABC):
     def stop_thinking(self) -> None: ...
 
     @abstractmethod
-    def look_towards(self, angle: float) -> None:
-        # Takes an AudioFrame.doa angle, in that same frame.
-        ...
+    def acknowledging(self) -> None: ...
+
+    @abstractmethod
+    def stop_acknowledging(self) -> None: ...
+
+    @abstractmethod
+    def speaking(self) -> None: ...
+
+    @abstractmethod
+    def stop_speaking(self) -> None: ...
+
+    @abstractmethod
+    def track_speaker(self, doa: Doa) -> None: ...
 
     @abstractmethod
     def play(self, move: str) -> None: ...
