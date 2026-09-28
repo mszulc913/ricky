@@ -4,6 +4,7 @@ import numpy as np
 from reachy_mini.utils import create_head_pose
 
 from ricky.logging import get_logger
+from ricky.robot import Activity
 from ricky.robot.reachy.speaker_tracking import Side, SpeakerDirection, SpeakerDirectionTracker
 
 logger = get_logger()
@@ -40,9 +41,7 @@ class Target:
 class Animation:
     def __init__(self) -> None:
         self._speaker_direction_tracker = SpeakerDirectionTracker()
-        self._is_thinking = False
-        self._is_acknowledging = False
-        self._is_speaking = False
+        self._active: set[Activity] = set()
         self._sway_amplitude = CALM.amplitude
         self._sway_phase = 0.0
         self._breath_phase = 0.0
@@ -51,9 +50,9 @@ class Animation:
 
     @property
     def sway(self) -> Sway:
-        if self._is_thinking:
+        if self._is_active(Activity.THINKING):
             return THINKING
-        if self._is_acknowledging and not self._is_speaking:
+        if self._is_active(Activity.ACKNOWLEDGING) and not self._is_active(Activity.SPEAKING):
             return ACKNOWLEDGING
         return CALM
 
@@ -65,14 +64,11 @@ class Animation:
     def pose(self) -> Target:
         return Target(head=self._head(), antennas=self._antennas(), body_yaw=self._body_yaw)
 
-    def think(self, on: bool) -> None:
-        self._is_thinking = on
+    def start(self, activity: Activity) -> None:
+        self._active.add(activity)
 
-    def acknowledge(self, on: bool) -> None:
-        self._is_acknowledging = on
-
-    def speak(self, on: bool) -> None:
-        self._is_speaking = on
+    def stop(self, activity: Activity) -> None:
+        self._active.discard(activity)
 
     def reset_pose(self) -> None:
         self._speaker_direction_tracker.reset()
@@ -84,7 +80,7 @@ class Animation:
     def track_speaker_direction(self, direction: SpeakerDirection, now: float) -> None:
         is_turning = self._body_yaw != self._body_yaw_target
         is_expired = now - direction.measured_at > _DOA_MAX_AGE_SECONDS
-        if self._is_speaking or is_turning or is_expired:
+        if self._is_active(Activity.SPEAKING) or is_turning or is_expired:
             return
         yaw_from_body = direction.yaw_from_base - self._body_yaw
         logger.debug(
@@ -115,7 +111,7 @@ class Animation:
             self._sway_amplitude, sway_target.amplitude, _SWAY_AMPLITUDE_SPEED * elapsed
         )
 
-        if self._is_speaking:
+        if self._is_active(Activity.SPEAKING):
             # The speech wobble owns the head while the robot speaks.
             return Target(head=None, antennas=self._antennas(), body_yaw=None)
 
@@ -124,6 +120,9 @@ class Animation:
             self._body_yaw, self._body_yaw_target, _BODY_YAW_SPEED * elapsed
         )
         return self.pose
+
+    def _is_active(self, activity: Activity) -> bool:
+        return activity in self._active
 
     def _antennas(self) -> list[float]:
         sway = float(self._sway_amplitude * np.sin(self._sway_phase))

@@ -2,7 +2,7 @@ from collections.abc import AsyncIterable
 
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall, TurnEvent
-from ricky.robot import MotionDevice
+from ricky.robot import Activity, MotionDevice
 
 
 class MotionRenderer(Renderer):
@@ -10,18 +10,12 @@ class MotionRenderer(Renderer):
         self._motion = motion
 
     async def render(self, events: AsyncIterable[TurnEvent]) -> None:
-        thinking = False
-        try:
+        with self._motion.switch(Activity.THINKING) as thinking:
             async for event in events:
                 match event:
                     case PerformMove(move=move):
                         self._motion.play(move)
-                    case ThinkingDelta() | ToolCall() if not thinking:
-                        self._motion.thinking()
-                        thinking = True
-                    case TextDelta() if thinking:
-                        self._motion.stop_thinking()
-                        thinking = False
-        finally:
-            if thinking:
-                self._motion.stop_thinking()
+                    case ThinkingDelta() | ToolCall():
+                        thinking.on()
+                    case TextDelta():
+                        thinking.off()

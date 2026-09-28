@@ -12,7 +12,7 @@ from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
-from ricky.robot import PCM, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
+from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
@@ -78,11 +78,11 @@ class FakeAudioDevice(AudioDevice):
 
 class FakeMotionDevice(MotionDevice):
     def __init__(self, moves: Sequence[str] = ("nod", "shake", "dance")) -> None:
+        super().__init__()
         self._moves = tuple(moves)
         self.awake = False
-        self.is_thinking = False
-        self.is_acknowledging = False
-        self.is_speaking = False
+        self.activities: set[Activity] = set()
+        self.activity_changes: list[tuple[str, Activity]] = []
         self.closed = False
         self.played: list[str] = []
         self.doas: list[Doa] = []
@@ -99,24 +99,6 @@ class FakeMotionDevice(MotionDevice):
         self.awake = False
         self.sleeps.append(trace.get_current_span().get_span_context())
 
-    def thinking(self) -> None:
-        self.is_thinking = True
-
-    def stop_thinking(self) -> None:
-        self.is_thinking = False
-
-    def acknowledging(self) -> None:
-        self.is_acknowledging = True
-
-    def stop_acknowledging(self) -> None:
-        self.is_acknowledging = False
-
-    def speaking(self) -> None:
-        self.is_speaking = True
-
-    def stop_speaking(self) -> None:
-        self.is_speaking = False
-
     def track_speaker(self, doa: Doa) -> None:
         self.doas.append(doa)
 
@@ -125,6 +107,14 @@ class FakeMotionDevice(MotionDevice):
 
     def close(self) -> None:
         self.closed = True
+
+    def _start(self, activity: Activity) -> None:
+        self.activities.add(activity)
+        self.activity_changes.append(("start", activity))
+
+    def _stop(self, activity: Activity) -> None:
+        self.activities.discard(activity)
+        self.activity_changes.append(("stop", activity))
 
 
 class FakeSpeechToText(SpeechToText):

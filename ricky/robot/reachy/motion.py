@@ -11,7 +11,7 @@ from reachy_mini import ReachyMini
 from reachy_mini.motion.recorded_move import RecordedMoves
 
 from ricky.logging import get_logger
-from ricky.robot import Doa, MotionDevice
+from ricky.robot import Activity, Doa, MotionDevice
 from ricky.robot.reachy.animation import Animation
 from ricky.robot.reachy.speaker_tracking import SpeakerDirection
 from ricky.tracing import fail_span
@@ -26,7 +26,7 @@ _JOIN_TIMEOUT = 5.0
 _TICK_SECONDS = 1 / 30
 
 
-type _Command = _Wake | _Sleep | _Think | _Acknowledge | _Speak | _Play
+type _Command = _Wake | _Sleep | _Start | _Stop | _Play
 
 
 @dataclass(frozen=True)
@@ -40,21 +40,21 @@ class _Sleep:
 
 
 @dataclass(frozen=True)
-class _Think:
-    span_name: ClassVar[str] = "motion think"
-    on: bool
+class _Start:
+    activity: Activity
+
+    @property
+    def span_name(self) -> str:
+        return f"motion start {self.activity.name.lower()}"
 
 
 @dataclass(frozen=True)
-class _Acknowledge:
-    span_name: ClassVar[str] = "motion acknowledge"
-    on: bool
+class _Stop:
+    activity: Activity
 
-
-@dataclass(frozen=True)
-class _Speak:
-    span_name: ClassVar[str] = "motion speak"
-    on: bool
+    @property
+    def span_name(self) -> str:
+        return f"motion stop {self.activity.name.lower()}"
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,7 @@ class _QueuedCommand:
 
 class ReachyMotionDevice(MotionDevice):
     def __init__(self, mini: ReachyMini, libraries: Sequence[RecordedMoves]) -> None:
+        super().__init__()
         self._mini = mini
         self._libraries = {move: library for library in libraries for move in library.list_moves()}
         logger.info("registered moves", moves=len(self._libraries))
@@ -100,24 +101,6 @@ class ReachyMotionDevice(MotionDevice):
     def sleep(self) -> None:
         self._enqueue(_Sleep())
 
-    def thinking(self) -> None:
-        self._enqueue(_Think(on=True))
-
-    def stop_thinking(self) -> None:
-        self._enqueue(_Think(on=False))
-
-    def acknowledging(self) -> None:
-        self._enqueue(_Acknowledge(on=True))
-
-    def stop_acknowledging(self) -> None:
-        self._enqueue(_Acknowledge(on=False))
-
-    def speaking(self) -> None:
-        self._enqueue(_Speak(on=True))
-
-    def stop_speaking(self) -> None:
-        self._enqueue(_Speak(on=False))
-
     def track_speaker(self, doa: Doa) -> None:
         self._speaker_directions.put(SpeakerDirection.from_doa(doa))
 
@@ -131,6 +114,12 @@ class ReachyMotionDevice(MotionDevice):
             logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
         # The worker sleeps before exiting; disabling here is the fallback for a hang past the join.
         self._mini.disable_motors()
+
+    def _start(self, activity: Activity) -> None:
+        self._enqueue(_Start(activity=activity))
+
+    def _stop(self, activity: Activity) -> None:
+        self._enqueue(_Stop(activity=activity))
 
     def _run(self) -> None:
         ticked_at = time.monotonic()
@@ -192,15 +181,12 @@ class ReachyMotionDevice(MotionDevice):
                 self._animation.reset_pose()
                 self._mini.disable_wobbling()
                 self._mini.goto_sleep()
-            case _Think(on=on):
-                logger.info("toggled thinking", on=on)
-                self._animation.think(on)
-            case _Acknowledge(on=on):
-                logger.info("toggled acknowledging", on=on)
-                self._animation.acknowledge(on)
-            case _Speak(on=on):
-                logger.info("toggled speaking", on=on)
-                self._animation.speak(on)
+            case _Start(activity=activity):
+                logger.info("started activity", activity=activity.name)
+                self._animation.start(activity)
+            case _Stop(activity=activity):
+                logger.info("stopped activity", activity=activity.name)
+                self._animation.stop(activity)
             case _Play(move=move) if self._awake:
                 self._play(move)
             case _:

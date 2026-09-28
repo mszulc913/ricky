@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import Self
 
 import numpy as np
@@ -75,7 +77,39 @@ class AudioDevice(ABC):
     def _play(self, audio: Audio) -> None: ...
 
 
+class Activity(Enum):
+    ACKNOWLEDGING = auto()
+    THINKING = auto()
+    SPEAKING = auto()
+
+
+class ActivitySwitch:
+    def __init__(self, device: "MotionDevice", activity: Activity) -> None:
+        self._device = device
+        self._activity = activity
+        self._is_on = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self.off()
+
+    def on(self) -> None:
+        if not self._is_on:
+            self._device._acquire_activity(self._activity)
+            self._is_on = True
+
+    def off(self) -> None:
+        if self._is_on:
+            self._is_on = False
+            self._device._release_activity(self._activity)
+
+
 class MotionDevice(ABC):
+    def __init__(self) -> None:
+        self._activity_leases: Counter[Activity] = Counter()
+
     def __enter__(self) -> Self:
         return self
 
@@ -95,26 +129,30 @@ class MotionDevice(ABC):
     @abstractmethod
     def sleep(self) -> None: ...
 
-    @abstractmethod
-    def thinking(self) -> None: ...
-
-    @abstractmethod
-    def stop_thinking(self) -> None: ...
-
-    @abstractmethod
-    def acknowledging(self) -> None: ...
-
-    @abstractmethod
-    def stop_acknowledging(self) -> None: ...
-
-    @abstractmethod
-    def speaking(self) -> None: ...
-
-    @abstractmethod
-    def stop_speaking(self) -> None: ...
+    def switch(self, activity: Activity, *, on: bool = False) -> ActivitySwitch:
+        switch = ActivitySwitch(self, activity)
+        if on:
+            switch.on()
+        return switch
 
     @abstractmethod
     def track_speaker(self, doa: Doa) -> None: ...
 
     @abstractmethod
     def play(self, move: str) -> None: ...
+
+    @abstractmethod
+    def _start(self, activity: Activity) -> None: ...
+
+    @abstractmethod
+    def _stop(self, activity: Activity) -> None: ...
+
+    def _acquire_activity(self, activity: Activity) -> None:
+        if not self._activity_leases[activity]:
+            self._start(activity)
+        self._activity_leases[activity] += 1
+
+    def _release_activity(self, activity: Activity) -> None:
+        self._activity_leases[activity] -= 1
+        if not self._activity_leases[activity]:
+            self._stop(activity)
