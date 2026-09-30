@@ -1,8 +1,7 @@
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
-from typing import Any
 
 import aiohttp
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from ricky.http import api_base, is_retryable_status
 from ricky.llm.completion import (
@@ -181,8 +180,8 @@ class _ToolCallAccumulator:
         return tool_call
 
 
-def _build_payload(model: str, request: Request) -> dict[str, Any]:
-    payload: dict[str, Any] = {
+def _build_payload(model: str, request: Request) -> dict[str, JsonValue]:
+    payload: dict[str, JsonValue] = {
         "model": model,
         "messages": _convert_messages(request.messages),
         "stream": True,
@@ -195,8 +194,8 @@ def _build_payload(model: str, request: Request) -> dict[str, Any]:
     return payload
 
 
-def _reasoning_params(reasoning: Reasoning) -> dict[str, Any]:
-    params = {}
+def _reasoning_params(reasoning: Reasoning) -> dict[str, JsonValue]:
+    params: dict[str, JsonValue] = {}
     if reasoning.effort is not None:
         params["effort"] = reasoning.effort
     if reasoning.max_tokens is not None:
@@ -206,8 +205,8 @@ def _reasoning_params(reasoning: Reasoning) -> dict[str, Any]:
     return params
 
 
-def _convert_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
-    converted = []
+def _convert_messages(messages: Sequence[Message]) -> list[JsonValue]:
+    converted: list[JsonValue] = []
     for message in messages:
         match message.role:
             case "assistant":
@@ -221,12 +220,12 @@ def _convert_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
     return converted
 
 
-def _convert_plain_message(message: Message) -> dict[str, Any]:
+def _convert_plain_message(message: Message) -> dict[str, JsonValue]:
     text = message.text
     images = [block for block in message.content if isinstance(block, Image)]
     if message.role != "user" or not images:
         return {"role": message.role, "content": text}
-    parts: list[dict[str, Any]] = []
+    parts: list[JsonValue] = []
     if text:
         parts.append({"type": "text", "text": text})
     parts += [
@@ -236,14 +235,14 @@ def _convert_plain_message(message: Message) -> dict[str, Any]:
     return {"role": message.role, "content": parts}
 
 
-def _convert_assistant(message: Message) -> dict[str, Any] | None:
+def _convert_assistant(message: Message) -> dict[str, JsonValue] | None:
     text = message.text
     tool_calls = [block for block in message.content if isinstance(block, ToolCall)]
     thinking = [block for block in message.content if isinstance(block, Thinking)]
     if not text and not tool_calls and not thinking:
         return None
 
-    converted = {"role": "assistant"}
+    converted: dict[str, JsonValue] = {"role": "assistant"}
     if text or not tool_calls:
         converted["content"] = text
     if tool_calls:
@@ -263,7 +262,7 @@ def _convert_assistant(message: Message) -> dict[str, Any] | None:
     return converted
 
 
-def _convert_tool_message(message: Message) -> dict[str, Any]:
+def _convert_tool_message(message: Message) -> dict[str, JsonValue]:
     if message.tool_call_id is None:
         raise ValueError(f"tool message is missing tool_call_id: {message.text!r}")
     if any(isinstance(block, Image) for block in message.content):
@@ -275,8 +274,8 @@ def _convert_tool_message(message: Message) -> dict[str, Any]:
     }
 
 
-def _reasoning_detail(thinking: Thinking) -> dict[str, Any]:
-    detail: dict[str, Any] = {"type": "reasoning.text", "text": thinking.content}
+def _reasoning_detail(thinking: Thinking) -> dict[str, JsonValue]:
+    detail: dict[str, JsonValue] = {"type": "reasoning.text", "text": thinking.content}
     if thinking.signature:
         detail["signature"] = thinking.signature
     if thinking.format:
@@ -284,7 +283,7 @@ def _reasoning_detail(thinking: Thinking) -> dict[str, Any]:
     return detail
 
 
-def _convert_tools(tools: Sequence[Tool]) -> list[dict[str, Any]]:
+def _convert_tools(tools: Sequence[Tool]) -> list[JsonValue]:
     return [
         {
             "type": "function",

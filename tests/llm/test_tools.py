@@ -5,12 +5,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from ricky.config import Config, ConfigStore, config_options, settings_path
 from ricky.integrations.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, Page
 from ricky.integrations.web.search import SearchError, SearchResult
 from ricky.llm.tools import (
+    ChangeSetting,
     CurrentTime,
     Move,
+    ShowSettings,
     Sleep,
     ToolResult,
     UrlAllowlist,
@@ -20,6 +23,7 @@ from ricky.llm.tools import (
 )
 from ricky.llm.types import EndSession, PerformMove
 from tests.fakes import FakePageFetcher, FakeSearchEngine
+from tests.helpers import build_config_store
 
 TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
@@ -78,6 +82,16 @@ def test_sleep_ends_the_session() -> None:
     assert result == ToolResult("Going to sleep.", effects=(EndSession(),))
 
 
+def run_current_time(
+    tool: CurrentTime, args: dict, timezone: ZoneInfo
+) -> tuple[ToolResult, tuple[ToolResult, ToolResult]]:
+    # the minute can roll over during the run; the tool's reading falls on one side of it
+    before = ToolResult(f"{datetime.now(tz=timezone).strftime(TIME_FORMAT)} ({timezone.key})")
+    result = asyncio.run(tool.run(args))
+    after = ToolResult(f"{datetime.now(tz=timezone).strftime(TIME_FORMAT)} ({timezone.key})")
+    return result, (before, after)
+
+
 @pytest.mark.parametrize(
     "args",
     [
@@ -87,22 +101,20 @@ def test_sleep_ends_the_session() -> None:
 )
 def test_current_time_falls_back_to_the_local_timezone(args: dict) -> None:
     warsaw = ZoneInfo("Europe/Warsaw")
-    tool = CurrentTime(warsaw)
+    tool = CurrentTime(build_config_store(timezone=warsaw).timezone)
 
-    result = asyncio.run(tool.run(args))
+    result, expected = run_current_time(tool, args, warsaw)
 
-    expected = datetime.now(tz=warsaw).strftime(TIME_FORMAT)
-    assert result == ToolResult(expected)
+    assert result in expected
 
 
 def test_current_time_uses_the_requested_timezone() -> None:
     tokyo = ZoneInfo("Asia/Tokyo")
-    tool = CurrentTime(ZoneInfo("Europe/Warsaw"))
+    tool = CurrentTime(build_config_store(timezone="Europe/Warsaw").timezone)
 
-    result = asyncio.run(tool.run({"timezone": "Asia/Tokyo"}))
+    result, expected = run_current_time(tool, {"timezone": "Asia/Tokyo"}, tokyo)
 
-    expected = datetime.now(tz=tokyo).strftime(TIME_FORMAT)
-    assert result == ToolResult(expected)
+    assert result in expected
 
 
 @pytest.mark.parametrize(
@@ -114,7 +126,7 @@ def test_current_time_uses_the_requested_timezone() -> None:
     ],
 )
 def test_current_time_rejects_unusable_timezones(timezone: str) -> None:
-    tool = CurrentTime(ZoneInfo("UTC"))
+    tool = CurrentTime(build_config_store(timezone="UTC").timezone)
 
     result = asyncio.run(tool.run({"timezone": timezone}))
 
@@ -123,12 +135,25 @@ def test_current_time_rejects_unusable_timezones(timezone: str) -> None:
     )
 
 
-def test_current_time_names_the_local_timezone_in_its_description() -> None:
-    tool = CurrentTime(ZoneInfo("Europe/Warsaw"))
+def test_current_time_follows_an_edited_timezone() -> None:
+    tokyo = ZoneInfo("Asia/Tokyo")
+    store = build_config_store(timezone="Europe/Warsaw")
+    tool = CurrentTime(store.timezone)
+    store.apply({"timezone": "Asia/Tokyo"})
 
-    description = tool.description
+    result, expected = run_current_time(tool, {}, tokyo)
 
-    assert "Europe/Warsaw" in description
+    assert result in expected
+
+
+def test_current_time_keeps_its_description_when_the_timezone_is_edited() -> None:
+    store = build_config_store(timezone="Europe/Warsaw")
+    tool = CurrentTime(store.timezone)
+    before = tool.description
+
+    store.apply({"timezone": "Asia/Tokyo"})
+
+    assert tool.description == before
 
 
 class FakeMeteoGate(MeteoGate):
@@ -156,7 +181,7 @@ def test_weather_returns_latest_station_observations() -> None:
     )
     gate = FakeMeteoGate(observations)
 
-    result = asyncio.run(Weather(ZoneInfo("UTC"), gate).run({}))
+    result = asyncio.run(Weather(build_config_store(timezone="UTC").timezone, gate).run({}))
 
     assert json.loads(result.result) == observations.model_dump(mode="json")
     assert gate.station_ids == ["0-20000-0-12375"]
@@ -167,8 +192,9 @@ def test_weather_uses_the_requested_station() -> None:
         wigos_id="0-0-0-115",
     )
     gate = FakeMeteoGate(observations)
+    tool = Weather(build_config_store(timezone="UTC").timezone, gate)
 
-    result = asyncio.run(Weather(ZoneInfo("UTC"), gate).run({"station_id": "0-0-0-115"}))
+    result = asyncio.run(tool.run({"station_id": "0-0-0-115"}))
 
     assert result == ToolResult(json.dumps(observations.model_dump(mode="json")))
     assert gate.station_ids == ["0-0-0-115"]
@@ -188,7 +214,35 @@ def test_weather_reports_times_in_the_local_timezone() -> None:
     )
     gate = FakeMeteoGate(observations)
 
-    result = asyncio.run(Weather(warsaw, gate).run({}))
+    result = asyncio.run(Weather(build_config_store(timezone=warsaw).timezone, gate).run({}))
+
+    expected = Reading(
+        value=20.5,
+        time=datetime(2026, 9, 12, 16, 30, tzinfo=warsaw),
+        unit="°C",
+    )
+    assert json.loads(result.result) == StationObservations(
+        wigos_id="0-20000-0-12375", readings={"air_temperature": expected}
+    ).model_dump(mode="json")
+
+
+def test_weather_follows_an_edited_timezone() -> None:
+    warsaw = ZoneInfo("Europe/Warsaw")
+    observations = StationObservations(
+        wigos_id="0-20000-0-12375",
+        readings={
+            "air_temperature": Reading(
+                value=20.5,
+                time=datetime(2026, 9, 12, 14, 30, tzinfo=ZoneInfo("UTC")),
+                unit="°C",
+            )
+        },
+    )
+    store = build_config_store(timezone="UTC")
+    tool = Weather(store.timezone, FakeMeteoGate(observations))
+    store.apply({"timezone": "Europe/Warsaw"})
+
+    result = asyncio.run(tool.run({}))
 
     expected = Reading(
         value=20.5,
@@ -203,11 +257,122 @@ def test_weather_reports_times_in_the_local_timezone() -> None:
 def test_weather_reports_backend_errors() -> None:
     gate = FakeMeteoGate(WeatherError("unavailable"))
 
-    result = asyncio.run(Weather(ZoneInfo("UTC"), gate).run({}))
+    result = asyncio.run(Weather(build_config_store(timezone="UTC").timezone, gate).run({}))
 
     assert result == ToolResult(
         json.dumps({"error": "Weather request failed: unavailable"}), is_error=True
     )
+
+
+def test_show_settings_lists_every_setting_the_model_may_read() -> None:
+    tool = ShowSettings(build_config_store(timezone="Europe/Warsaw"))
+    descriptions = {option.path: option.description for option in config_options()}
+
+    result = asyncio.run(tool.run({}))
+
+    # fmt: off
+    expected = {
+        path: {"value": value, "editable": editable, "description": descriptions[path]}
+        for path, value, editable in [
+            ("timezone",                  "Europe/Warsaw",                          True),
+            ("llm.model",                 "test/model",                             False),
+            ("llm.max_iterations",        10,                                       False),
+            ("stt.model",                 "test/stt",                               False),
+            ("tts.model",                 "test/tts",                               False),
+            ("audio.input_device",        "",                                       False),
+            ("audio.output_device",       "",                                       False),
+            ("web.search_provider",       "ddgs",                                   False),
+            ("web.fetch_provider",        "ddgs",                                   False),
+            ("web.max_results",           5,                                        False),
+            ("conversation.timeout",      120.0,                                    True),
+            ("conversation.turn_grace",   60.0,                                     True),
+            ("voice.wake_phrases",        ["hej ricky", "hej riki", "hey ricky"],   False),
+            ("voice.speech_volume_boost", 1.0,                                      True),
+            ("voice.speech_speed",        1.0,                                      True),
+        ]
+    }
+    # fmt: on
+    assert result == ToolResult(json.dumps(expected))
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "applied", "settings"),
+    [
+        ("voice.speech_speed", "1.5", 1.5, {"voice": {"speech_speed": 1.5}}),
+        ("conversation.timeout", 30, 30.0, {"conversation": {"timeout": 30.0}}),
+        ("timezone", "Asia/Tokyo", "Asia/Tokyo", {"timezone": "Asia/Tokyo"}),
+    ],
+)
+def test_change_setting_applies_and_saves_the_validated_value(
+    key: str, value: object, applied: object, settings: dict[str, object]
+) -> None:
+    store = ConfigStore({})
+    tool = ChangeSetting(store)
+
+    result = asyncio.run(tool.run({"key": key, "value": value}))
+
+    assert result == ToolResult(json.dumps({"key": key, "value": applied}))
+    assert store.current == Config.model_validate(settings)
+    assert json.loads(settings_path().read_text(encoding="utf-8")) == settings
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        pytest.param("llm.model", id="visible-only"),
+        pytest.param("api.key", id="secret"),
+        pytest.param("llm.modle", id="unknown"),
+    ],
+)
+def test_change_setting_rejects_settings_that_are_not_editable(key: str) -> None:
+    store = ConfigStore({})
+    before = store.current
+    tool = ChangeSetting(store)
+
+    result = asyncio.run(tool.run({"key": key, "value": "x"}))
+
+    assert result == ToolResult(
+        json.dumps({"error": f"'{key}' is not an editable setting"}), is_error=True
+    )
+    assert store.current == before
+    assert not settings_path().exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "reason"),
+    [
+        ("conversation.timeout", -1, "Input should be greater than 0"),
+        ("voice.speech_speed", 5, "Input should be less than or equal to 2"),
+        ("voice.speech_volume_boost", "inf", "Input should be a finite number"),
+        ("timezone", "Mars/Base", "invalid timezone: Mars/Base"),
+    ],
+)
+def test_change_setting_rejects_invalid_values(key: str, value: object, reason: str) -> None:
+    store = ConfigStore({})
+    before = store.current
+    tool = ChangeSetting(store)
+
+    result = asyncio.run(tool.run({"key": key, "value": value}))
+
+    error = f"invalid edit: {key}: {reason}"
+    assert result == ToolResult(json.dumps({"error": error}), is_error=True)
+    assert store.current == before
+    assert not settings_path().exists()
+
+
+def test_change_setting_reports_a_failed_save_and_keeps_the_old_value() -> None:
+    path = settings_path()
+    path.parent.mkdir(parents=True)
+    path.mkdir()
+    store = ConfigStore({})
+    before = store.current
+    tool = ChangeSetting(store)
+
+    result = asyncio.run(tool.run({"key": "voice.speech_speed", "value": 1.5}))
+
+    error = f"could not write {path}: [Errno 21] Is a directory: '{path}'"
+    assert result == ToolResult(json.dumps({"error": error}), is_error=True)
+    assert store.current == before
 
 
 def allowing(*urls: str) -> UrlAllowlist:

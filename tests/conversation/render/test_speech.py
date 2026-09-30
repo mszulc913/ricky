@@ -59,17 +59,18 @@ def sentences(text: str) -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("boost", "amplitude"),
+    ("synthesized", "boost", "amplitude"),
     [
-        pytest.param(1.0, 0.1, id="no-boost-plays-synthesis-unchanged"),
-        pytest.param(2.0, 0.2, id="boost-scales"),
-        pytest.param(12.0, 1.0, id="boost-clips-to-full-scale"),
+        pytest.param(0.1, 1.0, 0.1, id="no-boost-plays-synthesis-unchanged"),
+        pytest.param(0.1, 2.0, 0.2, id="boost-scales"),
+        pytest.param(0.5, 4.0, 1.0, id="boost-clips-to-full-scale"),
     ],
 )
 async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
-    boost: float, amplitude: float
+    synthesized: float, boost: float, amplitude: float
 ) -> None:
-    tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
+    tts = FakeTextToSpeech(samples_per_char=1, amplitude=synthesized)
+    audio = FakeAudioDevice()
     config_store = build_config_store(voice=VoiceConfig(speech_volume_boost=boost))
     renderer = SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
 

@@ -1,13 +1,21 @@
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, ClassVar, Self, get_args, get_origin
+from functools import cache
+from typing import ClassVar, Self, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
+from ricky.config import (
+    ConfigError,
+    ConfigOption,
+    ConfigStore,
+    ConfigView,
+    config_options,
+)
 from ricky.integrations.meteo_gate import MeteoGate, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
@@ -46,10 +54,10 @@ class Tool[ArgsT: ToolArgs](ABC):
     def description(self) -> str: ...
 
     @property
-    def parameters(self) -> dict[str, Any]:
+    def parameters(self) -> dict[str, JsonValue]:
         return _get_args_type(type(self)).model_json_schema()
 
-    async def run(self, args: dict[str, Any]) -> ToolResult:
+    async def run(self, args: Mapping[str, object]) -> ToolResult:
         try:
             args_parsed = _get_args_type(type(self)).model_validate(args)
         except ValidationError as e:
@@ -105,26 +113,26 @@ class CurrentTimeArgs(ToolArgs):
 class CurrentTime(Tool[CurrentTimeArgs]):
     name = "current_time"
 
-    def __init__(self, timezone: ZoneInfo) -> None:
+    def __init__(self, timezone: ConfigView[ZoneInfo]) -> None:
         self._timezone = timezone
 
     @property
     def description(self) -> str:
         return (
-            "Get the current time, on a 24-hour clock. Pass an IANA timezone name "
-            f"(e.g. 'Asia/Tokyo') to ask about another place; omit the argument "
-            f"for the local time here ({self._timezone.key})."
+            "Get the current time, on a 24-hour clock, and the IANA timezone it is in. "
+            "Pass an IANA timezone name (e.g. 'Asia/Tokyo') to ask about another place; "
+            "omit the argument for the local time here."
         )
 
     async def _run(self, args: CurrentTimeArgs) -> ToolResult:
         if args.timezone is None:
-            timezone = self._timezone
+            timezone = self._timezone.read()
         else:
             try:
                 timezone = ZoneInfo(args.timezone)
             except (ZoneInfoNotFoundError, ValueError):
                 return ToolResult.error(f"Unknown timezone '{args.timezone}'")
-        return ToolResult(datetime.now(tz=timezone).strftime(_TIME_FORMAT))
+        return ToolResult(f"{datetime.now(tz=timezone).strftime(_TIME_FORMAT)} ({timezone.key})")
 
 
 class WeatherArgs(ToolArgs):
@@ -134,7 +142,7 @@ class WeatherArgs(ToolArgs):
 class Weather(Tool[WeatherArgs]):
     name = "weather"
 
-    def __init__(self, timezone: ZoneInfo, gate: MeteoGate | None = None) -> None:
+    def __init__(self, timezone: ConfigView[ZoneInfo], gate: MeteoGate | None = None) -> None:
         self._timezone = timezone
         self._gate = gate or MeteoGate()
 
@@ -152,7 +160,7 @@ class Weather(Tool[WeatherArgs]):
         except WeatherError as e:
             return ToolResult.error(f"Weather request failed: {e}")
         return ToolResult(
-            json.dumps(_localize(observations, self._timezone).model_dump(mode="json"))
+            json.dumps(_localize(observations, self._timezone.read()).model_dump(mode="json"))
         )
 
 
@@ -221,12 +229,78 @@ class WebFetch(Tool[WebFetchArgs]):
         )
 
 
+class ShowSettingsArgs(ToolArgs):
+    pass
+
+
+class ShowSettings(Tool[ShowSettingsArgs]):
+    name = "show_settings"
+
+    def __init__(self, store: ConfigStore) -> None:
+        self._store = store
+
+    @property
+    def description(self) -> str:
+        return (
+            "Show your settings: the current value, whether it is editable, and what it does. "
+            f"Change the editable ones with {ChangeSetting.name}."
+        )
+
+    async def _run(self, args: ShowSettingsArgs) -> ToolResult:  # noqa: ARG002
+        config = self._store.current
+        settings = {
+            option.path: {
+                "value": option.read(config),
+                "editable": option.editable,
+                "description": option.description,
+            }
+            for option in config_options()
+            if option.visible
+        }
+        return ToolResult(json.dumps(settings, default=str))
+
+
+class ChangeSettingArgs(ToolArgs):
+    key: str
+    value: JsonValue
+
+
+class ChangeSetting(Tool[ChangeSettingArgs]):
+    name = "change_setting"
+
+    def __init__(self, store: ConfigStore) -> None:
+        self._store = store
+
+    @property
+    def description(self) -> str:
+        return (
+            "Change one of your settings and save it; the change applies at once. "
+            f"Call {ShowSettings.name} to see which settings you can change."
+        )
+
+    async def _run(self, args: ChangeSettingArgs) -> ToolResult:
+        option = _editable_options().get(args.key)
+        if option is None:
+            return ToolResult.error(f"'{args.key}' is not an editable setting")
+        try:
+            self._store.apply({args.key: args.value})
+        except ConfigError as e:
+            return ToolResult.error(str(e))
+        value = option.read(self._store.current)
+        return ToolResult(json.dumps({"key": args.key, "value": value}, default=str))
+
+
 def _localize(observations: StationObservations, timezone: ZoneInfo) -> StationObservations:
     readings = {
         parameter_id: reading.model_copy(update={"time": reading.time.astimezone(timezone)})
         for parameter_id, reading in observations.readings.items()
     }
     return observations.model_copy(update={"readings": readings})
+
+
+@cache
+def _editable_options() -> Mapping[str, ConfigOption]:
+    return {option.path: option for option in config_options() if option.editable}
 
 
 def _get_args_type[ArgsT: ToolArgs](tool_cls: type[Tool[ArgsT]]) -> type[ArgsT]:
