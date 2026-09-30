@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Annotated, Any, Literal, NamedTuple, Protocol, get_args, get_origin
+from typing import Annotated, Literal, NamedTuple, Protocol, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -44,6 +44,12 @@ class Required:
 @dataclass(frozen=True)
 class EnvVar:
     variable: str
+
+
+# the model may read it; mark editable only settings the running code reads live
+@dataclass(frozen=True)
+class ModelVisible:
+    editable: bool = False
 
 
 def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
@@ -112,11 +118,11 @@ class ApiConfig(_Model):
 
 
 class LlmConfig(_Model):
-    model: Annotated[str, Required()] = Field(
+    model: Annotated[str, Required(), ModelVisible()] = Field(
         default="",
         description="Chat model identifier sent to the API, for example openai/gpt-5.6-luna.",
     )
-    max_iterations: int = Field(
+    max_iterations: Annotated[int, ModelVisible()] = Field(
         default=10,
         ge=1,
         description="Maximum number of tool-call rounds the agent may spend on one request.",
@@ -132,14 +138,14 @@ class LlmConfig(_Model):
 
 
 class SttConfig(_Model):
-    model: Annotated[str, Required(voice_only=True)] = Field(
+    model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
         default="",
         description="Speech-to-text model identifier.",
     )
 
 
 class TtsConfig(_Model):
-    model: Annotated[str, Required(voice_only=True)] = Field(
+    model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
         default="",
         description="Text-to-speech model identifier.",
     )
@@ -150,14 +156,14 @@ class TtsConfig(_Model):
 
 
 class AudioConfig(_Model):
-    input_device: str = Field(
+    input_device: Annotated[str, ModelVisible()] = Field(
         default="",
         description=(
             "Substring of the input device name to capture from; "
             "empty leaves the choice to the system."
         ),
     )
-    output_device: str = Field(
+    output_device: Annotated[str, ModelVisible()] = Field(
         default="",
         description=(
             "Substring of the output device name to play to; empty leaves the choice to the system."
@@ -173,15 +179,15 @@ class WebConfig(_Model):
             "otherwise that provider falls back to ddgs."
         ),
     )
-    search_provider: Literal["ddgs", "exa"] = Field(
+    search_provider: Annotated[Literal["ddgs", "exa"], ModelVisible()] = Field(
         default="ddgs",
         description="Search engine: ddgs or exa.",
     )
-    fetch_provider: Literal["ddgs", "exa"] = Field(
+    fetch_provider: Annotated[Literal["ddgs", "exa"], ModelVisible()] = Field(
         default="ddgs",
         description="Page fetcher: ddgs or exa.",
     )
-    max_results: int = Field(
+    max_results: Annotated[int, ModelVisible()] = Field(
         default=5,
         ge=1,
         description="Maximum number of search results per query.",
@@ -189,14 +195,18 @@ class WebConfig(_Model):
 
 
 class ConversationConfig(_Model):
-    timeout: float = Field(
+    timeout: Annotated[float, ModelVisible(editable=True)] = Field(
         default=120.0,
         gt=0,
+        le=3600,
+        allow_inf_nan=False,
         description="Seconds of inactivity before the conversation session closes.",
     )
-    turn_grace: float = Field(
+    turn_grace: Annotated[float, ModelVisible(editable=True)] = Field(
         default=60.0,
         ge=0,
+        le=600,
+        allow_inf_nan=False,
         description=(
             "Extra seconds a turn gets to finish after the session timeout before it is cut off."
         ),
@@ -236,7 +246,7 @@ class WakeArchiveConfig(_Model):
 
 
 class VoiceConfig(_Model):
-    wake_phrases: WakePhrases = Field(
+    wake_phrases: Annotated[WakePhrases, ModelVisible()] = Field(
         default=("hej ricky", "hej riki", "hey ricky"),
         description=(
             "Phrases that wake the assistant, given as a JSON list or a comma-separated string; "
@@ -257,15 +267,18 @@ class VoiceConfig(_Model):
         le=1,
         description="Voice-activity probability above which an audio frame counts as speech.",
     )
-    speech_volume_boost: float = Field(
+    speech_volume_boost: Annotated[float, ModelVisible(editable=True)] = Field(
         default=1.0,
         ge=0,
+        le=4.0,
+        allow_inf_nan=False,
         description="Linear gain applied to synthesized speech; 1.0 leaves it unchanged.",
     )
-    speech_speed: float = Field(
+    speech_speed: Annotated[float, ModelVisible(editable=True)] = Field(
         default=1.0,
         ge=0.5,
         le=2.0,
+        allow_inf_nan=False,
         description=(
             "Speed multiplier for synthesized speech that keeps its pitch; "
             "1.0 leaves it unchanged, 2.0 speaks twice as fast."
@@ -361,7 +374,7 @@ class Config(_Model):
         default="info",
         description="Logging level: debug, info, warning or error.",
     )
-    timezone: Annotated[Timezone, Detected()] = Field(
+    timezone: Annotated[Timezone, Detected(), ModelVisible(editable=True)] = Field(
         default_factory=_detect_timezone,
         description=(
             "IANA time zone such as Europe/Warsaw. Null autodetects one from TZ, "
@@ -404,6 +417,8 @@ class ConfigOption(NamedTuple):
     required: bool
     secret: bool
     detected: bool
+    visible: bool
+    editable: bool
 
     def read(self, config: Config) -> object:
         value: object = getattr(config, self.section) if self.section else config
@@ -420,6 +435,11 @@ def walk(model: type[BaseModel], prefix: str = "") -> Iterator[tuple[str, FieldI
         else:
             if _marker_of(field, Required) and field.annotation is not str:
                 raise TypeError(f"{path} is required; only str settings can be required")
+            visibility = _marker_of(field, ModelVisible)
+            if _marker_of(field, Secret) and visibility:
+                raise TypeError(f"{path} is secret; the model must not see it")
+            if (variable := _marker_of(field, EnvVar)) and visibility and visibility.editable:
+                raise TypeError(f"{path} is set by {variable.variable}; an edit would not apply")
             yield path, field
 
 
@@ -475,13 +495,13 @@ def _unconfigured(path: str, field: FieldInfo) -> str:
     return path
 
 
-class ConfigView[G: BaseModel](Protocol):
-    def read(self) -> G: ...
+class ConfigView[T](Protocol):
+    def read(self) -> T: ...
 
 
 @dataclass(frozen=True)
-class _View[G: BaseModel]:
-    read: Callable[[], G]
+class _View[T]:
+    read: Callable[[], T]
 
 
 class ConfigStore:
@@ -497,6 +517,10 @@ class ConfigStore:
     @property
     def current(self) -> Config:
         return self._current
+
+    @property
+    def timezone(self) -> ConfigView[ZoneInfo]:
+        return _View(lambda: self._current.timezone)
 
     @property
     def api(self) -> ConfigView[ApiConfig]:
@@ -538,7 +562,7 @@ class ConfigStore:
     def voice(self) -> ConfigView[VoiceConfig]:
         return _View(lambda: self._current.voice)
 
-    def apply(self, edits: Mapping[str, Any]) -> None:
+    def apply(self, edits: Mapping[str, object]) -> None:
         unknown = sorted(path for path in edits if path not in _paths())
         if unknown:
             raise ConfigError(f"unknown settings: {', '.join(unknown)}")
@@ -547,18 +571,17 @@ class ConfigStore:
             document = deepcopy(self._document)
             for path, value in edits.items():
                 _assign(document, path, value)
-            updated = _resolve(document, self._overrides, self._path)
+            try:
+                config = Config.model_validate(document)
+            except ValidationError as e:
+                raise ConfigError(f"invalid edit: {_describe(e)}") from None
+            validated = config.model_dump(mode="json")
+            for path in edits:
+                _assign(document, path, _value_at(validated, path))
+            updated = _overridden(config, self._overrides)
+            _write(self._path, document)
             self._document = document
             self._current = updated
-
-    def save(self) -> None:
-        try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock:
-                text = json.dumps(self._document, indent=2) + "\n"
-                self._path.write_text(text, encoding="utf-8")
-        except (OSError, TypeError, ValueError) as e:
-            raise ConfigError(f"could not write {self._path}: {e}") from None
 
 
 def open_config_store(*, overrides: Mapping[str, object] | None = None) -> ConfigStore:
@@ -575,13 +598,24 @@ def _resolve(settings: Mapping[str, object], overrides: Mapping[str, object], pa
         config = Config.model_validate(settings)
     except ValidationError as e:
         raise ConfigError(f"invalid settings in {path}: {_describe(e)}") from None
+    return _overridden(config, overrides)
 
+
+def _overridden(config: Config, overrides: Mapping[str, object]) -> Config:
     if not (edits := {**_environment(), **overrides}):
         return config
     try:
         return _with_edits(config, edits)
     except ValidationError as e:
         raise ConfigError(f"invalid override: {_describe(e)}") from None
+
+
+def _write(path: Path, document: Mapping[str, object]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    except (OSError, TypeError, ValueError) as e:
+        raise ConfigError(f"could not write {path}: {e}") from None
 
 
 def _environment() -> dict[str, object]:
@@ -593,7 +627,7 @@ def _environment() -> dict[str, object]:
     }
 
 
-def _with_edits(config: Config, edits: Mapping[str, Any]) -> Config:
+def _with_edits(config: Config, edits: Mapping[str, object]) -> Config:
     data = config.model_dump(mode="json")
     for path, value in edits.items():
         _assign(data, path, value)
@@ -627,6 +661,7 @@ def _discard(data: dict[str, object], path: str) -> None:
 def _option(path: str, field: FieldInfo) -> ConfigOption:
     section, _, name = path.rpartition(".")
     variable = _marker_of(field, EnvVar)
+    visibility = _marker_of(field, ModelVisible)
     return ConfigOption(
         path=path,
         section=section,
@@ -638,6 +673,8 @@ def _option(path: str, field: FieldInfo) -> ConfigOption:
         required=_marker_of(field, Required) is not None,
         secret=_marker_of(field, Secret) is not None,
         detected=_marker_of(field, Detected) is not None,
+        visible=visibility is not None,
+        editable=visibility is not None and visibility.editable,
     )
 
 

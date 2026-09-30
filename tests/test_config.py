@@ -12,7 +12,9 @@ from ricky.config import (
     ConfigError,
     ConfigOption,
     ConfigStore,
+    EnvVar,
     LlmConfig,
+    ModelVisible,
     Required,
     Secret,
     SttConfig,
@@ -343,23 +345,17 @@ def test_an_edit_of_an_unknown_setting_is_rejected() -> None:
         config_store.apply({"llm.modle": "gpt-x"})
 
     assert config_store.current == open_config_store().current
-
-    config_store.save()
-
-    assert open_config_store().current == config_store.current
+    assert not settings_path().exists()
 
 
 def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
     config_store = open_config_store()
 
-    with pytest.raises(ConfigError, match=r"conversation\.timeout"):
+    with pytest.raises(ConfigError, match=r"invalid edit: conversation\.timeout"):
         config_store.apply({"llm.model": "gpt-x", "conversation.timeout": "soon"})
 
     assert config_store.current == open_config_store().current
-
-    config_store.save()
-
-    assert open_config_store().current == config_store.current
+    assert not settings_path().exists()
 
 
 @pytest.mark.parametrize(
@@ -370,11 +366,19 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"llm.tool_timeout": -1},
         {"web.max_results": -1},
         {"conversation.timeout": 0},
+        {"conversation.timeout": 3601},
+        {"conversation.timeout": "inf"},
         {"conversation.turn_grace": -1},
+        {"conversation.turn_grace": 601},
+        {"conversation.turn_grace": "inf"},
         {"voice.vad_threshold": 1.5},
         {"voice.speech_volume_boost": -1},
+        {"voice.speech_volume_boost": 4.1},
+        {"voice.speech_volume_boost": "inf"},
+        {"voice.speech_volume_boost": "nan"},
         {"voice.speech_speed": 0.4},
         {"voice.speech_speed": 2.1},
+        {"voice.speech_speed": "nan"},
         {"voice.max_utterance_seconds": 0},
         {"wake_archive.max_bytes": -1},
     ],
@@ -386,10 +390,7 @@ def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
         config_store.apply(edits)
 
     assert config_store.current == open_config_store().current
-
-    config_store.save()
-
-    assert open_config_store().current == config_store.current
+    assert not settings_path().exists()
 
 
 def test_a_view_tracks_the_applied_config() -> None:
@@ -401,44 +402,52 @@ def test_a_view_tracks_the_applied_config() -> None:
     assert voice.read().speech_volume_boost == 3.0
 
 
-def test_an_applied_edit_survives_a_save_and_reload() -> None:
+def test_an_applied_edit_survives_a_reload() -> None:
     config_store = open_config_store()
-    config_store.apply({"voice.speech_volume_boost": 2.5})
 
-    config_store.save()
+    config_store.apply({"voice.speech_volume_boost": 2.5})
 
     assert open_config_store().current.voice.speech_volume_boost == 2.5
 
 
-def test_an_applied_top_level_edit_survives_a_save_and_reload() -> None:
+def test_an_applied_top_level_edit_survives_a_reload() -> None:
     config_store = open_config_store()
 
     config_store.apply({"log_level": "debug"})
-    config_store.save()
 
     assert open_config_store().current.log_level == "debug"
 
 
-def test_save_persists_the_settings_file_plus_the_applied_edits() -> None:
+def test_an_edit_persists_the_settings_file_plus_the_edit() -> None:
     write_settings({"llm": {"max_iterations": 3}})
     config_store = open_config_store()
-    config_store.apply({"llm.model": "gpt-x"})
 
-    config_store.save()
+    config_store.apply({"llm.model": "gpt-x"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
     assert settings == {"llm": {"max_iterations": 3, "model": "gpt-x"}}
 
 
-def test_save_does_not_persist_environment_or_command_line_values(
+def test_an_edit_is_persisted_as_its_validated_value() -> None:
+    config_store = open_config_store()
+
+    config_store.apply({"voice.wake_phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
+
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert settings == {
+        "voice": {"wake_phrases": ["hej riki", "hey ricky"]},
+        "conversation": {"timeout": 30.0},
+    }
+
+
+def test_an_edit_does_not_persist_environment_or_command_line_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("RICKY_API_URL", "https://env.test/v1")
     monkeypatch.setenv("RICKY_API_KEY", "env-key")
     config_store = open_config_store(overrides={"log_level": "debug"})
-    config_store.apply({"llm.model": "gpt-x"})
 
-    config_store.save()
+    config_store.apply({"llm.model": "gpt-x"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
     assert settings == {"llm": {"model": "gpt-x"}}
@@ -450,29 +459,34 @@ def test_an_autodetected_timezone_is_not_persisted(
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     config_store = open_config_store()
 
-    config_store.save()
+    config_store.apply({"llm.model": "gpt-x"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
-    assert settings == {}
+    assert settings == {"llm": {"model": "gpt-x"}}
 
 
 def test_an_explicit_timezone_is_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     write_settings({"timezone": "Europe/Warsaw"})
+    config_store = open_config_store()
 
-    open_config_store().save()
+    config_store.apply({"llm.model": "gpt-x"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
-    assert settings == {"timezone": "Europe/Warsaw"}
+    assert settings == {"timezone": "Europe/Warsaw", "llm": {"model": "gpt-x"}}
 
 
-def test_a_save_to_an_unwritable_path_raises() -> None:
+def test_an_edit_to_an_unwritable_path_raises_and_is_not_applied() -> None:
     path = settings_path()
     path.parent.mkdir(parents=True)
     path.mkdir()
+    config_store = ConfigStore({})
+    before = config_store.current
 
     with pytest.raises(ConfigError, match="could not write"):
-        ConfigStore({}).save()
+        config_store.apply({"llm.model": "gpt-x"})
+
+    assert config_store.current == before
 
 
 @pytest.mark.parametrize("option", config_options(), ids=lambda option: option.path)
@@ -536,7 +550,9 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
 
 
 def test_the_options_holding_credentials_are_marked_secret() -> None:
-    assert [option.path for option in config_options() if option.secret] == [
+    paths = [option.path for option in config_options() if option.secret]
+
+    assert paths == [
         "api.key",
         "web.exa_api_key",
         "telemetry.exporters",
@@ -544,12 +560,48 @@ def test_the_options_holding_credentials_are_marked_secret() -> None:
 
 
 def test_the_options_a_session_needs_are_marked_required() -> None:
-    assert [option.path for option in config_options() if option.required] == [
+    paths = [option.path for option in config_options() if option.required]
+
+    assert paths == [
         "api.url",
         "api.key",
         "llm.model",
         "stt.model",
         "tts.model",
+    ]
+
+
+def test_the_options_the_model_may_read_are_marked_visible() -> None:
+    paths = [option.path for option in config_options() if option.visible]
+
+    assert paths == [
+        "timezone",
+        "llm.model",
+        "llm.max_iterations",
+        "stt.model",
+        "tts.model",
+        "audio.input_device",
+        "audio.output_device",
+        "web.search_provider",
+        "web.fetch_provider",
+        "web.max_results",
+        "conversation.timeout",
+        "conversation.turn_grace",
+        "voice.wake_phrases",
+        "voice.speech_volume_boost",
+        "voice.speech_speed",
+    ]
+
+
+def test_the_options_the_model_may_change_are_marked_editable() -> None:
+    paths = [option.path for option in config_options() if option.editable]
+
+    assert paths == [
+        "timezone",
+        "conversation.timeout",
+        "conversation.turn_grace",
+        "voice.speech_volume_boost",
+        "voice.speech_speed",
     ]
 
 
@@ -577,6 +629,22 @@ def test_a_required_setting_must_be_a_string() -> None:
         count: Annotated[int, Required()] = 0
 
     with pytest.raises(TypeError, match="only str settings can be required"):
+        tuple(walk(Marked))
+
+
+def test_a_secret_setting_cannot_be_visible() -> None:
+    class Marked(BaseModel):
+        key: Annotated[str, Secret(), ModelVisible()] = ""
+
+    with pytest.raises(TypeError, match="the model must not see it"):
+        tuple(walk(Marked))
+
+
+def test_a_setting_with_an_environment_variable_cannot_be_editable() -> None:
+    class Marked(BaseModel):
+        url: Annotated[str, EnvVar("RICKY_TEST_URL"), ModelVisible(editable=True)] = ""
+
+    with pytest.raises(TypeError, match="set by RICKY_TEST_URL; an edit would not apply"):
         tuple(walk(Marked))
 
 

@@ -1,9 +1,8 @@
 import base64
 from collections.abc import Sequence
-from typing import Any
 
 import aiohttp
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, JsonValue, ValidationError
 
 from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
@@ -83,7 +82,7 @@ class _WireTranscription(BaseModel):
     usage: _WireUsage | None = None
 
 
-def _build_payload(model: str, audio_b64: str) -> dict[str, Any]:
+def _build_payload(model: str, audio_b64: str) -> dict[str, JsonValue]:
     return {
         "model": model,
         "input_audio": {"data": audio_b64, "format": "wav"},

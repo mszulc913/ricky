@@ -19,7 +19,9 @@ from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import (
+    ChangeSetting,
     CurrentTime,
+    ShowSettings,
     Sleep,
     Weather,
     WebFetch,
@@ -78,8 +80,10 @@ def build_assistant(
         [
             WebSearch(search),
             WebFetch(fetch, context.urls),
-            Weather(config.timezone),
-            CurrentTime(config.timezone),
+            Weather(config_store.timezone),
+            CurrentTime(config_store.timezone),
+            ShowSettings(config_store),
+            ChangeSetting(config_store),
             Sleep(),
         ],
         max_iterations=config.llm.max_iterations,
