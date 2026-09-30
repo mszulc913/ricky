@@ -17,6 +17,7 @@ from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
+from ricky.robot import Activity
 from tests.fakes import FakeCompletion, FakeMotionDevice
 from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
 
@@ -179,12 +180,12 @@ async def test_acknowledging_lasts_until_the_turn_ends() -> None:
 
     harness.conversation.submit("hello")
     await until(lambda: harness.renderer.calls == ["start"])
-    acknowledging_while_rendering = harness.motion.is_acknowledging
+    activities_while_rendering = set(harness.motion.activities)
     release.set()
     await harness.conversation.wait_until_responded()
 
-    assert acknowledging_while_rendering
-    assert not harness.motion.is_acknowledging
+    assert activities_while_rendering == {Activity.ACKNOWLEDGING}
+    assert harness.motion.activities == set()
 
     await harness.conversation.aclose()
 
@@ -195,7 +196,7 @@ async def test_an_interrupted_turn_stops_acknowledging() -> None:
     harness.conversation.submit("hello")
     await until(lambda: harness.renderer.calls == ["start"])
     harness.conversation.interrupt()
-    await until(lambda: not harness.motion.is_acknowledging)
+    await until(lambda: harness.motion.activities == set())
 
     assert harness.renderer.calls == ["start", "cancelled"]
 
@@ -209,10 +210,15 @@ async def test_a_submission_that_cuts_off_a_turn_keeps_its_own_acknowledgement()
     await until(lambda: harness.renderer.calls == ["start"])
     harness.conversation.submit("actually, wait")
     await until(lambda: harness.renderer.calls == ["start", "cancelled", "start"])
-
-    assert harness.motion.is_acknowledging
-
+    changes_during_the_second_turn = list(harness.motion.activity_changes)
     await harness.conversation.aclose()
+
+    assert changes_during_the_second_turn == [
+        ("start", Activity.ACKNOWLEDGING),
+        ("stop", Activity.ACKNOWLEDGING),
+        ("start", Activity.ACKNOWLEDGING),
+    ]
+    assert harness.motion.activities == set()
 
 
 async def test_state_is_responding_while_render_in_flight() -> None:

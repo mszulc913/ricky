@@ -4,6 +4,7 @@ import pytest
 
 from ricky.conversation.render import MotionRenderer
 from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall
+from ricky.robot import Activity
 from tests.fakes import FakeMotionDevice
 from tests.helpers import gated_stream, stream, until
 
@@ -27,54 +28,86 @@ async def test_moves_arrive_in_order() -> None:
     assert motion.played == ["nod", "dance"]
 
 
-async def test_a_tool_call_starts_the_thinking_cue() -> None:
+async def test_a_tool_call_starts_the_thinking_activity() -> None:
     motion = FakeMotionDevice()
     gate = asyncio.Event()
 
     task = asyncio.create_task(MotionRenderer(motion).render(gated_stream([TOOL_CALL], gate)))
-    await until(lambda: motion.is_thinking)
+    await until(lambda: motion.activities == {Activity.THINKING})
 
     gate.set()
     await task
 
 
-async def test_reasoning_tokens_start_the_thinking_cue() -> None:
+async def test_reasoning_tokens_start_the_thinking_activity() -> None:
     motion = FakeMotionDevice()
     gate = asyncio.Event()
     events = [ThinkingDelta(content="let me work this out")]
 
     task = asyncio.create_task(MotionRenderer(motion).render(gated_stream(events, gate)))
-    await until(lambda: motion.is_thinking)
+    await until(lambda: motion.activities == {Activity.THINKING})
 
     gate.set()
     await task
 
 
-async def test_text_after_reasoning_stops_the_thinking_cue() -> None:
+@pytest.mark.parametrize(
+    "thinking",
+    [
+        pytest.param(ThinkingDelta(content="hmm"), id="after-reasoning"),
+        pytest.param(TOOL_CALL, id="after-a-tool-call"),
+    ],
+)
+async def test_text_stops_the_thinking_activity_while_the_turn_runs(
+    thinking: ThinkingDelta | ToolCall,
+) -> None:
     motion = FakeMotionDevice()
-    events = [ThinkingDelta(content="hmm"), TextDelta(content="Here you go")]
+    gate = asyncio.Event()
+    events = [thinking, TextDelta(content="Here you go")]
 
-    await MotionRenderer(motion).render(stream(events))
+    task = asyncio.create_task(MotionRenderer(motion).render(gated_stream(events, gate)))
+    await until(
+        lambda: (
+            motion.activity_changes
+            == [
+                ("start", Activity.THINKING),
+                ("stop", Activity.THINKING),
+            ]
+        )
+    )
 
-    assert not motion.is_thinking
+    assert not task.done()
+
+    gate.set()
+    await task
 
 
-async def test_text_after_a_tool_call_stops_the_thinking_cue() -> None:
+async def test_a_tool_call_after_text_starts_thinking_again() -> None:
     motion = FakeMotionDevice()
+    gate = asyncio.Event()
+    events = [TOOL_CALL, TextDelta(content="let me check"), TOOL_CALL]
 
-    await MotionRenderer(motion).render(stream([TOOL_CALL, TextDelta(content="I found it")]))
+    task = asyncio.create_task(MotionRenderer(motion).render(gated_stream(events, gate)))
+    await until(lambda: len(motion.activity_changes) == 3)
 
-    assert not motion.is_thinking
+    assert motion.activity_changes == [
+        ("start", Activity.THINKING),
+        ("stop", Activity.THINKING),
+        ("start", Activity.THINKING),
+    ]
+
+    gate.set()
+    await task
 
 
-async def test_cancellation_stops_the_thinking_cue() -> None:
+async def test_cancellation_stops_the_thinking_activity() -> None:
     motion = FakeMotionDevice()
     gate = asyncio.Event()
 
     task = asyncio.create_task(MotionRenderer(motion).render(gated_stream([TOOL_CALL], gate)))
-    await until(lambda: motion.is_thinking)
+    await until(lambda: motion.activities == {Activity.THINKING})
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert not motion.is_thinking
+    assert motion.activities == set()

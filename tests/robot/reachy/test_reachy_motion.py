@@ -10,7 +10,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanContext, StatusCode
 from opentelemetry.util.types import AttributeValue
 
-from ricky.robot import Doa
+from ricky.robot import Activity, Doa
 from ricky.robot.reachy import ReachyMotionDevice
 from ricky.robot.reachy.animation import BODY_YAW_STEP
 from ricky.robot.reachy.speaker_tracking import MIN_VOTES
@@ -122,15 +122,16 @@ async def test_commands_are_traced_in_the_context_that_sent_them(
     with reachy_motion(FakeMini()) as motion:
         with trace.get_tracer(__name__).start_as_current_span("turn") as turn:
             motion.wake()
-            motion.thinking()
-            motion.play("nod")
-        await wait_for_commands(otel, 3)
+            with motion.switch(Activity.THINKING, on=True):
+                motion.play("nod")
+        await wait_for_commands(otel, 4)
 
     context = turn.get_span_context()
     assert motion_span_summaries(otel) == [
         ("motion wake", {}, context),
-        ("motion think", {}, context),
+        ("motion start thinking", {}, context),
         ("motion play", {}, context),
+        ("motion stop thinking", {}, context),
         ("motion sleep", {}, None),
     ]
 
@@ -156,11 +157,10 @@ async def test_the_animation_drives_the_robot_while_awake(otel: RecordedTelemetr
     mini = FakeMini()
     with reachy_motion(mini) as motion:
         motion.wake()
-        motion.speaking()
-        await wait_for_commands(otel, 2)
-        speaking = await collect_targets(mini, 3)
+        with motion.switch(Activity.SPEAKING, on=True):
+            await wait_for_commands(otel, 2)
+            speaking = await collect_targets(mini, 3)
 
-        motion.stop_speaking()
         await wait_for_commands(otel, 3)
         after = await collect_targets(mini, 3)
 
@@ -173,11 +173,11 @@ async def test_speaking_outlasts_sleep(otel: RecordedTelemetry) -> None:
     mini = FakeMini()
     with reachy_motion(mini) as motion:
         motion.wake()
-        motion.speaking()
-        motion.sleep()
-        motion.wake()
-        await wait_for_commands(otel, 4)
-        after = await collect_targets(mini, 3)
+        with motion.switch(Activity.SPEAKING, on=True):
+            motion.sleep()
+            motion.wake()
+            await wait_for_commands(otel, 4)
+            after = await collect_targets(mini, 3)
 
     assert [(target.head, target.body_yaw) for target in after] == [(None, None)] * 3
 

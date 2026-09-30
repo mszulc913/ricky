@@ -8,7 +8,7 @@ from opentelemetry import trace
 from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, TurnEvent
-from ricky.robot import AudioDevice, MotionDevice
+from ricky.robot import Activity, AudioDevice, MotionDevice
 from ricky.voice.effects import apply_effects
 from ricky.voice.tts import TextToSpeech
 
@@ -36,21 +36,16 @@ class SpeechRenderer(Renderer):
         self._motion = motion
 
     async def render(self, events: AsyncIterable[TurnEvent]) -> None:
-        speaking = False
-        try:
-            async with aclosing(_sentences(events)) as sentences:
-                async for sentence in sentences:
-                    await self._speak(sentence)
-                    if not speaking:
-                        self._motion.speaking()
-                        speaking = True
-            await self._audio.wait_until_drained()
-        except BaseException:
-            self._audio.stop()
-            raise
-        finally:
-            if speaking:
-                self._motion.stop_speaking()
+        with self._motion.switch(Activity.SPEAKING) as speaking:
+            try:
+                async with aclosing(_sentences(events)) as sentences:
+                    async for sentence in sentences:
+                        await self._speak(sentence)
+                        speaking.on()
+                await self._audio.wait_until_drained()
+            except BaseException:
+                self._audio.stop()
+                raise
 
     async def _speak(self, sentence: str) -> None:
         with tracer.start_as_current_span(

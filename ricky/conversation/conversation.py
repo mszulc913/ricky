@@ -15,7 +15,7 @@ from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
-from ricky.robot import MotionDevice
+from ricky.robot import Activity, MotionDevice
 from ricky.tracing import fail_span, untraced_context
 
 logger = get_logger()
@@ -133,11 +133,8 @@ class Conversation:
         if teardown is not None:
             await teardown
 
-        self._motion.acknowledging()
-        try:
+        with self._motion.switch(Activity.ACKNOWLEDGING, on=True):
             await self._run_turn(text)
-        finally:
-            self._motion.stop_acknowledging()
 
     async def _run_turn(self, text: str) -> None:
         attributes = {"ricky.turn.request": text}
