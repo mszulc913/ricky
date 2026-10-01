@@ -73,7 +73,9 @@ def build_assistant(
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
     config = config_store.current
-    context = AgentContext(storage=JsonlSessionStore(config.session_store.root))
+    context = AgentContext(
+        storage=JsonlSessionStore(config.session_store.root), persona_path=config.persona.path
+    )
     agent = Agent(
         completion,
         context,

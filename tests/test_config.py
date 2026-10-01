@@ -515,6 +515,7 @@ def test_config_options_lists_every_setting() -> None:
         "conversation.timeout",
         "conversation.turn_grace",
         "session_store.root",
+        "persona.path",
         "wake_archive.enabled",
         "wake_archive.root",
         "wake_archive.max_bytes",
@@ -657,6 +658,7 @@ def test_the_options_resolved_from_this_machine_are_marked_detected(
     assert [option.path for option in config_options() if option.detected] == [
         "timezone",
         "session_store.root",
+        "persona.path",
         "wake_archive.root",
     ]
     assert by_path["timezone"].annotation is ZoneInfo

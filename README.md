@@ -39,13 +39,25 @@ uv run ricky local --text
 ```
 
 ## Configuration
-Configuration lives in `settings.json` under your config directory:
+
+### Settings file
+Configuration settings live in `settings.json` under your config directory:
 `$XDG_CONFIG_HOME/ricky/settings.json` (typically `~/.config/ricky/settings.json`).
 Run `ricky config` for the full list of settings with descriptions, defaults and current values.
 `ricky default-config` prints a JSON with default values.
 
 The following settings can be supplied through environment variables (they take
 precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`
+
+### RICKY.md
+You can personalize ricky's system prompt with the `RICKY.md` file
+(`$XDG_CONFIG_HOME/ricky/RICKY.md`, typically `~/.config/ricky/RICKY.md`).
+`ricky` reads it at the start of each conversation and injects it into the system
+prompt. Use it to set ricky's personality, record facts about your household, or
+direct how ricky behaves. A missing file is ignored.
+
+`ricky deploy` copies the file to the robot along with the settings, unless you pass
+`--no-copy-settings`.
 
 ## Telemetry
 
