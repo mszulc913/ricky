@@ -1,3 +1,4 @@
+import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -233,6 +234,45 @@ def test_deploy_rejects_a_missing_source_checkout(
         f"{tmp_path / '.python-version'}, {tmp_path / 'ricky'}; "
         "run from a source checkout or pass --project-root"
     )
+
+
+def test_deploy_ships_the_persona_without_the_local_path(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobot()
+    persona_file = tmp_path / "elsewhere" / "RICKY.md"
+    persona_file.parent.mkdir()
+    persona_file.write_text("# Ricky\n\nBe warm and a little dry.\n", encoding="utf-8")
+
+    deploy(
+        host,
+        config=deployable_config(persona={"path": persona_file}),
+        dashboard_endpoint=None,
+        project_root=project_root,
+    )
+
+    assert host.writes[Path("/home/pollen/.config/ricky/RICKY.md")] == (
+        b"# Ricky\n\nBe warm and a little dry.\n",
+        0o600,
+        "pollen",
+    )
+    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
+    assert settings["persona"] == {}
+
+
+def test_deploy_without_a_persona_file_writes_no_persona(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobot()
+
+    deploy(
+        host,
+        config=deployable_config(persona={"path": tmp_path / "RICKY.md"}),
+        dashboard_endpoint=None,
+        project_root=project_root,
+    )
+
+    assert Path("/home/pollen/.config/ricky/RICKY.md") not in host.writes
 
 
 def test_shell_host_rejects_a_target_that_looks_like_an_option() -> None:

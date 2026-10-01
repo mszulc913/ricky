@@ -73,6 +73,10 @@ def _wake_archive_root() -> Path:
     return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "wake_archive"
 
 
+def _persona_path() -> Path:
+    return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "RICKY.md"
+
+
 def _detect_timezone() -> ZoneInfo:
     keys = []
     if tz := os.environ.get("TZ", "").removeprefix(":"):
@@ -209,6 +213,17 @@ class ConversationConfig(_Model):
         allow_inf_nan=False,
         description=(
             "Extra seconds a turn gets to finish after the session timeout before it is cut off."
+        ),
+    )
+
+
+class PersonaConfig(_Model):
+    path: Annotated[Path, Detected()] = Field(
+        default_factory=_persona_path,
+        description=(
+            "File whose contents are appended to the system prompt at the start of "
+            "each conversation. Defaults to $XDG_CONFIG_HOME/ricky/RICKY.md, or "
+            "~/.config/ricky/RICKY.md when unset. A missing file is ignored."
         ),
     )
 
@@ -394,6 +409,9 @@ class Config(_Model):
     )
     session_store: SessionStoreConfig = Field(
         default_factory=SessionStoreConfig, description="Session transcript storage."
+    )
+    persona: PersonaConfig = Field(
+        default_factory=PersonaConfig, description="Persona text added to the system prompt."
     )
     wake_archive: WakeArchiveConfig = Field(
         default_factory=WakeArchiveConfig, description="Wake attempt recordings."

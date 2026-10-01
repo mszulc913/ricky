@@ -22,6 +22,69 @@ ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="hi")])
 SYSTEM_MESSAGE = Message(role="system", content=[Text(content=SYSTEM_PROMPT)])
 
 
+def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
+    persona_path.write_text(persona, encoding="utf-8")
+    return AgentContext(persona_path=persona_path)
+
+
+async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> None:
+    context = context_with_persona(tmp_path / "RICKY.md", "Be warm and a little dry.")
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (
+        Message(
+            role="system",
+            content=[Text(content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.")],
+        ),
+        USER_MESSAGE,
+    )
+
+
+async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
+    context = AgentContext(persona_path=tmp_path / "RICKY.md")
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+
+
+async def test_an_empty_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
+    context = context_with_persona(tmp_path / "RICKY.md", "   \n")
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+
+
+async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
+    persona_path = tmp_path / "RICKY.md"
+    persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
+    context = AgentContext(system_prompt="", persona_path=persona_path)
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (
+        Message(role="system", content=[Text(content="Be warm and a little dry.")]),
+        USER_MESSAGE,
+    )
+
+
+async def test_the_persona_is_read_at_the_start_of_each_session(tmp_path: Path) -> None:
+    persona_path = tmp_path / "RICKY.md"
+    context = context_with_persona(persona_path, "first persona")
+    await context.add_message(USER_MESSAGE)
+    await context.close_session()
+
+    persona_path.write_text("second persona", encoding="utf-8")
+    await context.add_message(ASSISTANT_MESSAGE)
+
+    assert context.messages() == (
+        Message(role="system", content=[Text(content=f"{SYSTEM_PROMPT}\n\nsecond persona")]),
+        ASSISTANT_MESSAGE,
+    )
+
+
 async def test_the_system_prompt_heads_the_transcript() -> None:
     context = AgentContext()
 

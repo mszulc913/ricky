@@ -9,7 +9,7 @@ from string import Template
 from typing import Protocol
 from urllib.parse import urlsplit
 
-from ricky.config import Config, TelemetryExporterConfig, check_config, config_dump
+from ricky.config import Config, PersonaConfig, TelemetryExporterConfig, check_config, config_dump
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -22,6 +22,7 @@ _SERVICE_USER = "pollen"
 _HOME = Path("/home") / _SERVICE_USER
 _UV = Path("/opt/uv/uv")
 _SETTINGS_DIR = _HOME / ".config" / "ricky"
+_PERSONA_FILE = _SETTINGS_DIR / "RICKY.md"
 _INSTALL_ROOT = Path("/opt/ricky")
 _VENV = Path("/venvs/ricky_venv")
 _SYSTEMD_UNITS_DIR = Path("/etc/systemd/system")
@@ -149,6 +150,7 @@ def deploy(
 ) -> None:
     sources = _project_sources(project_root)
     robot_config = None if config is None else _robot_config(config, dashboard_endpoint)
+    persona = None if config is None else _read_persona(config.persona.path)
     collector = None if dashboard_endpoint is None else _collector(host, dashboard_endpoint)
     _check_uv(host)
     services = [_RICKY_SERVICE] if collector is None else [_COLLECTOR_SERVICE, _RICKY_SERVICE]
@@ -166,7 +168,7 @@ def deploy(
     if robot_config is None:
         logger.info("keeping the robot's settings, telemetry exporters are unchanged")
     else:
-        _copy_settings(host, robot_config)
+        _copy_settings(host, robot_config, persona)
     _install_sources(host, sources)
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=_ROOT_USER)
@@ -197,7 +199,7 @@ def _robot_config(config: Config, dashboard_endpoint: str | None) -> Config:
         else (TelemetryExporterConfig(endpoint=_LOCAL_COLLECTOR_ENDPOINT),)
     )
     telemetry = config.telemetry.model_copy(update={"exporters": exporters})
-    robot_config = config.model_copy(update={"telemetry": telemetry})
+    robot_config = config.model_copy(update={"telemetry": telemetry, "persona": PersonaConfig()})
     check_config(robot_config, voice=True)
     return robot_config
 
@@ -346,11 +348,24 @@ def _render_collector_unit() -> bytes:
     )
 
 
-def _copy_settings(host: Host, robot_config: Config) -> None:
+def _copy_settings(host: Host, robot_config: Config, persona: bytes | None) -> None:
     logger.info("copying settings", path=str(_SETTINGS_DIR / "settings.json"))
     document = json.dumps(config_dump(robot_config), indent=2) + "\n"
     _create_directories(host, [_SETTINGS_DIR.parent, _SETTINGS_DIR], owner=_SERVICE_USER)
     host.write(_SETTINGS_DIR / "settings.json", document.encode(), mode=0o600, owner=_SERVICE_USER)
+    if persona is not None:
+        logger.info("copying persona", path=str(_PERSONA_FILE))
+        host.write(_PERSONA_FILE, persona, mode=0o600, owner=_SERVICE_USER)
+
+
+def _read_persona(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        logger.info("no persona file to deploy", path=str(path))
+        return None
+    except OSError as e:
+        raise DeployError(f"could not read persona file {path}: {e}") from None
 
 
 def _install_sources(host: Host, sources: Sequence[Path]) -> None:
