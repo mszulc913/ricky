@@ -94,7 +94,7 @@ def build(
     storage: SessionStore | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
-    context = AgentContext(system_prompt="", storage=storage)
+    context = AgentContext(sections=(), storage=storage)
     agent = Agent(
         completion,
         context,

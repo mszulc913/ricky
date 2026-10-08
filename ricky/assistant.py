@@ -17,6 +17,7 @@ from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
+from ricky.llm.prompt import SYSTEM_PROMPT, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import (
     ChangeSetting,
@@ -27,6 +28,7 @@ from ricky.llm.tools import (
     WebFetch,
     WebSearch,
 )
+from ricky.memory import PinnedMemory
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -73,8 +75,10 @@ def build_assistant(
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
     config = config_store.current
+    pinned_memory = PinnedMemory(config.memory.root)
     context = AgentContext(
-        storage=JsonlSessionStore(config.session_store.root), persona_path=config.persona.path
+        sections=[StaticSection(SYSTEM_PROMPT), FileSection(config.persona.path), pinned_memory],
+        storage=JsonlSessionStore(config.session_store.root),
     )
     agent = Agent(
         completion,
@@ -86,6 +90,7 @@ def build_assistant(
             CurrentTime(config_store.timezone),
             ShowSettings(config_store),
             ChangeSetting(config_store),
+            *pinned_memory.tools,
             Sleep(),
         ],
         max_iterations=config.llm.max_iterations,

@@ -114,7 +114,7 @@ def build(
     storage: SessionStore | None = None,
 ) -> Harness:
     agent = FakeAgent(turns)
-    context = AgentContext(system_prompt="", storage=storage)
+    context = AgentContext(sections=(), storage=storage)
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
     config_store = build_config_store(
@@ -628,7 +628,7 @@ async def test_a_failed_turn_is_traced_as_an_error(
 async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
     otel: RecordedTelemetry,
 ) -> None:
-    context = AgentContext(system_prompt="")
+    context = AgentContext(sections=())
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
     agent = Agent(completion, context, [], max_iterations=1, tool_timeout=60.0)
     renderer = StallingRenderer()

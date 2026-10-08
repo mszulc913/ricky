@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ricky.config import ConfigView, WakeArchiveConfig
+from ricky.files import write_atomic
 from ricky.logging import get_logger
 from ricky.robot import AudioFrame
 from ricky.tracing import current_trace_id
@@ -79,8 +80,8 @@ class WakeArchive:
         day.mkdir(parents=True, exist_ok=True)
         stem = f"{attempt.timestamp.strftime('%H%M%S.%f')}_{next(self._sequence):06d}"
         audio_path = day / f"{stem}.ogg"
-        _write_atomically(audio_path, encode_opus(attempt.frames))
-        _write_atomically(_metadata_path(audio_path), json.dumps(attempt.metadata()).encode())
+        write_atomic(audio_path, encode_opus(attempt.frames))
+        write_atomic(_metadata_path(audio_path), json.dumps(attempt.metadata()).encode())
         size = _entry_size(audio_path)
         self._entries.append((audio_path, size))
         self._total += size
@@ -124,9 +125,3 @@ def _metadata_path(audio_path: Path) -> Path:
 def _entry_size(audio_path: Path) -> int:
     files = (audio_path, _metadata_path(audio_path))
     return sum(path.stat().st_size for path in files if path.exists())
-
-
-def _write_atomically(path: Path, data: bytes) -> None:
-    partial = path.with_name(f"{path.name}.tmp")
-    partial.write_bytes(data)
-    partial.replace(path)

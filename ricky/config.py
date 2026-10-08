@@ -73,6 +73,10 @@ def _wake_archive_root() -> Path:
     return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "wake_archive"
 
 
+def _memory_root() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "memory"
+
+
 def _persona_path() -> Path:
     return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "RICKY.md"
 
@@ -234,6 +238,16 @@ class SessionStoreConfig(_Model):
         description=(
             "Directory where session transcripts are stored. Defaults to "
             "$XDG_DATA_HOME/ricky/sessions, or ~/.local/share/ricky/sessions when unset."
+        ),
+    )
+
+
+class MemoryConfig(_Model):
+    root: Annotated[Path, Detected()] = Field(
+        default_factory=_memory_root,
+        description=(
+            "Directory where the assistant keeps its memory. Defaults to "
+            "$XDG_DATA_HOME/ricky/memory, or ~/.local/share/ricky/memory when unset."
         ),
     )
 
@@ -412,6 +426,9 @@ class Config(_Model):
     )
     persona: PersonaConfig = Field(
         default_factory=PersonaConfig, description="Persona text added to the system prompt."
+    )
+    memory: MemoryConfig = Field(
+        default_factory=MemoryConfig, description="Memory the assistant keeps across conversations."
     )
     wake_archive: WakeArchiveConfig = Field(
         default_factory=WakeArchiveConfig, description="Wake attempt recordings."
