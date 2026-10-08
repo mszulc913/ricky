@@ -516,6 +516,7 @@ def test_config_options_lists_every_setting() -> None:
         "conversation.turn_grace",
         "session_store.root",
         "persona.path",
+        "memory.root",
         "wake_archive.enabled",
         "wake_archive.root",
         "wake_archive.max_bytes",
@@ -659,11 +660,13 @@ def test_the_options_resolved_from_this_machine_are_marked_detected(
         "timezone",
         "session_store.root",
         "persona.path",
+        "memory.root",
         "wake_archive.root",
     ]
     assert by_path["timezone"].annotation is ZoneInfo
     assert by_path["timezone"].default == ZoneInfo("Asia/Tokyo")
     assert by_path["session_store.root"].default == tmp_path / "ricky" / "sessions"
+    assert by_path["memory.root"].default == tmp_path / "ricky" / "memory"
     assert by_path["wake_archive.root"].default == tmp_path / "ricky" / "wake_archive"
 
 

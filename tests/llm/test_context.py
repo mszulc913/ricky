@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from ricky.llm.context import AgentContext, UrlAllowlist
-from ricky.llm.prompt import SYSTEM_PROMPT
+from ricky.llm.prompt import SYSTEM_PROMPT, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.types import Message, Role, Text, Usage
 
@@ -24,7 +24,18 @@ SYSTEM_MESSAGE = Message(role="system", content=[Text(content=SYSTEM_PROMPT)])
 
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     persona_path.write_text(persona, encoding="utf-8")
-    return AgentContext(persona_path=persona_path)
+    return AgentContext(sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)])
+
+
+class FailingOnceSection:
+    def __init__(self) -> None:
+        self.failed = False
+
+    async def render(self) -> str:
+        if not self.failed:
+            self.failed = True
+            raise OSError("disk unavailable")
+        return SYSTEM_PROMPT
 
 
 async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> None:
@@ -42,7 +53,9 @@ async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> N
 
 
 async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
-    context = AgentContext(persona_path=tmp_path / "RICKY.md")
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT), FileSection(tmp_path / "RICKY.md")]
+    )
 
     await context.add_message(USER_MESSAGE)
 
@@ -57,10 +70,32 @@ async def test_an_empty_persona_file_leaves_the_system_prompt_alone(tmp_path: Pa
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
 
 
+async def test_a_persona_path_that_is_a_directory_leaves_the_system_prompt_alone(
+    tmp_path: Path,
+) -> None:
+    persona_path = tmp_path / "RICKY.md"
+    persona_path.mkdir()
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)])
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+
+
+async def test_a_persona_that_is_not_utf8_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
+    persona_path = tmp_path / "RICKY.md"
+    persona_path.write_bytes(b"\xff")
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)])
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+
+
 async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
-    context = AgentContext(system_prompt="", persona_path=persona_path)
+    context = AgentContext(sections=[FileSection(persona_path)])
 
     await context.add_message(USER_MESSAGE)
 
@@ -86,7 +121,7 @@ async def test_the_persona_is_read_at_the_start_of_each_session(tmp_path: Path) 
 
 
 async def test_the_system_prompt_heads_the_transcript() -> None:
-    context = AgentContext()
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)])
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
@@ -99,7 +134,7 @@ async def test_the_system_prompt_heads_the_transcript() -> None:
 
 
 async def test_an_empty_prompt_sends_no_system_message() -> None:
-    context = AgentContext(system_prompt="")
+    context = AgentContext(sections=())
 
     await context.add_message(USER_MESSAGE)
 
@@ -107,7 +142,7 @@ async def test_an_empty_prompt_sends_no_system_message() -> None:
 
 
 async def test_messages_are_a_snapshot_the_next_append_does_not_touch() -> None:
-    context = AgentContext(system_prompt="")
+    context = AgentContext(sections=())
     await context.add_message(USER_MESSAGE)
 
     snapshot = context.messages()
@@ -121,7 +156,7 @@ async def test_messages_are_a_snapshot_the_next_append_does_not_touch() -> None:
 
 
 async def test_closing_the_session_drops_the_transcript() -> None:
-    context = AgentContext()
+    context = AgentContext(sections=())
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
 
@@ -131,7 +166,7 @@ async def test_closing_the_session_drops_the_transcript() -> None:
 
 
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
-    context = AgentContext()
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)])
     await context.add_message(USER_MESSAGE)
     await context.close_session()
 
@@ -145,7 +180,7 @@ async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
     ["user", "tool"],
 )
 async def test_a_url_the_user_or_a_tool_brought_in_becomes_fetchable(role: Role) -> None:
-    context = AgentContext()
+    context = AgentContext(sections=())
 
     await context.add_message(
         Message(role=role, content=[Text(content="see https://example.com/page")])
@@ -159,7 +194,7 @@ async def test_a_url_the_user_or_a_tool_brought_in_becomes_fetchable(role: Role)
     ["system", "developer", "assistant"],
 )
 async def test_a_url_the_model_wrote_itself_stays_unfetchable(role: Role) -> None:
-    context = AgentContext()
+    context = AgentContext(sections=())
 
     await context.add_message(
         Message(role=role, content=[Text(content="see https://example.com/page")])
@@ -169,7 +204,7 @@ async def test_a_url_the_model_wrote_itself_stays_unfetchable(role: Role) -> Non
 
 
 async def test_urls_are_read_out_of_a_json_tool_result() -> None:
-    context = AgentContext()
+    context = AgentContext(sections=())
     result = json.dumps(
         {"results": [{"url": "https://example.com/a"}, {"url": "https://example.com/b"}]}
     )
@@ -218,7 +253,7 @@ def test_the_allowlist_rejects_near_misses(url: str) -> None:
 
 
 async def test_closing_the_session_forgets_the_urls_it_allowed() -> None:
-    context = AgentContext()
+    context = AgentContext(sections=())
     await context.add_message(USER_MESSAGE_WITH_URL)
 
     await context.close_session()
@@ -227,7 +262,7 @@ async def test_closing_the_session_forgets_the_urls_it_allowed() -> None:
 
 
 async def test_the_allowlist_the_tools_hold_survives_the_session_it_was_cleared_in() -> None:
-    context = AgentContext()
+    context = AgentContext(sections=())
     allowlist = context.urls
 
     await context.close_session()
@@ -240,14 +275,14 @@ async def test_the_allowlist_the_tools_hold_survives_the_session_it_was_cleared_
 async def test_nothing_is_stored_before_the_first_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
 
-    AgentContext(storage=store)
+    AgentContext(sections=(), storage=store)
 
     assert await store.list_sessions() == []
 
 
 async def test_the_stored_session_is_named_after_the_first_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(storage=store)
+    context = AgentContext(sections=(), storage=store)
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
@@ -260,7 +295,7 @@ async def test_the_stored_session_is_named_after_the_first_message(tmp_path: Pat
 
 async def test_a_long_first_message_is_cut_down_to_a_name(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(storage=store)
+    context = AgentContext(sections=(), storage=store)
 
     await context.add_message(Message(role="user", content=[Text(content="w" * 150)]))
 
@@ -272,7 +307,7 @@ async def test_a_long_first_message_is_cut_down_to_a_name(tmp_path: Path) -> Non
 
 async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(storage=store)
+    context = AgentContext(sections=(), storage=store)
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
@@ -285,7 +320,7 @@ async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
 
 async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(storage=store)
+    context = AgentContext(sections=(), storage=store)
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE, USAGE)
@@ -301,7 +336,7 @@ async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
 
 async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(storage=store)
+    context = AgentContext(sections=(), storage=store)
     await context.add_message(USER_MESSAGE)
 
     await context.close_session()
@@ -313,3 +348,17 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
         [USER_MESSAGE],
         [ASSISTANT_MESSAGE],
     ]
+
+
+async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=[FailingOnceSection()], storage=store)
+    with pytest.raises(OSError, match="disk unavailable"):
+        await context.add_message(USER_MESSAGE)
+
+    await context.add_message(USER_MESSAGE)
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+    assert [entry.message for entry in session.entries] == [USER_MESSAGE]
