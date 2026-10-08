@@ -12,8 +12,8 @@ from ricky.config import ConfigView, WakeArchiveConfig
 from ricky.logging import get_logger
 from ricky.robot import AudioFrame
 from ricky.tracing import current_trace_id
+from ricky.voice.codecs import encode_opus
 from ricky.voice.wake_words import WakeDetection
-from ricky.voice.wav import encode_wav
 
 logger = get_logger()
 
@@ -68,28 +68,31 @@ class WakeArchive:
     def _scan(self, root: Path) -> None:
         for partial in root.glob("*/*.tmp"):
             partial.unlink(missing_ok=True)
-        self._entries = deque((wav, _size(wav)) for wav in sorted(root.glob("*/*.wav")))
+        self._entries = deque(
+            (audio_path, _entry_size(audio_path)) for audio_path in sorted(root.glob("*/*.ogg"))
+        )
         self._total = sum(size for _, size in self._entries)
         self._root = root
 
     def _write(self, root: Path, attempt: "_WakeAttempt") -> None:
         day = root / attempt.timestamp.strftime("%Y-%m-%d")
         day.mkdir(parents=True, exist_ok=True)
-        wav = day / f"{attempt.timestamp.strftime('%H%M%S.%f')}_{next(self._sequence):06d}.wav"
-        _write_atomically(wav, encode_wav(attempt.frames))
-        _write_atomically(_metadata_path(wav), json.dumps(attempt.metadata()).encode())
-        size = _size(wav)
-        self._entries.append((wav, size))
+        stem = f"{attempt.timestamp.strftime('%H%M%S.%f')}_{next(self._sequence):06d}"
+        audio_path = day / f"{stem}.ogg"
+        _write_atomically(audio_path, encode_opus(attempt.frames))
+        _write_atomically(_metadata_path(audio_path), json.dumps(attempt.metadata()).encode())
+        size = _entry_size(audio_path)
+        self._entries.append((audio_path, size))
         self._total += size
 
     def _prune(self, max_bytes: int) -> None:
         while self._entries and self._total > max_bytes:
-            wav, size = self._entries.popleft()
+            audio_path, size = self._entries.popleft()
             self._total -= size
-            wav.unlink(missing_ok=True)
-            _metadata_path(wav).unlink(missing_ok=True)
+            audio_path.unlink(missing_ok=True)
+            _metadata_path(audio_path).unlink(missing_ok=True)
             with suppress(OSError):
-                wav.parent.rmdir()
+                audio_path.parent.rmdir()
 
 
 @dataclass(frozen=True)
@@ -114,12 +117,13 @@ class _WakeAttempt:
         }
 
 
-def _metadata_path(wav: Path) -> Path:
-    return wav.with_suffix(".json")
+def _metadata_path(audio_path: Path) -> Path:
+    return audio_path.with_suffix(".json")
 
 
-def _size(wav: Path) -> int:
-    return sum(path.stat().st_size for path in (wav, _metadata_path(wav)) if path.exists())
+def _entry_size(audio_path: Path) -> int:
+    files = (audio_path, _metadata_path(audio_path))
+    return sum(path.stat().st_size for path in files if path.exists())
 
 
 def _write_atomically(path: Path, data: bytes) -> None:

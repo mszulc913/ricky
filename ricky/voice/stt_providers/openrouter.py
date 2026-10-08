@@ -7,8 +7,8 @@ from pydantic import BaseModel, JsonValue, ValidationError
 from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
 from ricky.robot import AudioFrame
+from ricky.voice.codecs import encode_wav
 from ricky.voice.stt import RetryableTranscriptionError, SpeechToText, TranscriptionError
-from ricky.voice.wav import encode_wav
 
 logger = get_logger()
 

@@ -18,6 +18,7 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-grpc>=1.44.0",
     "opentelemetry-instrumentation-aiohttp-client>=0.65b0",
     "opentelemetry-instrumentation-logging>=0.65b0",
+    "soundfile>=0.13",
 ]
 keywords = [""]
 

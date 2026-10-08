@@ -1,5 +1,4 @@
 import asyncio
-import wave
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -7,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import soundfile
 from opentelemetry import trace
 from opentelemetry.trace import format_trace_id
 from structlog.testing import capture_logs
@@ -18,7 +18,7 @@ from ricky.voice.wake_words import WakeDetection
 from tests.fakes import FRAME_SECONDS, speech_frame
 from tests.helpers import read_metadata, until
 
-ATTEMPT_FRAMES = 10
+ATTEMPT_FRAMES = 100
 NOT_DETECTED = WakeDetection(detected=False)
 
 
@@ -60,13 +60,10 @@ async def attempt_size(tmp_path: Path) -> int:
     return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
 
 
-async def test_a_wake_attempt_is_stored_as_a_wav_and_its_metadata(tmp_path: Path) -> None:
+async def test_a_wake_attempt_is_stored_as_ogg_opus_and_its_metadata(tmp_path: Path) -> None:
     root = tmp_path / "archive"
     archive = WakeArchive(archive_settings(root).wake_archive)
-    frames = [
-        AudioFrame(pcm=np.array([-1.5, -1.0, 0.0], dtype=np.float32), sample_rate=8000),
-        AudioFrame(pcm=np.array([0.5, 1.0, 1.5], dtype=np.float32), sample_rate=8000),
-    ]
+    frames = [AudioFrame(pcm=np.zeros(160, dtype=np.float32), sample_rate=8000)]
 
     before = datetime.now(UTC)
     async with running(archive):
@@ -79,14 +76,12 @@ async def test_a_wake_attempt_is_stored_as_a_wav_and_its_metadata(tmp_path: Path
     [metadata_path] = root.glob("*/*.json")
     [stored] = read_metadata(root)
     timestamp = datetime.fromisoformat(stored["timestamp"])
-    wav = metadata_path.with_suffix(".wav")
-    assert sorted(root.rglob("*")) == [metadata_path.parent, metadata_path, wav]
+    audio = metadata_path.with_suffix(".ogg")
+    assert sorted(root.rglob("*")) == [metadata_path.parent, metadata_path, audio]
     assert metadata_path.parent.name == timestamp.strftime("%Y-%m-%d")
     assert before <= timestamp <= after
-    with wave.open(str(wav), "rb") as audio:
-        assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate()) == (1, 2, 8000)
-        samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype=np.int16)
-    assert np.array_equal(samples, [-32767, -32767, 0, 16383, 32767, 32767])
+    info = soundfile.info(audio)
+    assert (info.format, info.subtype, info.channels, info.samplerate) == ("OGG", "OPUS", 1, 8000)
 
 
 @pytest.mark.parametrize(
@@ -150,8 +145,8 @@ async def test_the_oldest_attempts_are_deleted_beyond_the_budget(tmp_path: Path)
             record(archive, transcript)
         await until(lambda: transcripts(root) == ["six", "ten"])
 
-    assert sorted(root.glob("*/*.wav")) == sorted(
-        path.with_suffix(".wav") for path in root.glob("*/*.json")
+    assert sorted(root.glob("*/*.ogg")) == sorted(
+        path.with_suffix(".ogg") for path in root.glob("*/*.json")
     )
 
 
@@ -185,7 +180,7 @@ async def test_an_attempt_larger_than_the_budget_is_not_kept(tmp_path: Path) -> 
         record(archive, "one")
         await until(lambda: transcripts(root) == ["one"])
 
-    assert len(list(root.glob("*/*.wav"))) == 1
+    assert len(list(root.glob("*/*.ogg"))) == 1
 
 
 async def test_attempts_stored_earlier_count_against_the_budget(tmp_path: Path) -> None:
@@ -212,7 +207,7 @@ async def test_leftovers_of_an_interrupted_write_are_cleaned_up(tmp_path: Path) 
     size = await attempt_size(tmp_path)
     old_day = root / "2020-01-01"
     old_day.mkdir(parents=True)
-    (old_day / "000000.000000_orphan.wav").write_bytes(bytes(size))
+    (old_day / "000000.000000_orphan.ogg").write_bytes(bytes(size))
     (old_day / "000000.000000_partial.json.tmp").write_bytes(bytes(10))
     archive = WakeArchive(archive_settings(root, max_bytes=size + size // 2).wake_archive)
 
