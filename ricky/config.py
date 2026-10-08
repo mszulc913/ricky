@@ -254,7 +254,7 @@ class WakeArchiveConfig(_Model):
         ),
     )
     max_bytes: int = Field(
-        default=2_000_000_000,
+        default=200_000_000,
         ge=0,
         description="Disk budget for the archive; the oldest wake attempts are deleted beyond it.",
     )
