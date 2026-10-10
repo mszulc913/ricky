@@ -37,10 +37,10 @@ async def _serve(
         config_store=config_store,
         audio=partial(ReachyAudioDevice, reachy_mini),
         motion=partial(ReachyMotionDevice.for_robot, reachy_mini),
-        stopped=partial(_stopped, stop_event),
+        stopped=partial(_wait_until_stopped, stop_event),
     )
 
 
-async def _stopped(stop_event: threading.Event) -> None:
+async def _wait_until_stopped(stop_event: threading.Event) -> None:
     while not stop_event.is_set():  # noqa: ASYNC110 - the event is owned by another thread
         await asyncio.sleep(_STOP_POLL_INTERVAL)

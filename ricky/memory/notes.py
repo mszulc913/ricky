@@ -37,7 +37,7 @@ class Notes:
         )
 
     def read(self, topic: str) -> str:
-        return self._existing_document(topic).read()
+        return self._open_existing_document(topic).read()
 
     def usage(self, topic: str, text: str) -> str:
         return self._open_document(topic).usage(text)
@@ -58,7 +58,7 @@ class Notes:
         return document.edit(text_to_replace, new_text)
 
     def rename(self, topic: str, new_topic: str) -> None:
-        source = self._existing_document(topic)
+        source = self._open_existing_document(topic)
         target = self._open_document(new_topic, argument="new_topic")
         if topic == new_topic:
             raise MemoryRefusedError("topic and new_topic are the same")
@@ -67,7 +67,7 @@ class Notes:
         source.rename(target)
 
     def delete(self, topic: str) -> None:
-        self._existing_document(topic).delete()
+        self._open_existing_document(topic).delete()
 
     async def render(self) -> str:
         topics = self.topics()
@@ -95,7 +95,7 @@ class Notes:
             return f"- {topic} (could not be read: {e})"
         return f"- {topic} (updated {modified.date().isoformat()}, {length} characters)"
 
-    def _existing_document(self, topic: str) -> Document:
+    def _open_existing_document(self, topic: str) -> Document:
         document = self._open_document(topic)
         if not document.exists():
             raise MemoryRefusedError(f"note {topic} does not exist")

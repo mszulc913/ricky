@@ -47,7 +47,7 @@ class ReachyAudioDevice(AudioDevice):
             frame_samples=self._frame_samples,
         )
 
-    async def frame(self) -> AudioFrame:
+    async def read_frame(self) -> AudioFrame:
         if len(self._pending) < self._frame_samples:
             await asyncio.to_thread(self._pull)
 
