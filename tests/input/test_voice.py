@@ -106,12 +106,12 @@ class GatedAudio(FakeAudioDevice):
         self.paused = asyncio.Event()
         self._resume = asyncio.Event()
 
-    async def frame(self) -> AudioFrame:
+    async def read_frame(self) -> AudioFrame:
         if self.served == self._pause_after:
             self.paused.set()
             await self._resume.wait()
             self.paused.clear()
-        return await super().frame()
+        return await super().read_frame()
 
     def resume(self) -> None:
         self._resume.set()

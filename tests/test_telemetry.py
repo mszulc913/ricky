@@ -23,11 +23,11 @@ from opentelemetry.sdk.trace import TracerProvider
 
 from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
 from ricky.telemetry import (
-    _logger_provider,
-    _meter_provider,
+    _build_logger_provider,
+    _build_meter_provider,
+    _build_tracer_provider,
     _resource,
     _shut_down,
-    _tracer_provider,
     otel_log_handler,
     telemetry,
 )
@@ -89,15 +89,15 @@ def endpoint_config(server: TestServer, **overrides: Any) -> TelemetryExporterCo
 
 
 def tracer_of(config: TelemetryConfig) -> TracerProvider | None:
-    return _tracer_provider(_resource(config.service_name), config)
+    return _build_tracer_provider(_resource(config.service_name), config)
 
 
 def meter_of(config: TelemetryConfig) -> MeterProvider | None:
-    return _meter_provider(_resource(config.service_name), config)
+    return _build_meter_provider(_resource(config.service_name), config)
 
 
 def logger_of(config: TelemetryConfig) -> LoggerProvider | None:
-    return _logger_provider(_resource(config.service_name), config)
+    return _build_logger_provider(_resource(config.service_name), config)
 
 
 class BarrierProvider:

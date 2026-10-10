@@ -58,7 +58,7 @@ class VoiceInput(Input):
     async def _listen(self) -> None:
         try:
             while True:
-                frame = await self._audio.frame()
+                frame = await self._audio.read_frame()
                 is_speech = await self._vad.is_speech(frame)
                 self._continuous_speech_duration = (
                     (self._continuous_speech_duration + frame.duration) if is_speech else 0.0

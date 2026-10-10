@@ -613,7 +613,7 @@ class ConfigStore:
             validated = config.model_dump(mode="json")
             for path in edits:
                 _assign(document, path, _value_at(validated, path))
-            updated = _overridden(config, self._overrides)
+            updated = _apply_overrides(config, self._overrides)
             _write(self._path, document)
             self._document = document
             self._current = updated
@@ -633,10 +633,10 @@ def _resolve(settings: Mapping[str, object], overrides: Mapping[str, object], pa
         config = Config.model_validate(settings)
     except ValidationError as e:
         raise ConfigError(f"invalid settings in {path}: {_describe(e)}") from None
-    return _overridden(config, overrides)
+    return _apply_overrides(config, overrides)
 
 
-def _overridden(config: Config, overrides: Mapping[str, object]) -> Config:
+def _apply_overrides(config: Config, overrides: Mapping[str, object]) -> Config:
     if not (edits := {**_environment(), **overrides}):
         return config
     try:
@@ -669,7 +669,9 @@ def _with_edits(config: Config, edits: Mapping[str, object]) -> Config:
     return Config.model_validate(data)
 
 
-def _section(data: dict[str, object], sections: Sequence[str], path: str) -> dict[str, object]:
+def _ensure_section(
+    data: dict[str, object], sections: Sequence[str], path: str
+) -> dict[str, object]:
     for section in sections:
         nested = data.setdefault(section, {})
         if not isinstance(nested, dict):
@@ -680,17 +682,17 @@ def _section(data: dict[str, object], sections: Sequence[str], path: str) -> dic
 
 def _assign(data: dict[str, object], path: str, value: object) -> None:
     *sections, name = path.split(".")
-    _section(data, sections, path)[name] = value
+    _ensure_section(data, sections, path)[name] = value
 
 
 def _value_at(data: dict[str, object], path: str) -> object:
     *sections, name = path.split(".")
-    return _section(data, sections, path)[name]
+    return _ensure_section(data, sections, path)[name]
 
 
 def _discard(data: dict[str, object], path: str) -> None:
     *sections, name = path.split(".")
-    _section(data, sections, path).pop(name, None)
+    _ensure_section(data, sections, path).pop(name, None)
 
 
 def _option(path: str, field: FieldInfo) -> ConfigOption:

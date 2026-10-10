@@ -108,7 +108,7 @@ async def test_a_frame_is_cut_to_size_from_what_the_microphone_delivered(
 
     backend.recording.send(bytearray(recorded[:300].tobytes()))
     backend.recording.send(bytearray(recorded[300:].tobytes()))
-    frame = await device.frame()
+    frame = await device.read_frame()
 
     assert frame.sample_rate == SAMPLE_RATE
     assert np.array_equal(frame.pcm, recorded[:FRAME_SAMPLES])
@@ -124,7 +124,7 @@ async def test_the_oldest_audio_is_dropped_once_the_backlog_is_full(
     for value in range(backlog + 1):
         chunk = np.full(FRAME_SAMPLES, value, dtype=np.float32)
         backend.recording.send(bytearray(chunk.tobytes()))
-    frame = await device.frame()
+    frame = await device.read_frame()
 
     assert np.array_equal(frame.pcm, np.ones(FRAME_SAMPLES, dtype=np.float32))
 

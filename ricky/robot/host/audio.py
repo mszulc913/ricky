@@ -76,7 +76,7 @@ class HostAudioDevice(AudioDevice):
             speaker=self._speaker.backend,
         )
 
-    async def frame(self) -> AudioFrame:
+    async def read_frame(self) -> AudioFrame:
         while len(self._pending) < self._frame_samples:
             self._pending = np.concatenate([self._pending, await self._captured.get()])
 

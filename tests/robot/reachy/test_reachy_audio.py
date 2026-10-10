@@ -114,8 +114,8 @@ async def test_frames_between_two_reads_carry_the_same_reading() -> None:
     device = reachy_audio(FakeMini(doa_readings=[(1.2, True), (2.0, True)]))
 
     before = time.monotonic()
-    first = await device.frame()
-    second = await device.frame()
+    first = await device.read_frame()
+    second = await device.read_frame()
     after = time.monotonic()
 
     assert first.doa == Doa(angle=1.2, head_yaw=0.0, measured_at=ANY)

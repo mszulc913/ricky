@@ -62,7 +62,7 @@ class Host(Protocol):
 
     def capture(self, command: Sequence[str]) -> str: ...
 
-    def client_address(self) -> str: ...
+    def find_client_address(self) -> str: ...
 
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None: ...
 
@@ -93,7 +93,7 @@ class ShellHost:
     def capture(self, command: Sequence[str]) -> str:
         return _run_process(self._command(command), capture=True)
 
-    def client_address(self) -> str:
+    def find_client_address(self) -> str:
         if self.target is None:
             return "127.0.0.1"
         client = self.capture(["sh", "-c", 'echo "$SSH_CLIENT"']).split()
@@ -148,10 +148,10 @@ def deploy(
     dashboard_endpoint: str | None,
     project_root: Path,
 ) -> None:
-    sources = _project_sources(project_root)
-    robot_config = None if config is None else _robot_config(config, dashboard_endpoint)
+    sources = _require_project_sources(project_root)
+    robot_config = None if config is None else _build_robot_config(config, dashboard_endpoint)
     persona = None if config is None else _read_persona(config.persona.path)
-    collector = None if dashboard_endpoint is None else _collector(host, dashboard_endpoint)
+    collector = None if dashboard_endpoint is None else _prepare_collector(host, dashboard_endpoint)
     _check_uv(host)
     services = [_RICKY_SERVICE] if collector is None else [_COLLECTOR_SERVICE, _RICKY_SERVICE]
 
@@ -181,7 +181,7 @@ class _Collector:
     architecture: str
 
 
-def _project_sources(project_root: Path) -> list[Path]:
+def _require_project_sources(project_root: Path) -> list[Path]:
     sources = [project_root / name for name in _SYNCED_SOURCES]
     missing = [str(source) for source in sources if not source.exists()]
     if missing:
@@ -192,7 +192,7 @@ def _project_sources(project_root: Path) -> list[Path]:
     return sources
 
 
-def _robot_config(config: Config, dashboard_endpoint: str | None) -> Config:
+def _build_robot_config(config: Config, dashboard_endpoint: str | None) -> Config:
     exporters = (
         ()
         if dashboard_endpoint is None
@@ -204,10 +204,10 @@ def _robot_config(config: Config, dashboard_endpoint: str | None) -> Config:
     return robot_config
 
 
-def _collector(host: Host, dashboard_endpoint: str) -> _Collector:
+def _prepare_collector(host: Host, dashboard_endpoint: str) -> _Collector:
     endpoint = _resolve_dashboard_endpoint(host, dashboard_endpoint)
-    env_file = _collector_env_file(endpoint)
-    architecture = _collector_architecture(host)
+    env_file = _build_collector_env_file(endpoint)
+    architecture = _detect_collector_architecture(host)
     _check_dashboard(host, endpoint)
     return _Collector(env_file=env_file, architecture=architecture)
 
@@ -215,7 +215,7 @@ def _collector(host: Host, dashboard_endpoint: str) -> _Collector:
 def _resolve_dashboard_endpoint(host: Host, dashboard_endpoint: str) -> str:
     match dashboard_endpoint.split(":"):
         case ["here", port] if port.isdigit():
-            address = host.client_address()
+            address = host.find_client_address()
             url_host = f"[{address}]" if ":" in address else address
             endpoint = f"http://{url_host}:{port}"
             logger.info("resolved dashboard endpoint", endpoint=endpoint)
@@ -224,7 +224,7 @@ def _resolve_dashboard_endpoint(host: Host, dashboard_endpoint: str) -> str:
             return dashboard_endpoint
 
 
-def _collector_env_file(dashboard_endpoint: str) -> bytes:
+def _build_collector_env_file(dashboard_endpoint: str) -> bytes:
     url = urlsplit(dashboard_endpoint)
     if (
         url.scheme not in ("http", "https")
@@ -243,7 +243,7 @@ def _collector_env_file(dashboard_endpoint: str) -> bytes:
     return f"DASHBOARD_OTLP_ENDPOINT={dashboard_endpoint}\n".encode()
 
 
-def _collector_architecture(host: Host) -> str:
+def _detect_collector_architecture(host: Host) -> str:
     machine = host.capture(["uname", "-m"]).strip()
     match machine:
         case "x86_64":
@@ -282,7 +282,7 @@ def _check_uv(host: Host) -> None:
 
 
 def _install_collector(host: Host, collector: _Collector) -> None:
-    if _collector_is_current(host):
+    if _is_collector_current(host):
         logger.info("collector is up to date", version=_COLLECTOR_VERSION)
     else:
         logger.info(
@@ -298,7 +298,7 @@ def _install_collector(host: Host, collector: _Collector) -> None:
     host.write(_COLLECTOR_UNIT_FILE, _render_collector_unit(), mode=0o644, owner=_ROOT_USER)
 
 
-def _collector_is_current(host: Host) -> bool:
+def _is_collector_current(host: Host) -> bool:
     script = f"if [ -x {_COLLECTOR_BINARY} ]; then {_COLLECTOR_BINARY} --version; fi"
     return host.capture(["sh", "-c", script]).split()[-1:] == [_COLLECTOR_VERSION]
 

@@ -46,7 +46,7 @@ class SileroVAD(VAD):
         self.reset()
 
     async def is_speech(self, frame: AudioFrame) -> bool:
-        probability = await asyncio.to_thread(self._probability, frame.pcm)
+        probability = await asyncio.to_thread(self._score_frame, frame.pcm)
         rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
         self._report_level(probability, rms, frame.duration)
         is_speech = probability >= self._threshold
@@ -81,14 +81,14 @@ class SileroVAD(VAD):
         self._peak_rms = 0.0
         self._since_report = 0.0
 
-    def _probability(self, pcm: PCM) -> float:
+    def _score_frame(self, pcm: PCM) -> float:
         if len(pcm) == 0 or len(pcm) % CHUNK_SAMPLES:
             raise ValueError(f"frame must be a multiple of {CHUNK_SAMPLES} samples, got {len(pcm)}")
 
         # every chunk advances the recurrent state, so they all have to be fed in order
-        return max(self._chunk_probability(chunk) for chunk in pcm.reshape(-1, CHUNK_SAMPLES))
+        return max(self._score_chunk(chunk) for chunk in pcm.reshape(-1, CHUNK_SAMPLES))
 
-    def _chunk_probability(self, chunk: PCM) -> float:
+    def _score_chunk(self, chunk: PCM) -> float:
         window = np.concatenate([self._context, chunk[np.newaxis, :]], axis=1)
         output, self._state = self._session.run(
             None,

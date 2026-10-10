@@ -52,7 +52,7 @@ class AudioDevice(ABC):
         pass
 
     @abstractmethod
-    async def frame(self) -> AudioFrame: ...
+    async def read_frame(self) -> AudioFrame: ...
 
     def play(self, audio: Audio) -> None:
         if audio.sample_rate != self._playback_rate:

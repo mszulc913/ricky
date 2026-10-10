@@ -59,16 +59,16 @@ def telemetry(config: TelemetryConfig) -> Iterator[None]:
     with ExitStack() as stack:
         providers: list[_Shutdownable] = []
         stack.callback(_shut_down, providers)
-        if (tracer_provider := _tracer_provider(resource, config)) is not None:
+        if (tracer_provider := _build_tracer_provider(resource, config)) is not None:
             providers.append(tracer_provider)
             trace.set_tracer_provider(tracer_provider)
             instrumentor = AioHttpClientInstrumentor()
             instrumentor.instrument()
             stack.callback(instrumentor.uninstrument)
-        if (meter_provider := _meter_provider(resource, config)) is not None:
+        if (meter_provider := _build_meter_provider(resource, config)) is not None:
             providers.append(meter_provider)
             metrics.set_meter_provider(meter_provider)
-        if (logger_provider := _logger_provider(resource, config)) is not None:
+        if (logger_provider := _build_logger_provider(resource, config)) is not None:
             providers.append(logger_provider)
             handler = otel_log_handler(logger_provider)
             root = logging.getLogger()
@@ -83,7 +83,7 @@ def otel_log_handler(provider: ApiLoggerProvider) -> logging.Handler:
     return handler
 
 
-def _tracer_provider(resource: Resource, config: TelemetryConfig) -> TracerProvider | None:
+def _build_tracer_provider(resource: Resource, config: TelemetryConfig) -> TracerProvider | None:
     exporters = [
         _export(exporter_config, _SPAN_EXPORTERS, signal="traces")
         for exporter_config in _selected(config, "traces")
@@ -98,7 +98,7 @@ def _tracer_provider(resource: Resource, config: TelemetryConfig) -> TracerProvi
     return provider
 
 
-def _meter_provider(resource: Resource, config: TelemetryConfig) -> MeterProvider | None:
+def _build_meter_provider(resource: Resource, config: TelemetryConfig) -> MeterProvider | None:
     exporters = [
         _export(exporter_config, _METRIC_EXPORTERS, signal="metrics")
         for exporter_config in _selected(config, "metrics")
@@ -112,7 +112,7 @@ def _meter_provider(resource: Resource, config: TelemetryConfig) -> MeterProvide
     return MeterProvider(resource=resource, metric_readers=readers)
 
 
-def _logger_provider(resource: Resource, config: TelemetryConfig) -> LoggerProvider | None:
+def _build_logger_provider(resource: Resource, config: TelemetryConfig) -> LoggerProvider | None:
     exporters = [
         _export(exporter_config, _LOG_EXPORTERS, signal="logs")
         for exporter_config in _selected(config, "logs")

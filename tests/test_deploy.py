@@ -28,7 +28,7 @@ class UntouchableHost:
     def capture(self, command: Sequence[str]) -> str:
         raise AssertionError(f"deploy ran {command} before checking inputs")
 
-    def client_address(self) -> str:
+    def find_client_address(self) -> str:
         raise AssertionError("deploy looked up the client address before checking inputs")
 
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
@@ -74,7 +74,7 @@ class FakeRobot:
             case _:
                 return ""
 
-    def client_address(self) -> str:
+    def find_client_address(self) -> str:
         return self.address
 
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:

@@ -49,7 +49,7 @@ class FakeAudioDevice(AudioDevice):
         self.backlog = 0.0
         self._progress = asyncio.Event()
 
-    async def frame(self) -> AudioFrame:
+    async def read_frame(self) -> AudioFrame:
         await asyncio.sleep(0)
         self.served += 1
         # A real microphone never runs dry; it keeps delivering silence.

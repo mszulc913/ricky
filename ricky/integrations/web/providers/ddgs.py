@@ -30,7 +30,7 @@ class DdgsSearchEngine(SearchEngine):
 
     async def _attempt(self, query: str) -> list[SearchResult]:
         try:
-            rows = await asyncio.to_thread(self._text, query)
+            rows = await asyncio.to_thread(self._search_text, query)
         except (RatelimitException, TimeoutException) as e:
             raise RetryableSearchError(str(e)) from e
         except DDGSException as e:
@@ -38,7 +38,7 @@ class DdgsSearchEngine(SearchEngine):
         return _to_results(rows)
 
     # A client is built per call so concurrent attempts never share state.
-    def _text(self, query: str) -> list[dict[str, Any]]:
+    def _search_text(self, query: str) -> list[dict[str, Any]]:
         return DDGS(timeout=self._timeout).text(query, max_results=self._max_results)
 
 
