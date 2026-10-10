@@ -58,9 +58,9 @@ class AgentContext:
                 self._session_id, MessageEntry(message=message, usage=usage)
             )
 
-        # Only what the user said and what a tool brought back authorizes a fetch;
-        # the model must not be able to reach a URL by writing one down.
-        if message.role in ("user", "tool"):
+        # Tool results can echo what the model wrote (notes, errors); the web tools fill the
+        # allowlist themselves.
+        if message.role == "user":
             self._urls.add_content(message.text)
 
     async def close_session(self) -> None:

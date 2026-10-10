@@ -171,8 +171,9 @@ class WebSearchArgs(ToolArgs):
 class WebSearch(Tool[WebSearchArgs]):
     name = "web_search"
 
-    def __init__(self, engine: SearchEngine) -> None:
+    def __init__(self, engine: SearchEngine, allowlist: UrlAllowlist) -> None:
         self._engine = engine
+        self._allowlist = allowlist
 
     @property
     def description(self) -> str:
@@ -186,7 +187,9 @@ class WebSearch(Tool[WebSearchArgs]):
             results = await self._engine.search(args.query)
         except SearchError as e:
             return ToolResult.error(f"Search failed: {e}")
-        return ToolResult(json.dumps({"results": [asdict(result) for result in results]}))
+        result = json.dumps({"results": [asdict(result) for result in results]})
+        self._allowlist.add_content(result)
+        return ToolResult(result)
 
 
 class WebFetchArgs(ToolArgs):
@@ -217,16 +220,16 @@ class WebFetch(Tool[WebFetchArgs]):
             page = await self._fetcher.fetch(args.url, self._max_characters)
         except FetchError as e:
             return ToolResult.error(f"Fetch failed: {e}")
-        return ToolResult(
-            json.dumps(
-                {
-                    "url": page.url,
-                    "title": page.title,
-                    "text": page.text,
-                    "truncated": page.truncated,
-                }
-            )
+        result = json.dumps(
+            {
+                "url": page.url,
+                "title": page.title,
+                "text": page.text,
+                "truncated": page.truncated,
+            }
         )
+        self._allowlist.add_content(result)
+        return ToolResult(result)
 
 
 class ShowSettingsArgs(ToolArgs):

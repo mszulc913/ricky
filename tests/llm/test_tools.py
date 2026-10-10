@@ -393,24 +393,31 @@ def test_web_search_returns_results_as_json() -> None:
         ]
     )
 
-    result = asyncio.run(WebSearch(engine).run({"query": "reachy mini"}))
+    allowlist = UrlAllowlist()
 
-    assert json.loads(result.result) == {
-        "results": [
+    result = asyncio.run(WebSearch(engine, allowlist).run({"query": "reachy mini"}))
+
+    assert result == ToolResult(
+        json.dumps(
             {
-                "title": "Reachy Mini",
-                "url": "https://pollen-robotics.com/reachy-mini/",
-                "snippet": "A small humanoid robot.",
-                "published": "2026-01-01",
+                "results": [
+                    {
+                        "title": "Reachy Mini",
+                        "url": "https://pollen-robotics.com/reachy-mini/",
+                        "snippet": "A small humanoid robot.",
+                        "published": "2026-01-01",
+                    }
+                ]
             }
-        ]
-    }
+        )
+    )
+    assert allowlist.allows("https://pollen-robotics.com/reachy-mini/") is True
 
 
 def test_web_search_reports_no_results() -> None:
     engine = FakeSearchEngine()
 
-    result = asyncio.run(WebSearch(engine).run({"query": "reachy mini"}))
+    result = asyncio.run(WebSearch(engine, UrlAllowlist()).run({"query": "reachy mini"}))
 
     assert result == ToolResult(json.dumps({"results": []}))
 
@@ -418,7 +425,7 @@ def test_web_search_reports_no_results() -> None:
 def test_web_search_reports_backend_errors() -> None:
     engine = FakeSearchEngine(error=SearchError("overloaded"))
 
-    result = asyncio.run(WebSearch(engine).run({"query": "reachy mini"}))
+    result = asyncio.run(WebSearch(engine, UrlAllowlist()).run({"query": "reachy mini"}))
 
     assert result.is_error
     assert "overloaded" in json.loads(result.result)["error"]
@@ -426,18 +433,23 @@ def test_web_search_reports_backend_errors() -> None:
 
 def test_web_fetch_returns_page_as_json() -> None:
     fetcher = FakePageFetcher(
-        Page(url="https://example.com/", title="Example", text="# Example\nSome text.")
+        Page(url="https://example.com/", title="Example", text="See https://example.com/next")
     )
     allowlist = allowing("https://example.com/")
 
     result = asyncio.run(WebFetch(fetcher, allowlist).run({"url": "https://example.com/"}))
 
-    assert json.loads(result.result) == {
-        "url": "https://example.com/",
-        "title": "Example",
-        "text": "# Example\nSome text.",
-        "truncated": False,
-    }
+    assert result == ToolResult(
+        json.dumps(
+            {
+                "url": "https://example.com/",
+                "title": "Example",
+                "text": "See https://example.com/next",
+                "truncated": False,
+            }
+        )
+    )
+    assert allowlist.allows("https://example.com/next") is True
 
 
 @pytest.mark.parametrize(
@@ -477,6 +489,7 @@ def test_web_fetch_denies_urls_the_search_did_not_return() -> None:
         "error": "'https://attacker.example.com/' was not returned by web_search"
     }
     assert fetcher.urls == []
+    assert allowlist.allows("https://attacker.example.com/") is False
 
 
 def test_web_fetch_reports_backend_errors() -> None:

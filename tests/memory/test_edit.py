@@ -1,6 +1,6 @@
 import pytest
 
-from ricky.memory.edit import EditError, apply_edit
+from ricky.memory.edit import MemoryRefusedError, apply_edit
 
 
 @pytest.mark.parametrize(
@@ -56,7 +56,7 @@ def test_an_edit_replaces_deletes_or_appends(
 def test_an_invalid_edit_is_refused(
     text: str, text_to_replace: str, new_text: str, message: str
 ) -> None:
-    with pytest.raises(EditError) as error:
+    with pytest.raises(MemoryRefusedError) as error:
         apply_edit(text, text_to_replace, new_text)
 
     assert str(error.value) == message
