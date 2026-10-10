@@ -28,7 +28,7 @@ from ricky.llm.tools import (
     WebFetch,
     WebSearch,
 )
-from ricky.memory import PinnedMemory
+from ricky.memory import Notes, PinnedMemory
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -76,21 +76,28 @@ def build_assistant(
 
     config = config_store.current
     pinned_memory = PinnedMemory(config.memory.root)
+    notes = Notes(config.memory.root, config_store.timezone)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), FileSection(config.persona.path), pinned_memory],
+        sections=[
+            StaticSection(SYSTEM_PROMPT),
+            FileSection(config.persona.path),
+            pinned_memory,
+            notes,
+        ],
         storage=JsonlSessionStore(config.session_store.root),
     )
     agent = Agent(
         completion,
         context,
         [
-            WebSearch(search),
+            WebSearch(search, context.urls),
             WebFetch(fetch, context.urls),
             Weather(config_store.timezone),
             CurrentTime(config_store.timezone),
             ShowSettings(config_store),
             ChangeSetting(config_store),
             *pinned_memory.tools,
+            *notes.tools,
             Sleep(),
         ],
         max_iterations=config.llm.max_iterations,

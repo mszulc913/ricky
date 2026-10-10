@@ -1,4 +1,5 @@
-from ricky.memory.edit import EditError
+from ricky.memory.edit import MemoryRefusedError
+from ricky.memory.notes import Notes
 from ricky.memory.pinned import PinnedMemory
 
-__all__ = ["EditError", "PinnedMemory"]
+__all__ = ["MemoryRefusedError", "Notes", "PinnedMemory"]

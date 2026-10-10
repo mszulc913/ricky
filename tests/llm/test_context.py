@@ -175,15 +175,11 @@ async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
     assert context.messages() == (SYSTEM_MESSAGE, ASSISTANT_MESSAGE)
 
 
-@pytest.mark.parametrize(
-    "role",
-    ["user", "tool"],
-)
-async def test_a_url_the_user_or_a_tool_brought_in_becomes_fetchable(role: Role) -> None:
+async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
     context = AgentContext(sections=())
 
     await context.add_message(
-        Message(role=role, content=[Text(content="see https://example.com/page")])
+        Message(role="user", content=[Text(content="see https://example.com/page")])
     )
 
     assert context.urls.allows("https://example.com/page") is True
@@ -203,18 +199,26 @@ async def test_a_url_the_model_wrote_itself_stays_unfetchable(role: Role) -> Non
     assert context.urls.allows("https://example.com/page") is False
 
 
-async def test_urls_are_read_out_of_a_json_tool_result() -> None:
+async def test_a_url_in_a_tool_result_stays_unfetchable() -> None:
     context = AgentContext(sections=())
-    result = json.dumps(
+
+    await context.add_message(
+        Message(role="tool", content=[Text(content="see https://example.com/page")])
+    )
+
+    assert context.urls.allows("https://example.com/page") is False
+
+
+def test_urls_are_read_out_of_json() -> None:
+    allowlist = UrlAllowlist()
+    content = json.dumps(
         {"results": [{"url": "https://example.com/a"}, {"url": "https://example.com/b"}]}
     )
 
-    await context.add_message(
-        Message(role="tool", content=[Text(content=result)], tool_call_id="c1")
-    )
+    allowlist.add_content(content)
 
-    assert context.urls.allows("https://example.com/a") is True
-    assert context.urls.allows("https://example.com/b") is True
+    assert allowlist.allows("https://example.com/a") is True
+    assert allowlist.allows("https://example.com/b") is True
 
 
 @pytest.mark.parametrize(
