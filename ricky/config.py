@@ -57,7 +57,7 @@ def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
     try:
         cleaned = {phrase.strip().lower() for phrase in phrases if phrase.strip()}
     except (AttributeError, TypeError) as e:
-        raise ValueError(f"invalid wake_phrases: {raw!r}") from e
+        raise ValueError(f"invalid phrase list: {raw!r}") from e
     return tuple(sorted(cleaned))
 
 
@@ -67,10 +67,6 @@ def _xdg_root(env_var: str, default: str) -> Path:
 
 def _sessions_root() -> Path:
     return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "sessions"
-
-
-def _wake_archive_root() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "wake_archive"
 
 
 def _memory_root() -> Path:
@@ -106,7 +102,7 @@ def _autodetect(raw: object) -> object:
     return _detect_timezone() if raw is None else raw
 
 
-WakePhrases = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
+PhraseList = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
 Timezone = Annotated[ZoneInfo, BeforeValidator(_autodetect)]
 
 
@@ -252,44 +248,46 @@ class MemoryConfig(_Model):
     )
 
 
-class WakeArchiveConfig(_Model):
-    enabled: bool = Field(
-        default=False,
+class WakeConfig(_Model):
+    engine: Literal["transcript", "openwakeword"] = Field(
+        default="openwakeword",
         description=(
-            "Store the audio and transcript (when available) of every utterance heard "
-            "while idle, whether or not it woke the assistant."
+            "How the assistant hears its wake word: transcript matches phrases in the "
+            "transcript of every utterance heard while idle; openwakeword runs the model "
+            "from the model setting on the microphone stream."
         ),
     )
-    root: Annotated[Path, Detected()] = Field(
-        default_factory=_wake_archive_root,
+    phrases: Annotated[PhraseList, ModelVisible()] = Field(
+        default=("hej ricky", "hej riki", "hey ricky"),
         description=(
-            "Directory where wake attempts are stored. Defaults to "
-            "$XDG_DATA_HOME/ricky/wake_archive, or ~/.local/share/ricky/wake_archive when unset."
+            "Phrases that wake the assistant with the transcript engine, and that wake-record "
+            "asks for; given as a JSON list or a comma-separated string, matching ignores case."
         ),
     )
-    max_bytes: int = Field(
-        default=200_000_000,
+    min_remainder_len: int = Field(
+        default=2,
         ge=0,
-        description="Disk budget for the archive; the oldest wake attempts are deleted beyond it.",
+        description=(
+            "Minimum number of characters after the wake phrase, wake phrase included, "
+            "for the utterance to be submitted."
+        ),
+    )
+    model: Path | None = Field(
+        default=None,
+        description=(
+            "Path to an openWakeWord .onnx model for the openwakeword engine. "
+            "Unset, the engine listens for hey ricky with the model bundled with ricky."
+        ),
+    )
+    threshold: float = Field(
+        default=0.9,
+        ge=0,
+        le=1,
+        description="Wake model score at or above which the wake word counts as heard.",
     )
 
 
 class VoiceConfig(_Model):
-    wake_phrases: Annotated[WakePhrases, ModelVisible()] = Field(
-        default=("hej ricky", "hej riki", "hey ricky"),
-        description=(
-            "Phrases that wake the assistant, given as a JSON list or a comma-separated string; "
-            "matching ignores case."
-        ),
-    )
-    wake_min_remainder_len: int = Field(
-        default=2,
-        ge=0,
-        description=(
-            "Minimum number of characters after the wake phrase "
-            "for the rest to be treated as a request."
-        ),
-    )
     vad_threshold: float = Field(
         default=0.5,
         ge=0,
@@ -430,11 +428,9 @@ class Config(_Model):
     memory: MemoryConfig = Field(
         default_factory=MemoryConfig, description="Memory the assistant keeps across conversations."
     )
-    wake_archive: WakeArchiveConfig = Field(
-        default_factory=WakeArchiveConfig, description="Wake attempt recordings."
-    )
+    wake: WakeConfig = Field(default_factory=WakeConfig, description="Wake word detection.")
     voice: VoiceConfig = Field(
-        default_factory=VoiceConfig, description="Wake word and audio capture behaviour."
+        default_factory=VoiceConfig, description="Audio capture and speech behaviour."
     )
     telemetry: TelemetryConfig = Field(
         default_factory=TelemetryConfig, description="OpenTelemetry export."
@@ -588,10 +584,6 @@ class ConfigStore:
     @property
     def session_store(self) -> ConfigView[SessionStoreConfig]:
         return _View(lambda: self._current.session_store)
-
-    @property
-    def wake_archive(self) -> ConfigView[WakeArchiveConfig]:
-        return _View(lambda: self._current.wake_archive)
 
     @property
     def voice(self) -> ConfigView[VoiceConfig]:

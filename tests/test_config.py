@@ -21,6 +21,7 @@ from ricky.config import (
     TelemetryConfig,
     TelemetryExporterConfig,
     TtsConfig,
+    WakeConfig,
     check_config,
     config_dump,
     config_options,
@@ -109,7 +110,7 @@ def test_data_roots_come_from_xdg_data_home(
     config = open_config_store().current
 
     assert config.session_store.root == tmp_path / "data" / "ricky" / "sessions"
-    assert config.wake_archive.root == tmp_path / "data" / "ricky" / "wake_archive"
+    assert config.memory.root == tmp_path / "data" / "ricky" / "memory"
 
 
 def test_the_data_home_falls_back_to_the_user_home(
@@ -121,7 +122,7 @@ def test_the_data_home_falls_back_to_the_user_home(
     config = open_config_store().current
 
     assert config.session_store.root == tmp_path / ".local/share/ricky/sessions"
-    assert config.wake_archive.root == tmp_path / ".local/share/ricky/wake_archive"
+    assert config.memory.root == tmp_path / ".local/share/ricky/memory"
 
 
 def test_settings_are_read_from_xdg_config_home() -> None:
@@ -224,23 +225,40 @@ def test_a_bad_value_is_rejected() -> None:
         ("hey ricky,hej riki", ("hej riki", "hey ricky")),
         ("  Hey Ricky , HEJ RIKI ", ("hej riki", "hey ricky")),
         (["hey ricky", "hey ricky"], ("hey ricky",)),
+        ([], ()),
     ],
 )
 def test_wake_phrases_accept_a_list_or_a_comma_separated_string(
     raw: list[str] | str, phrases: tuple[str, ...]
 ) -> None:
-    write_settings({"voice": {"wake_phrases": raw}})
+    write_settings({"wake": {"phrases": raw}})
 
     config = open_config_store().current
 
-    assert config.voice.wake_phrases == phrases
+    assert config.wake.phrases == phrases
 
 
 @pytest.mark.parametrize("raw", [5, ["hey ricky", 7], ["hey ricky", None]])
-def test_a_bad_wake_phrases_value_is_rejected(raw: object) -> None:
-    write_settings({"voice": {"wake_phrases": raw}})
+def test_a_bad_phrase_list_is_rejected(raw: object) -> None:
+    write_settings({"wake": {"phrases": raw}})
 
-    with pytest.raises(ConfigError, match="invalid wake_phrases"):
+    with pytest.raises(ConfigError, match=r"wake\.phrases: .*invalid phrase list"):
+        _ = open_config_store().current
+
+
+def test_the_openwakeword_engine_reads_its_model_from_the_settings_file(tmp_path: Path) -> None:
+    model = tmp_path / "hey_ricky.onnx"
+    write_settings({"wake": {"engine": "openwakeword", "model": str(model)}})
+
+    config = open_config_store().current
+
+    assert config.wake == WakeConfig(engine="openwakeword", model=model)
+
+
+def test_a_bad_wake_engine_is_rejected() -> None:
+    write_settings({"wake": {"engine": "onnx"}})
+
+    with pytest.raises(ConfigError, match=r"wake\.engine"):
         _ = open_config_store().current
 
 
@@ -332,9 +350,9 @@ def test_applying_an_edit_replaces_the_current_config() -> None:
 def test_an_edit_is_validated_and_coerced_like_a_settings_file() -> None:
     config_store = open_config_store()
 
-    config_store.apply({"voice.wake_phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
+    config_store.apply({"wake.phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
 
-    assert config_store.current.voice.wake_phrases == ("hej riki", "hey ricky")
+    assert config_store.current.wake.phrases == ("hej riki", "hey ricky")
     assert config_store.current.conversation.timeout == 30.0
 
 
@@ -372,6 +390,8 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"conversation.turn_grace": 601},
         {"conversation.turn_grace": "inf"},
         {"voice.vad_threshold": 1.5},
+        {"wake.threshold": -0.1},
+        {"wake.threshold": 1.5},
         {"voice.speech_volume_boost": -1},
         {"voice.speech_volume_boost": 4.1},
         {"voice.speech_volume_boost": "inf"},
@@ -380,7 +400,6 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"voice.speech_speed": 2.1},
         {"voice.speech_speed": "nan"},
         {"voice.max_utterance_seconds": 0},
-        {"wake_archive.max_bytes": -1},
     ],
 )
 def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
@@ -431,11 +450,11 @@ def test_an_edit_persists_the_settings_file_plus_the_edit() -> None:
 def test_an_edit_is_persisted_as_its_validated_value() -> None:
     config_store = open_config_store()
 
-    config_store.apply({"voice.wake_phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
+    config_store.apply({"wake.phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
     assert settings == {
-        "voice": {"wake_phrases": ["hej riki", "hey ricky"]},
+        "wake": {"phrases": ["hej riki", "hey ricky"]},
         "conversation": {"timeout": 30.0},
     }
 
@@ -517,11 +536,11 @@ def test_config_options_lists_every_setting() -> None:
         "session_store.root",
         "persona.path",
         "memory.root",
-        "wake_archive.enabled",
-        "wake_archive.root",
-        "wake_archive.max_bytes",
-        "voice.wake_phrases",
-        "voice.wake_min_remainder_len",
+        "wake.engine",
+        "wake.phrases",
+        "wake.min_remainder_len",
+        "wake.model",
+        "wake.threshold",
         "voice.vad_threshold",
         "voice.speech_volume_boost",
         "voice.speech_speed",
@@ -537,7 +556,7 @@ def test_config_options_lists_every_setting() -> None:
 
 def test_an_option_has_an_annotation_default_and_description() -> None:
     by_path = {option.path: option for option in config_options()}
-    wake_phrases = by_path["voice.wake_phrases"]
+    wake_phrases = by_path["wake.phrases"]
     search_provider = by_path["web.search_provider"]
     max_results = by_path["web.max_results"]
     tts_model = by_path["tts.model"]
@@ -589,7 +608,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "web.max_results",
         "conversation.timeout",
         "conversation.turn_grace",
-        "voice.wake_phrases",
+        "wake.phrases",
         "voice.speech_volume_boost",
         "voice.speech_speed",
     ]
@@ -661,13 +680,11 @@ def test_the_options_resolved_from_this_machine_are_marked_detected(
         "session_store.root",
         "persona.path",
         "memory.root",
-        "wake_archive.root",
     ]
     assert by_path["timezone"].annotation is ZoneInfo
     assert by_path["timezone"].default == ZoneInfo("Asia/Tokyo")
     assert by_path["session_store.root"].default == tmp_path / "ricky" / "sessions"
     assert by_path["memory.root"].default == tmp_path / "ricky" / "memory"
-    assert by_path["wake_archive.root"].default == tmp_path / "ricky" / "wake_archive"
 
 
 def test_a_detected_default_is_left_out_of_a_config_dump() -> None:

@@ -18,6 +18,8 @@ from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import VAD, SileroVAD
+from ricky.voice.wake.engines import build_wake_detector
+from ricky.voice.wake.openwakeword import FeatureModels
 
 logger = get_logger()
 
@@ -70,11 +72,15 @@ async def _build_voice_io(
 ) -> VoiceIO | None:
     if audio is None:
         return None
+    stt = await stack.enter_async_context(_build_stt(config_store))
     return VoiceIO(
         audio=audio,
-        stt=await stack.enter_async_context(_build_stt(config_store)),
+        stt=stt,
         tts=await stack.enter_async_context(_build_tts(config_store, audio)),
         vad=_build_vad(config_store),
+        wake_detector=build_wake_detector(
+            config_store.current.wake, stt, features=FeatureModels.download
+        ),
     )
 
 

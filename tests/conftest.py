@@ -10,7 +10,13 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-from tests.helpers import RecordedTelemetry
+from ricky.voice.wake.openwakeword import FeatureModels
+from tests.helpers import EMBEDDING_MODEL, MELSPECTROGRAM_MODEL, RecordedTelemetry
+
+
+@pytest.fixture(scope="session")
+def feature_models() -> FeatureModels:
+    return FeatureModels(melspectrogram=MELSPECTROGRAM_MODEL, embedding=EMBEDDING_MODEL)
 
 
 @pytest.fixture(autouse=True, scope="session")

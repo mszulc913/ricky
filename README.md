@@ -18,7 +18,7 @@ make check
 On the robot:
 
 ```bash
-uv run ricky run
+uv run ricky reachy
 ```
 
 You can debug and test without a physical robot:
@@ -58,6 +58,33 @@ direct how ricky behaves. A missing file is ignored.
 
 `ricky deploy` copies the file to the robot along with the settings, unless you pass
 `--no-copy-settings`.
+
+### Wake word
+Say "hey ricky" to start a conversation; your first sentence can follow in the same breath.
+Then talk without the wake word until you tell ricky to sleep or `conversation.timeout`
+(default 120 seconds) passes with no speech. The default
+`openwakeword` engine uses the bundled `ricky/voice/wake/hey_ricky.onnx` model. On first
+start it downloads two openWakeWord feature models into `~/.cache/ricky`.
+
+For another phrase, train an [openWakeWord](https://github.com/dscripka/openWakeWord) model
+and set `wake.model`; `ricky deploy` copies the file to the robot:
+
+```json
+{"wake": {"model": "/home/me/.config/ricky/hey_computer.onnx"}}
+```
+
+`ricky wake-record <dir>` records training clips through the robot's microphone and copies
+them to `<dir>/{positive,negative,ambient}` on this computer. Each file name starts with the
+session time, so you can split the clips by session for training. After each take, you
+keep it or record it again, and pick the kind of the next take or quit. Positive takes (the
+wake phrase) and negative takes (other speech) go through the Silero voice activity
+detector. A take ends when you stop speaking, and the clip keeps only your speech. Ambient
+takes skip the detector and record quiet room tone until you press Enter, for 5 min at
+most. The command stops ricky on the robot for the session and starts it again after.
+
+Set `wake.engine` to `transcript` to skip the model: ricky then matches `wake.phrases` in
+the speech-to-text output, at one speech-to-text call per utterance heard outside a
+conversation.
 
 ## Telemetry
 

@@ -1,5 +1,6 @@
 from ricky.robot.base import (
     PCM,
+    SAMPLE_RATE,
     Activity,
     Audio,
     AudioDevice,
@@ -10,6 +11,7 @@ from ricky.robot.base import (
 
 __all__ = [
     "PCM",
+    "SAMPLE_RATE",
     "Activity",
     "Audio",
     "AudioDevice",

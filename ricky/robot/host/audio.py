@@ -8,13 +8,12 @@ import miniaudio
 import numpy as np
 
 from ricky.logging import get_logger
-from ricky.robot import PCM, Audio, AudioDevice, AudioFrame
+from ricky.robot import PCM, SAMPLE_RATE, Audio, AudioDevice, AudioFrame
 from ricky.robot.playback import PlaybackClock
 
 logger = get_logger()
 
 # Silero only accepts 512-sample windows, which is what 32ms at 16 kHz comes to.
-SAMPLE_RATE = 16_000
 FRAME_MILLISECONDS = 32
 BUFFER_MILLISECONDS = 50
 # A wake word and a barge-in are judged on what is being said now, not on the backlog.

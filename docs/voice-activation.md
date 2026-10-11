@@ -1,0 +1,58 @@
+# Voice activation
+
+`VoiceInput` (`ricky/input/voice.py`) owns the microphone: it reads one frame, asks the
+VAD whether the frame is speech, and acts on the conversation state. `Conversation`
+(`ricky/conversation/conversation.py`) owns that state.
+
+## Conversation states
+
+`Conversation` is always in one of three states. `Conversation.state` derives it from
+the session deadline and the response task. The deadline is the time the session
+expires; every wake, submit and keep-alive moves it to now plus
+`conversation.timeout`.
+
+- `IDLE`: no deadline, so the session is closed.
+- `LISTENING`: a deadline is set, and no response runs.
+- `RESPONDING`: a response runs, and the deadline is still set.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> LISTENING: wake word
+    IDLE --> RESPONDING: wake word with a sentence
+    LISTENING --> LISTENING: speech keeps the session alive
+    LISTENING --> RESPONDING: sentence submitted
+    LISTENING --> IDLE: timeout
+    RESPONDING --> LISTENING: answer finished
+    RESPONDING --> LISTENING: barge-in
+    RESPONDING --> IDLE: sleep tool or timeout
+```
+
+`wake()` sets the deadline, moving `IDLE` to `LISTENING`. `submit()` cancels a running
+response and starts the next one, moving to `RESPONDING`. A finished turn calls
+`keep_alive()`, which extends the deadline; the `sleep` tool ends the turn with
+`EndSession`, which closes the session and returns to `IDLE`.
+
+## Hearing the wake word
+
+`VoiceInput` runs one of two detectors from `ricky/voice/wake/` while idle:
+
+- `TranscriptWakeDetector` transcribes each idle utterance and matches
+  `wake.phrases`. When words follow the phrase it returns the whole transcript as the
+  sentence, and `VoiceInput` submits it at once; a bare phrase returns an empty
+  sentence and only wakes. This costs one speech-to-text call per idle utterance.
+- `OpenWakeWordDetector` scores the raw audio against `wake.model`. It returns an empty
+  sentence, so `VoiceInput` records the rest of the utterance and submits the
+  transcript, which carries the wake phrase as the speech-to-text heard it. Its first
+  start downloads `melspectrogram.onnx` and `embedding_model.onnx` into `~/.cache/ricky`.
+
+## Interrupting and ending
+
+`VoiceInput` treats sustained speech as a barge-in only while `RESPONDING`, and only
+after `voice.barge_in_seconds` (default 0.4). It then calls `Conversation.interrupt()`,
+which cancels the response and returns to `LISTENING`; the recording that follows is
+submitted as a fresh turn.
+
+The session closes when `conversation.timeout` passes with no speech (default 120
+seconds); `wake()`, `submit()` and `keep_alive()` all restart that clock. A turn still running at the deadline gets `conversation.turn_grace` more seconds
+(default 60) before `interrupt()` cuts it off.

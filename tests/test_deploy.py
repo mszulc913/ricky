@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 
 from ricky.config import Config, ConfigError, settings_path
-from ricky.deploy import DeployError, ShellHost, deploy
+from ricky.deploy import DeployError, deploy
+from tests.fakes import FakeRobotHost
 
 DASHBOARD_ENDPOINT = "http://192.168.1.14:4318"
 
@@ -41,46 +42,11 @@ class UntouchableHost:
             f"deploy synced {sources} to {destination} as {owner} before checking inputs"
         )
 
+    def run_interactive(self, command: Sequence[str]) -> None:
+        raise AssertionError(f"deploy ran {command} interactively before checking inputs")
 
-# The real deploy runs ssh and sudo against a robot.
-class FakeRobot:
-    def __init__(self, *, client_address: str = "192.168.1.14", dashboard_up: bool = True) -> None:
-        self.address = client_address
-        self.dashboard_up = dashboard_up
-        self.captures: list[list[str]] = []
-        self.runs: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
-        self.writes: dict[Path, tuple[bytes, int, str]] = {}
-
-    @property
-    def name(self) -> str:
-        return "robot"
-
-    def run(
-        self,
-        command: Sequence[str],
-        *,
-        user: str | None = None,
-        env: Mapping[str, str] | None = None,
-    ) -> None:
-        self.runs.append((list(command), user, env))
-
-    def capture(self, command: Sequence[str]) -> str:
-        self.captures.append(list(command))
-        match command[0]:
-            case "uname":
-                return "aarch64\n"
-            case "curl" if not self.dashboard_up:
-                raise DeployError("command failed (7): curl")
-            case _:
-                return ""
-
-    def find_client_address(self) -> str:
-        return self.address
-
-    def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
-        self.writes[destination] = (content, mode, owner)
-
-    def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None: ...
+    def fetch(self, source: Path, destination: Path) -> None:
+        raise AssertionError(f"deploy fetched {source} to {destination} before checking inputs")
 
 
 def dashboard_check(url: str) -> list[str]:
@@ -184,7 +150,7 @@ def test_deploy_rejects_an_mdns_dashboard_endpoint(project_root: Path) -> None:
 def test_deploy_forwards_to_a_dashboard_on_this_computer(
     project_root: Path, client_address: str, endpoint: str
 ) -> None:
-    host = FakeRobot(client_address=client_address)
+    host = FakeRobotHost(client_address=client_address)
 
     deploy(host, config=None, dashboard_endpoint="here:4318", project_root=project_root)
 
@@ -197,7 +163,7 @@ def test_deploy_forwards_to_a_dashboard_on_this_computer(
 
 
 def test_deploy_rejects_an_unreachable_dashboard(project_root: Path) -> None:
-    host = FakeRobot(dashboard_up=False)
+    host = FakeRobotHost(dashboard_up=False)
 
     with pytest.raises(DeployError) as error:
         deploy(host, config=None, dashboard_endpoint=DASHBOARD_ENDPOINT, project_root=project_root)
@@ -239,7 +205,7 @@ def test_deploy_rejects_a_missing_source_checkout(
 def test_deploy_ships_the_persona_without_the_local_path(
     project_root: Path, tmp_path: Path
 ) -> None:
-    host = FakeRobot()
+    host = FakeRobotHost()
     persona_file = tmp_path / "elsewhere" / "RICKY.md"
     persona_file.parent.mkdir()
     persona_file.write_text("# Ricky\n\nBe warm and a little dry.\n", encoding="utf-8")
@@ -263,7 +229,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
 def test_deploy_without_a_persona_file_writes_no_persona(
     project_root: Path, tmp_path: Path
 ) -> None:
-    host = FakeRobot()
+    host = FakeRobotHost()
 
     deploy(
         host,
@@ -275,36 +241,71 @@ def test_deploy_without_a_persona_file_writes_no_persona(
     assert Path("/home/pollen/.config/ricky/RICKY.md") not in host.writes
 
 
-def test_shell_host_rejects_a_target_that_looks_like_an_option() -> None:
-    target = "-oProxyCommand=touch /tmp/owned"
+def test_deploy_ships_the_wake_model_next_to_the_settings(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    model = tmp_path / "models" / "hey_ricky.onnx"
+    model.parent.mkdir()
+    model.write_bytes(b"onnx")
 
-    with pytest.raises(DeployError) as error:
-        ShellHost(target)
+    deploy(
+        host,
+        config=deployable_config(wake={"engine": "openwakeword", "model": model}),
+        dashboard_endpoint=None,
+        project_root=project_root,
+    )
 
-    assert str(error.value) == "invalid SSH destination: -oProxyCommand=touch /tmp/owned"
+    settings_dir = Path("/home/pollen/.config/ricky")
+    assert {path: (mode, owner) for path, (_, mode, owner) in host.writes.items()} == {
+        Path("/etc/systemd/system/ricky.service"): (0o644, "root"),
+        settings_dir / "settings.json": (0o600, "pollen"),
+        settings_dir / "hey_ricky.onnx": (0o600, "pollen"),
+    }
+    assert host.writes[settings_dir / "hey_ricky.onnx"][0] == b"onnx"
+    create_settings_dir = ["install", "-d", "-o", "pollen", "-g", "pollen"]
+    create_settings_dir += [str(settings_dir.parent), str(settings_dir)]
+    assert (create_settings_dir, "root", None) in host.runs
+    settings = json.loads(host.writes[settings_dir / "settings.json"][0])
+    assert settings["wake"]["model"] == str(settings_dir / "hey_ricky.onnx")
+
+
+def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = UntouchableHost()
+
+    with pytest.raises(DeployError, match="could not read wake model"):
+        deploy(
+            host,
+            config=deployable_config(
+                wake={"engine": "openwakeword", "model": tmp_path / "missing.onnx"}
+            ),
+            dashboard_endpoint=None,
+            project_root=project_root,
+        )
 
 
 @pytest.mark.parametrize(
-    ("command", "message"),
+    "wake",
     [
-        (
-            ["ricky-no-such-binary"],
-            "ricky-no-such-binary not found",
-        ),
-        (
-            ["sh", "-c", "exit 3"],
-            "command failed (3): sh -c 'exit 3'",
-        ),
-        (
-            ["sh", "-c", "echo boom >&2; exit 3"],
-            "command failed (3): sh -c 'echo boom >&2; exit 3': boom",
-        ),
+        {},
+        {"engine": "transcript"},
+        {"engine": "transcript", "model": "/models/hey_ricky.onnx"},
     ],
 )
-def test_shell_host_reports_a_failing_command(command: list[str], message: str) -> None:
-    host = ShellHost()
+def test_deploy_ships_no_wake_model_for_the_bundled_one_or_the_transcript_engine(
+    project_root: Path, wake: dict[str, object]
+) -> None:
+    host = FakeRobotHost()
 
-    with pytest.raises(DeployError) as error:
-        host.capture(command)
+    deploy(
+        host,
+        config=deployable_config(wake=wake),
+        dashboard_endpoint=None,
+        project_root=project_root,
+    )
 
-    assert str(error.value) == message
+    assert [path for path in host.writes if path.suffix == ".onnx"] == []
+    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
+    assert settings["wake"]["model"] == wake.get("model")

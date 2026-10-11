@@ -14,12 +14,16 @@ from ricky.config import (
     format_settings,
     open_config_store,
 )
-from ricky.deploy import DeployError, ShellHost, deploy
+from ricky.deploy import DeployError, deploy
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
 from ricky.reachy import RickyApp
+from ricky.remote import RemoteError, ShellHost
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
+from ricky.voice.wake.openwakeword import WakeModelError
+from ricky.wake_record.robot import record_wake_clips_on_robot
+from ricky.wake_record.session import WakeRecordingError, record_wake_clips
 
 logger = get_logger()
 
@@ -51,7 +55,21 @@ def main() -> None:
                 sys.stdout.write(format_settings(config))
             case "default-config":
                 _print_default_config()
-    except (ConfigError, DeployError) as e:
+            case "wake-record":
+                setup_logging(level="info")
+                with suppress(KeyboardInterrupt):
+                    record_wake_clips_on_robot(ShellHost(args.target), args.out)
+            case "wake-record-here":
+                setup_logging(level="warning")
+                with suppress(KeyboardInterrupt):
+                    asyncio.run(record_wake_clips(open_config_store(), args.out))
+    except (
+        ConfigError,
+        DeployError,
+        RemoteError,
+        WakeModelError,
+        WakeRecordingError,
+    ) as e:
         raise SystemExit(str(e)) from None
 
 
@@ -69,16 +87,15 @@ async def _run_local(config_store: ConfigStore, *, text: bool) -> None:
     )
     await serve(
         config_store=config_store,
-        audio=None if text else partial(_build_audio, config_store),
+        audio=None
+        if text
+        else partial(
+            HostAudioDevice,
+            input_device=config.audio.input_device,
+            output_device=config.audio.output_device,
+        ),
         motion=ConsoleMotionDevice,
         lines=stdin_lines if text else None,
-    )
-
-
-def _build_audio(config_store: ConfigStore) -> HostAudioDevice:
-    return HostAudioDevice(
-        input_device=config_store.current.audio.input_device,
-        output_device=config_store.current.audio.output_device,
     )
 
 
@@ -139,6 +156,34 @@ def _parse_args() -> argparse.Namespace:
     )
 
     subparsers.add_parser("default-config", help="print a default settings file to stdout")
+
+    wake_record_parser = subparsers.add_parser(
+        "wake-record",
+        help=(
+            "record wake word clips through the robot's microphone over SSH, guided in the "
+            "terminal; ricky is stopped on the robot while you record"
+        ),
+    )
+    wake_record_parser.add_argument(
+        "out",
+        type=Path,
+        help="directory to add the clips to, as positive|negative|ambient",
+    )
+    wake_record_parser.add_argument(
+        "--target",
+        default="pollen@reachy-mini.local",
+        help="SSH destination of the robot to record on",
+    )
+
+    wake_record_here_parser = subparsers.add_parser(
+        "wake-record-here",
+        help="record wake word clips in this process, guided in the terminal",
+    )
+    wake_record_here_parser.add_argument(
+        "out",
+        type=Path,
+        help="directory to add the clips to, as positive|negative|ambient",
+    )
 
     args = parser.parse_args()
     args.command = args.command or "reachy"
