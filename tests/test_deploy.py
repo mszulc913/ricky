@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from ricky.config import Config, ConfigError, settings_path
+from ricky.config import Config, ConfigError, config_dump, settings_path
 from ricky.deploy import DeployError, deploy
 from tests.fakes import FakeRobotHost
 
@@ -213,6 +213,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
     deploy(
         host,
         config=deployable_config(persona={"path": persona_file}),
+        overridden=frozenset({"persona.path"}),
         dashboard_endpoint=None,
         project_root=project_root,
     )
@@ -223,7 +224,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
         "pollen",
     )
     settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings["persona"] == {}
+    assert settings == config_dump(deployable_config(), overridden=frozenset())
 
 
 def test_deploy_without_a_persona_file_writes_no_persona(
@@ -268,6 +269,44 @@ def test_deploy_ships_the_wake_model_next_to_the_settings(
     assert (create_settings_dir, "root", None) in host.runs
     settings = json.loads(host.writes[settings_dir / "settings.json"][0])
     assert settings["wake"]["model"] == str(settings_dir / "hey_ricky.onnx")
+
+
+def test_deploy_copies_a_setting_listed_in_the_settings_file_even_at_its_default(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    host = FakeRobotHost()
+
+    deploy(
+        host,
+        config=deployable_config(timezone="Asia/Tokyo"),
+        overridden=frozenset({"timezone"}),
+        dashboard_endpoint=None,
+        project_root=project_root,
+    )
+
+    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
+    assert settings == {
+        **config_dump(deployable_config(), overridden=frozenset()),
+        "timezone": "Asia/Tokyo",
+    }
+
+
+def test_deploy_leaves_out_a_detected_setting_absent_from_the_settings_file(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    host = FakeRobotHost()
+
+    deploy(
+        host,
+        config=deployable_config(timezone="Asia/Tokyo"),
+        dashboard_endpoint=None,
+        project_root=project_root,
+    )
+
+    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
+    assert settings == config_dump(deployable_config(), overridden=frozenset())
 
 
 def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(

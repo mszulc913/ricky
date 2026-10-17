@@ -26,6 +26,7 @@ DEPLOYABLE_SETTINGS = {
     "llm": {"model": "test-model"},
     "stt": {"model": "stt-model"},
     "tts": {"model": "tts-model"},
+    "timezone": "Europe/Warsaw",
 }
 
 
@@ -120,6 +121,7 @@ def test_the_deploy_command_passes_its_flags_through(
     assert captured == {
         **expected,
         "config": Config.model_validate(DEPLOYABLE_SETTINGS) if copy_settings else None,
+        "overridden": frozenset({"timezone"}) if copy_settings else frozenset(),
     }
 
 
@@ -141,6 +143,7 @@ def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
     assert captured == {
         "host": ShellHost(),
         "config": None,
+        "overridden": frozenset(),
         "dashboard_endpoint": None,
         "project_root": Path(),
     }
