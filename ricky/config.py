@@ -478,12 +478,24 @@ def config_options() -> tuple[ConfigOption, ...]:
     return tuple(_option(path, field) for path, field in walk(Config))
 
 
-def config_dump(config: Config) -> dict[str, object]:
+def config_dump(config: Config, *, overridden: frozenset[str] = frozenset()) -> dict[str, object]:
     dump = config.model_dump(mode="json")
     for option in config_options():
-        if option.detected and option.read(config) == option.default:
+        if (
+            option.detected
+            and option.path not in overridden
+            and option.read(config) == option.default
+        ):
             _discard(dump, option.path)
     return dump
+
+
+def overridden_paths(document: Mapping[str, object]) -> frozenset[str]:
+    return frozenset(
+        option.path
+        for option in config_options()
+        if option.detected and _has_path(document, option.path)
+    )
 
 
 def format_settings(config: Config | None) -> str:
@@ -548,6 +560,10 @@ class ConfigStore:
     @property
     def current(self) -> Config:
         return self._current
+
+    @property
+    def overridden(self) -> frozenset[str]:
+        return overridden_paths(self._document)
 
     @property
     def timezone(self) -> ConfigView[ZoneInfo]:
@@ -677,9 +693,23 @@ def _assign(data: dict[str, object], path: str, value: object) -> None:
     _ensure_section(data, sections, path)[name] = value
 
 
-def _value_at(data: dict[str, object], path: str) -> object:
+def _value_at(data: Mapping[str, object], path: str) -> object:
     *sections, name = path.split(".")
-    return _ensure_section(data, sections, path)[name]
+    node: Mapping[str, object] = data
+    for section in sections:
+        child = node.get(section)
+        if not isinstance(child, Mapping):
+            raise KeyError(path)
+        node = child
+    return node[name]
+
+
+def _has_path(document: Mapping[str, object], path: str) -> bool:
+    try:
+        _value_at(document, path)
+    except KeyError:
+        return False
+    return True
 
 
 def _discard(data: dict[str, object], path: str) -> None:

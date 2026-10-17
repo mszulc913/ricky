@@ -26,6 +26,7 @@ from ricky.config import (
     config_dump,
     config_options,
     open_config_store,
+    overridden_paths,
     settings_path,
     walk,
 )
@@ -705,6 +706,33 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
 
     assert settings["timezone"] == "Europe/Warsaw"
     assert settings["session_store"] == {"root": str(tmp_path / "custom")}
+
+
+def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+
+    settings = config_dump(Config(), overridden=frozenset({"timezone"}))
+
+    assert settings == {**config_dump(Config()), "timezone": "Asia/Tokyo"}
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        ({}, frozenset()),
+        ({"timezone": "Asia/Tokyo"}, frozenset({"timezone"})),
+        ({"llm": {"model": "gpt-x"}}, frozenset()),
+        ({"session_store": {"root": "/custom"}}, frozenset({"session_store.root"})),
+        ({"memory": {"root": "/m"}}, frozenset({"memory.root"})),
+        ({"session_store": "not-a-section"}, frozenset()),
+    ],
+)
+def test_overridden_paths_reports_the_detected_settings_written_in_a_settings_file(
+    document: dict[str, object], expected: frozenset[str]
+) -> None:
+    assert overridden_paths(document) == expected
 
 
 def test_telemetry_header_keys_are_normalized_to_lowercase() -> None:

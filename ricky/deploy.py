@@ -51,11 +51,15 @@ def deploy(
     host: Host,
     *,
     config: Config | None,
+    overridden: frozenset[str] = frozenset(),
     dashboard_endpoint: str | None,
     project_root: Path,
 ) -> None:
     sources = _require_project_sources(project_root)
-    robot_config = None if config is None else _build_robot_config(config, dashboard_endpoint)
+    if config is None:
+        robot_config, overridden_paths = None, frozenset()
+    else:
+        robot_config, overridden_paths = _build_robot_config(config, dashboard_endpoint, overridden)
     settings_files = [] if config is None else _read_settings_files(config)
     collector = None if dashboard_endpoint is None else _prepare_collector(host, dashboard_endpoint)
     _check_uv(host)
@@ -74,7 +78,7 @@ def deploy(
     if robot_config is None:
         logger.info("keeping the robot's settings, telemetry exporters are unchanged")
     else:
-        _copy_settings(host, robot_config, settings_files)
+        _copy_settings(host, robot_config, settings_files, overridden_paths)
     _install_sources(host, sources)
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=ROOT_USER)
@@ -104,21 +108,26 @@ def _require_project_sources(project_root: Path) -> list[Path]:
     return sources
 
 
-def _build_robot_config(config: Config, dashboard_endpoint: str | None) -> Config:
+def _build_robot_config(
+    config: Config, dashboard_endpoint: str | None, overridden: frozenset[str]
+) -> tuple[Config, frozenset[str]]:
     exporters = (
         ()
         if dashboard_endpoint is None
         else (TelemetryExporterConfig(endpoint=_LOCAL_COLLECTOR_ENDPOINT),)
     )
-    telemetry = config.telemetry.model_copy(update={"exporters": exporters})
     wake = config.wake
     if (model := _shipped_wake_model(wake)) is not None:
         wake = wake.model_copy(update={"model": _SETTINGS_DIR / model.name})
-    robot_config = config.model_copy(
-        update={"telemetry": telemetry, "persona": PersonaConfig(), "wake": wake}
-    )
+    replaced_sections = {
+        "telemetry": config.telemetry.model_copy(update={"exporters": exporters}),
+        "persona": PersonaConfig(),
+        "wake": wake,
+    }
+    robot_config = config.model_copy(update=replaced_sections)
     check_config(robot_config, voice=True)
-    return robot_config
+    kept = frozenset(path for path in overridden if path.partition(".")[0] not in replaced_sections)
+    return robot_config, kept
 
 
 def _prepare_collector(host: Host, dashboard_endpoint: str) -> _Collector:
@@ -266,10 +275,13 @@ def _render_collector_unit() -> bytes:
 
 
 def _copy_settings(
-    host: Host, robot_config: Config, settings_files: Sequence[_SettingsFile]
+    host: Host,
+    robot_config: Config,
+    settings_files: Sequence[_SettingsFile],
+    overridden: frozenset[str],
 ) -> None:
     logger.info("copying settings", path=str(_SETTINGS_DIR / "settings.json"))
-    document = json.dumps(config_dump(robot_config), indent=2) + "\n"
+    document = json.dumps(config_dump(robot_config, overridden=overridden), indent=2) + "\n"
     _create_directories(host, [_SETTINGS_DIR.parent, _SETTINGS_DIR], owner=_SERVICE_USER)
     host.write(_SETTINGS_DIR / "settings.json", document.encode(), mode=0o600, owner=_SERVICE_USER)
     for settings_file in settings_files:

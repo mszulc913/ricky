@@ -39,9 +39,11 @@ def main() -> None:
                     asyncio.run(_run_local(_build_config_store(debug=args.debug), text=args.text))
             case "deploy":
                 setup_logging(level="debug" if args.debug else "info")
+                store = open_config_store() if args.copy_settings else None
                 deploy(
                     ShellHost(None if args.local else args.target),
-                    config=open_config_store().current if args.copy_settings else None,
+                    config=store.current if store else None,
+                    overridden=store.overridden if store else frozenset(),
                     dashboard_endpoint=args.dashboard_endpoint,
                     project_root=args.project_root,
                 )
