@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from ricky.config import Config, ConfigError, config_dump, settings_path
+from ricky.config import Config, ConfigError, settings_path
 from ricky.deploy import DeployError, deploy
 from tests.fakes import FakeRobotHost
 
@@ -78,6 +78,14 @@ def deployable_config(**overrides: Any) -> Config:
         tts={"model": "tts-model"},
         **overrides,
     )
+
+
+ROBOT_SETTINGS = {
+    "api": {"url": "https://api.example/v1", "key": "sekret"},
+    "llm": {"model": "test-model"},
+    "stt": {"model": "stt-model"},
+    "tts": {"model": "tts-model"},
+}
 
 
 def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> None:
@@ -224,7 +232,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
         "pollen",
     )
     settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings == config_dump(deployable_config(), overridden=frozenset())
+    assert settings == ROBOT_SETTINGS
 
 
 def test_deploy_without_a_persona_file_writes_no_persona(
@@ -286,10 +294,7 @@ def test_deploy_copies_a_setting_listed_in_the_settings_file_even_at_its_default
     )
 
     settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings == {
-        **config_dump(deployable_config(), overridden=frozenset()),
-        "timezone": "Asia/Tokyo",
-    }
+    assert settings == {**ROBOT_SETTINGS, "timezone": "Asia/Tokyo"}
 
 
 def test_deploy_leaves_out_a_detected_setting_absent_from_the_settings_file(
@@ -306,7 +311,7 @@ def test_deploy_leaves_out_a_detected_setting_absent_from_the_settings_file(
     )
 
     settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings == config_dump(deployable_config(), overridden=frozenset())
+    assert settings == ROBOT_SETTINGS
 
 
 def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(
@@ -347,4 +352,4 @@ def test_deploy_ships_no_wake_model_for_the_bundled_one_or_the_transcript_engine
 
     assert [path for path in host.writes if path.suffix == ".onnx"] == []
     settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings["wake"]["model"] == wake.get("model")
+    assert settings.get("wake", {}).get("model") == wake.get("model")
