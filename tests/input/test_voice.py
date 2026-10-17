@@ -2,18 +2,17 @@ import asyncio
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
-from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
+from opentelemetry.trace import SpanKind, StatusCode
 
-from ricky.config import VoiceConfig, WakeArchiveConfig
+from ricky.config import VoiceConfig
 from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
 from ricky.robot import AudioFrame, Doa
 from ricky.voice.stt import TranscriptionError
-from ricky.voice.wake_archive import WakeArchive
-from ricky.voice.wake_words import WakeWords
+from ricky.voice.wake.detector import WakeDetector
+from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FRAME_SECONDS,
     FakeAudioDevice,
@@ -21,6 +20,7 @@ from tests.fakes import (
     FakeMotionDevice,
     FakeSpeechToText,
     FakeVoiceActivityDetector,
+    FakeWakeDetector,
     Interactions,
     silence_frame,
     speech_frame,
@@ -28,7 +28,6 @@ from tests.fakes import (
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
-    read_metadata,
     spans_named,
     until,
 )
@@ -58,7 +57,6 @@ class Harness:
     stt: FakeSpeechToText
     conversation: FakeConversation
     motion: FakeMotionDevice
-    archive_root: Path
 
 
 def build(
@@ -71,7 +69,7 @@ def build(
     stt: FakeSpeechToText | None = None,
     conversation: FakeConversation | None = None,
     motion: FakeMotionDevice | None = None,
-    archive_enabled: bool = False,
+    wake_detector: WakeDetector | None = None,
 ) -> Harness:
     audio = FakeAudioDevice(frames) if audio is None else audio
     stt = FakeSpeechToText(transcripts) if stt is None else stt
@@ -84,19 +82,19 @@ def build(
             barge_in_seconds=BARGE_IN,
             max_utterance_seconds=max_utterance,
         ),
-        wake_archive=WakeArchiveConfig(enabled=archive_enabled),
     )
+    if wake_detector is None:
+        wake_detector = TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2))
     voice = VoiceInput(
         audio,
         FakeVoiceActivityDetector(),
         stt,
         motion,
         conversation,
-        wake_words=WakeWords(PHRASES, min_remainder_len=2),
-        archive=WakeArchive(config_store.wake_archive),
+        wake_detector=wake_detector,
         config=config_store.voice,
     )
-    return Harness(voice, audio, stt, conversation, motion, config_store.current.wake_archive.root)
+    return Harness(voice, audio, stt, conversation, motion)
 
 
 class GatedAudio(FakeAudioDevice):
@@ -158,16 +156,16 @@ async def test_wake_word_alone_wakes_the_session_without_submitting() -> None:
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
+    assert harness.conversation.interactions == Interactions(wakes=1)
 
 
-async def test_wake_word_with_a_command_submits_the_remainder() -> None:
+async def test_wake_word_with_a_command_submits_them_together() -> None:
     harness = build(frames=[speech_frame()] * 3, transcripts=["Hey Ricky what time is it?"])
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(
-        submitted=("what time is it?",), wakes=1, keep_alives=2
+        submitted=("Hey Ricky what time is it?",), wakes=1
     )
 
 
@@ -176,7 +174,7 @@ async def test_speech_without_the_wake_word_is_dropped_while_idle() -> None:
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.conversation.interactions == Interactions(keep_alives=2)
+    assert harness.conversation.interactions == Interactions()
 
 
 async def test_an_awake_session_submits_without_a_wake_word() -> None:
@@ -212,9 +210,7 @@ async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -
     # the preroll ends on the frame that opened the recording, so only one speech
     # frame and the closing silence are added to it
     assert harness.stt.transcribed == [PREROLL_FRAMES + 1 + SILENCE_FRAMES]
-    assert harness.conversation.interactions == Interactions(
-        submitted=("go",), wakes=1, keep_alives=1
-    )
+    assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
 
 
 async def test_a_short_gap_does_not_end_the_utterance() -> None:
@@ -226,7 +222,7 @@ async def test_a_short_gap_does_not_end_the_utterance() -> None:
 
     assert harness.stt.transcribed == [1 + len(frames) - 1 + SILENCE_FRAMES]
     assert harness.conversation.interactions == Interactions(
-        submitted=("go on",), wakes=1, keep_alives=3
+        submitted=("hey ricky go on",), wakes=1
     )
 
 
@@ -298,6 +294,22 @@ async def test_sustained_speech_interrupts_a_response() -> None:
     assert harness.stt.transcribed == [BARGE_IN_FRAMES + 1 + SILENCE_FRAMES]
 
 
+async def test_a_barge_in_recording_opens_with_its_own_preroll() -> None:
+    frames = [speech_frame()] * 2 + [silence_frame()] * 2 + [speech_frame()] * 4
+    harness = build(
+        frames=frames,
+        transcripts=["stop talking"],
+        state=ConversationState.RESPONDING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.stt.transcribed == [PREROLL_FRAMES + 1 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("stop talking",), keep_alives=1, interrupts=1
+    )
+
+
 async def test_a_brief_noise_does_not_interrupt_a_response() -> None:
     burst = BARGE_IN_FRAMES - 1
     frames = [speech_frame()] * burst + [silence_frame()] * 2 + [speech_frame()] * burst
@@ -314,20 +326,36 @@ async def test_a_brief_noise_does_not_interrupt_a_response() -> None:
     assert harness.stt.transcribed == []
 
 
-async def test_a_long_utterance_is_cut_off_and_submitted() -> None:
+@pytest.mark.parametrize(
+    ("state", "transcript", "interactions"),
+    [
+        (
+            ConversationState.IDLE,
+            "hey ricky go",
+            Interactions(submitted=("hey ricky go",), wakes=1),
+        ),
+        (
+            ConversationState.LISTENING,
+            "go on",
+            Interactions(submitted=("go on",), keep_alives=9),
+        ),
+    ],
+)
+async def test_a_long_utterance_is_cut_off_and_submitted(
+    state: ConversationState, transcript: str, interactions: Interactions
+) -> None:
     cut_after = 10
     harness = build(
         frames=[speech_frame()] * cut_after,
-        transcripts=["hey ricky go"],
+        transcripts=[transcript],
+        state=state,
         max_utterance=(cut_after - 0.5) * FRAME_SECONDS,
     )
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.stt.transcribed == [cut_after]
-    assert harness.conversation.interactions == Interactions(
-        submitted=("go",), wakes=1, keep_alives=cut_after - 1
-    )
+    assert harness.conversation.interactions == interactions
 
 
 async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
@@ -349,8 +377,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         stt,
         motion,
         conversation,
-        wake_words=WakeWords(PHRASES, min_remainder_len=2),
-        archive=WakeArchive(config_store.wake_archive),
+        wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         config=config_store.voice,
     )
     task = asyncio.create_task(voice.run())
@@ -366,7 +393,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
             await task
 
     assert stt.transcribed == [5]
-    assert conversation.interactions == Interactions(submitted=("go",), wakes=1, keep_alives=4)
+    assert conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
 
 
 async def test_a_failed_transcription_is_dropped_and_listening_continues() -> None:
@@ -380,102 +407,114 @@ async def test_a_failed_transcription_is_dropped_and_listening_continues() -> No
         1 + 2 + SILENCE_FRAMES,
         PREROLL_FRAMES + 2 + SILENCE_FRAMES,
     ]
-    assert harness.conversation.interactions == Interactions(
-        submitted=("go",), wakes=1, keep_alives=4
-    )
+    assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
 
 
-@pytest.mark.parametrize(
-    ("transcript", "detected", "remainder", "interactions"),
-    [
-        (
-            "Hey Ricky what time is it?",
-            True,
-            "what time is it?",
-            Interactions(submitted=("what time is it?",), wakes=1, keep_alives=2),
-        ),
-        ("Hey Ricky", True, "", Interactions(wakes=1, keep_alives=2)),
-        ("what time is it?", False, "", Interactions(keep_alives=2)),
-    ],
-)
-async def test_every_attempt_to_wake_is_archived(
-    otel: RecordedTelemetry,
-    transcript: str,
-    detected: bool,
-    remainder: str,
-    interactions: Interactions,
-) -> None:
-    doa = Doa(angle=1.5, head_yaw=0.0, measured_at=0.0)
+async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it() -> None:
     harness = build(
-        frames=[speech_frame(doa=doa)] * 3, transcripts=[transcript], archive_enabled=True
+        frames=[speech_frame()] * 4,
+        transcripts=["hey ricky what time is it?"],
+        wake_detector=FakeWakeDetector(heard_at={1}),
     )
 
-    await run_until(harness.voice, lambda: len(read_metadata(harness.archive_root)) == 1)
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    [utterance] = spans_named(otel, "utterance")
-    [metadata] = read_metadata(harness.archive_root)
-    del metadata["timestamp"]
-    assert metadata == {
-        "duration": pytest.approx((1 + 2 + SILENCE_FRAMES) * FRAME_SECONDS),
-        "transcript": transcript,
-        "detected": detected,
-        "remainder": remainder,
-        "doa": doa.angle,
-        "trace_id": format_trace_id(utterance.context.trace_id),
-    }
-    assert harness.conversation.interactions == interactions
+    assert harness.stt.transcribed == [4 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("hey ricky what time is it?",), wakes=1, keep_alives=2
+    )
 
 
-async def test_a_failed_transcription_is_archived_as_a_missed_wake(
-    otel: RecordedTelemetry,
-) -> None:
+async def test_a_pause_after_a_heard_wake_word_does_not_submit_the_wake_word() -> None:
+    pause = SILENCE_FRAMES + 2
+    frames = [speech_frame()] * 2 + [silence_frame()] * pause + [speech_frame()] * 2
+    harness = build(
+        frames=frames,
+        transcripts=["what time is it?"],
+        wake_detector=FakeWakeDetector(heard_at={1}),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.stt.transcribed == [PREROLL_FRAMES + 1 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == Interactions(
+        submitted=("what time is it?",), wakes=1, keep_alives=1
+    )
+
+
+async def test_a_heard_wake_word_with_a_failed_transcription_only_wakes_the_session() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("stt is down")],
-        archive_enabled=True,
+        wake_detector=FakeWakeDetector(heard_at={0}),
     )
 
-    await run_until(harness.voice, lambda: len(read_metadata(harness.archive_root)) == 1)
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    [utterance] = spans_named(otel, "utterance")
-    [metadata] = read_metadata(harness.archive_root)
-    del metadata["timestamp"]
-    assert metadata == {
-        "duration": pytest.approx((1 + 2 + SILENCE_FRAMES) * FRAME_SECONDS),
-        "transcript": None,
-        "detected": False,
-        "remainder": "",
-        "doa": None,
-        "trace_id": format_trace_id(utterance.context.trace_id),
-    }
-    assert harness.conversation.interactions == Interactions(keep_alives=2)
+    assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
 
 
-@pytest.mark.parametrize("state", [ConversationState.LISTENING, ConversationState.RESPONDING])
-async def test_an_awake_session_archives_nothing(state: ConversationState) -> None:
-    awake_frames = [speech_frame()] * 4 + [silence_frame()] * 6
-    audio = GatedAudio(awake_frames + [speech_frame()] * 3, pause_after=len(awake_frames))
+async def test_idle_speech_without_a_heard_wake_word_is_not_transcribed() -> None:
+    audio = GatedAudio([speech_frame()] * 3 + [silence_frame()] * 6, pause_after=9)
+    harness = build(audio=audio, wake_detector=FakeWakeDetector())
+
+    await run_until(harness.voice, audio.paused.is_set)
+
+    assert harness.stt.transcribed == []
+    assert harness.conversation.interactions == Interactions()
+
+
+@pytest.mark.parametrize(
+    ("state", "interactions"),
+    [
+        (
+            ConversationState.LISTENING,
+            Interactions(submitted=("and the weather?",), keep_alives=2),
+        ),
+        (
+            ConversationState.RESPONDING,
+            Interactions(submitted=("and the weather?",), interrupts=1),
+        ),
+    ],
+)
+async def test_awake_speech_is_submitted_whole_without_consulting_the_wake_detector(
+    state: ConversationState, interactions: Interactions
+) -> None:
+    detector = FakeWakeDetector(heard_at={0, 1, 2})
     harness = build(
-        audio=audio,
-        transcripts=["and the weather?", "hey ricky"],
+        frames=[speech_frame()] * 3,
+        transcripts=["and the weather?"],
         state=state,
-        archive_enabled=True,
+        wake_detector=detector,
     )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert detector.frames_seen == 0
+    assert harness.stt.transcribed == [3 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == interactions
+
+
+async def test_the_detector_starts_afresh_each_time_the_session_falls_idle() -> None:
+    pause_after = 1 + SILENCE_FRAMES + 2
+    audio = GatedAudio([], pause_after=pause_after)
+    detector = FakeWakeDetector(heard_at={1})
+    harness = build(audio=audio, wake_detector=detector)
     task = asyncio.create_task(harness.voice.run())
     try:
         await until(audio.paused.is_set)
+        resets_while_awake = detector.resets
 
         harness.conversation.current = ConversationState.IDLE
         audio.resume()
-        await until(lambda: len(read_metadata(harness.archive_root)) == 1)
+        await until(lambda: audio.served > pause_after + 1)
     finally:
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
 
-    assert [metadata["transcript"] for metadata in read_metadata(harness.archive_root)] == [
-        "hey ricky"
-    ]
+    assert (resets_while_awake, detector.resets) == (1, 2)
+    assert harness.conversation.interactions == Interactions(wakes=2)
 
 
 async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> None:
@@ -492,13 +531,44 @@ async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> 
 
 
 async def test_the_recording_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:
-    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
+    harness = build(
+        frames=[speech_frame()] * 3, transcripts=["go on"], state=ConversationState.LISTENING
+    )
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     [utterance] = spans_named(otel, "utterance")
     assert harness.conversation.keep_alives == [utterance.context] * 2
-    assert harness.conversation.submissions == [("go", utterance.context)]
+    assert harness.conversation.submissions == [("go on", utterance.context)]
+
+
+async def test_a_wake_sentence_is_submitted_inside_its_utterance(otel: RecordedTelemetry) -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    assert harness.conversation.submissions == [("hey ricky go", utterance.context)]
+
+
+async def test_a_sentence_after_a_heard_wake_word_is_recorded_as_one_utterance(
+    otel: RecordedTelemetry,
+) -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["hey ricky go"],
+        wake_detector=FakeWakeDetector(heard_at={0}),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    [transcription] = spans_named(otel, "speech_to_text fake")
+    assert utterance.parent is None
+    assert utterance.status.status_code is StatusCode.UNSET
+    assert transcription.parent == utterance.context
+    assert harness.conversation.keep_alives == [utterance.context] * 2
+    assert harness.conversation.submissions == [("hey ricky go", utterance.context)]
 
 
 async def test_each_utterance_is_its_own_trace(otel: RecordedTelemetry) -> None:
@@ -534,7 +604,7 @@ async def test_a_barge_in_runs_inside_the_utterance(otel: RecordedTelemetry) -> 
 
 async def test_a_recording_open_at_shutdown_ends_its_utterance(otel: RecordedTelemetry) -> None:
     audio = GatedAudio([speech_frame()] * 3, pause_after=2)
-    harness = build(audio=audio)
+    harness = build(audio=audio, state=ConversationState.LISTENING)
 
     await run_until(harness.voice, audio.paused.is_set)
 
@@ -542,7 +612,7 @@ async def test_a_recording_open_at_shutdown_ends_its_utterance(otel: RecordedTel
     assert utterance.status.status_code is StatusCode.UNSET
 
 
-async def test_a_transcription_open_at_shutdown_ends_its_utterance(
+async def test_a_transcription_open_at_shutdown_ends_its_span(
     otel: RecordedTelemetry,
 ) -> None:
     stt = StalledSpeechToText()
@@ -550,8 +620,8 @@ async def test_a_transcription_open_at_shutdown_ends_its_utterance(
 
     await run_until(harness.voice, stt.started.is_set)
 
-    [utterance] = spans_named(otel, "utterance")
-    assert utterance.status.status_code is StatusCode.UNSET
+    [transcription] = spans_named(otel, "speech_to_text fake")
+    assert transcription.status.status_code is StatusCode.UNSET
 
 
 @pytest.mark.parametrize(

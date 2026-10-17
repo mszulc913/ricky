@@ -5,10 +5,12 @@ from typing import Self
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
+from ricky.logging import get_logger
 from ricky.retry import RetryPolicy
 from ricky.robot import AudioFrame
 from ricky.tracing import fail_span
 
+logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
 
@@ -51,6 +53,15 @@ class SpeechToText(ABC):
             except TranscriptionError as e:
                 fail_span(span, e)
                 raise
+
+    async def transcribe_or_none(self, frames: Sequence[AudioFrame]) -> str | None:
+        try:
+            text = await self.transcribe(frames)
+        except TranscriptionError:
+            logger.exception("transcription failed")
+            return None
+        logger.info("transcribed", content=text, duration=sum(frame.duration for frame in frames))
+        return text
 
     async def __aenter__(self) -> Self:
         return self

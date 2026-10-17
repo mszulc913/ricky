@@ -1,7 +1,8 @@
 import asyncio
 from collections import deque
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,10 +13,13 @@ from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
+from ricky.remote import RemoteError
 from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
+from ricky.voice.segmenter import Utterance
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
+from ricky.voice.wake.detector import Wake, WakeDetector
 
 if TYPE_CHECKING:
     from opentelemetry.trace import SpanContext
@@ -153,6 +157,72 @@ class FakeVoiceActivityDetector(VAD):
         return bool(np.max(np.abs(frame.pcm)) > self._threshold)
 
     def reset(self) -> None: ...
+
+
+# The real onnx wake model only fires on recorded speech.
+class FakeWakeDetector(WakeDetector):
+    def __init__(self, heard_at: Collection[int] = ()) -> None:
+        self._heard_at = heard_at
+        self.frames_seen = 0
+        self.resets = 0
+
+    async def detect(
+        self,
+        frame: AudioFrame,  # noqa: ARG002
+        utterance: Utterance | None,  # noqa: ARG002
+    ) -> Wake | None:
+        position = self.frames_seen
+        self.frames_seen += 1
+        return Wake() if position in self._heard_at else None
+
+    def reset(self) -> None:
+        self.resets += 1
+        self.frames_seen = 0
+
+
+# The real robot is reached with ssh and sudo.
+class FakeRobotHost:
+    def __init__(self, *, client_address: str = "192.168.1.14", dashboard_up: bool = True) -> None:
+        self.client_address = client_address
+        self.dashboard_up = dashboard_up
+        self.captures: list[list[str]] = []
+        self.runs: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
+        self.writes: dict[Path, tuple[bytes, int, str]] = {}
+
+    @property
+    def name(self) -> str:
+        return "robot"
+
+    def run(
+        self,
+        command: Sequence[str],
+        *,
+        user: str | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.runs.append((list(command), user, env))
+
+    def capture(self, command: Sequence[str]) -> str:
+        self.captures.append(list(command))
+        match command[0]:
+            case "uname":
+                return "aarch64\n"
+            case "curl" if not self.dashboard_up:
+                raise RemoteError("command failed (7): curl")
+            case _:
+                return ""
+
+    def find_client_address(self) -> str:
+        return self.client_address
+
+    def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
+        self.writes[destination] = (content, mode, owner)
+
+    def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None: ...
+
+    def run_interactive(self, command: Sequence[str]) -> None: ...
+
+    def fetch(self, source: Path, destination: Path) -> None: ...
 
 
 class FakeSearchEngine(SearchEngine):

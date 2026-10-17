@@ -16,6 +16,7 @@ from ricky.llm.prompt import SYSTEM_PROMPT
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
+from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FakeAudioDevice,
     FakeCompletion,
@@ -81,13 +82,22 @@ def build(
     motion = FakeMotionDevice()
     stt = FakeSpeechToText(transcripts)
     tts = FakeTextToSpeech()
+    config_store = build_config_store()
     assistant = build_assistant(
-        config_store=build_config_store(),
+        config_store=config_store,
         completion=completion,
         fetch=FakePageFetcher(),
         motion=motion,
         search=FakeSearchEngine(),
-        voice_io=VoiceIO(audio=audio, stt=stt, tts=tts, vad=FakeVoiceActivityDetector()),
+        voice_io=VoiceIO(
+            audio=audio,
+            stt=stt,
+            tts=tts,
+            vad=FakeVoiceActivityDetector(),
+            wake_detector=TranscriptWakeDetector(
+                stt, WakePhrases(["hey ricky"], min_remainder_len=2)
+            ),
+        ),
         lines=None if lines is None else stream(lines),
     )
     return SpokenHarness(assistant, completion, motion, audio, stt, tts)
@@ -215,7 +225,7 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
     await run(harness.assistant)
 
     assert [request.messages for request in harness.completion.requests] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="hey ricky how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]
 

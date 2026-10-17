@@ -36,6 +36,7 @@ Do not commit your changes.
 - Do not add comments to code unless asked.
 - Order each file top to bottom: public API first, private helpers below.
 - Name a function after what it returns when it only computes a value (`session_path`); use a verb when it acts, has side effects, or can refuse (`open_document`, `write_atomic`).
+- Do not extract helpers for trivial transformations or single expressions; inline them at the call site. Extract only when the function names a meaningful concept, hides real complexity, or can refuse.
 - Keep related things together: similar items sit next to each other and every row in the block follows the same shape, so adding one more does not add cognitive load. A trailing comma forces one item per line; if ruff would still reformat only some rows of a uniform block (e.g., wrap long lines inconsistently), suppress it with `# fmt: off`.
 - Get loggers from `ricky.logging`: `logger = get_logger()` at module level, never `structlog.get_logger()` directly. Pass context as keyword arguments rather than interpolating it into the message.
 - Do not duct-tape. If something needs refactoring, say so rather than threading a special case through the call chain to make the current task pass.

@@ -1,7 +1,5 @@
 import asyncio
-import json
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -104,14 +102,6 @@ def build_config_store(**overrides: Any) -> ConfigStore:
     return ConfigStore(config_dump(build_config(**overrides)))
 
 
-def read_metadata(root: Path) -> list[dict[str, Any]]:
-    metadata = []
-    for path in sorted(root.glob("*/*.json")):
-        with suppress(FileNotFoundError):
-            metadata.append(json.loads(path.read_text()))
-    return metadata
-
-
 async def stream[T](items: Sequence[T]) -> AsyncIterator[T]:
     for item in items:
         yield item
@@ -131,3 +121,8 @@ async def until(predicate: Callable[[], bool]) -> None:
             return
         await asyncio.sleep(POLL_INTERVAL)
     raise AssertionError("condition never met")
+
+
+WAKE_DATA = Path(__file__).parent / "voice" / "wake" / "data"
+MELSPECTROGRAM_MODEL = WAKE_DATA / "melspectrogram.onnx"
+EMBEDDING_MODEL = WAKE_DATA / "embedding_model.onnx"

@@ -286,7 +286,7 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
             ("web.max_results",           5,                                        False),
             ("conversation.timeout",      120.0,                                    True),
             ("conversation.turn_grace",   60.0,                                     True),
-            ("voice.wake_phrases",        ["hej ricky", "hej riki", "hey ricky"],   False),
+            ("wake.phrases",              ["hej ricky", "hej riki", "hey ricky"],   False),
             ("voice.speech_volume_boost", 1.0,                                      True),
             ("voice.speech_speed",        1.0,                                      True),
         ]

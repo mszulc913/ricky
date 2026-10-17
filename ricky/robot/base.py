@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 PCM = NDArray[np.float32]
+SAMPLE_RATE = 16_000
 
 
 @dataclass(frozen=True)

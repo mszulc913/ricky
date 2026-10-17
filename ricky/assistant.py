@@ -33,8 +33,7 @@ from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
-from ricky.voice.wake_archive import WakeArchive
-from ricky.voice.wake_words import WakeWords
+from ricky.voice.wake.detector import WakeDetector
 
 
 @dataclass(frozen=True)
@@ -43,6 +42,7 @@ class VoiceIO:
     stt: SpeechToText
     tts: TextToSpeech
     vad: VAD
+    wake_detector: WakeDetector
 
 
 class Assistant:
@@ -133,7 +133,6 @@ def _build_inputs(
 ) -> Sequence[Input]:
     inputs: list[Input] = []
     if voice_io is not None:
-        wake = config_store.current.voice
         inputs.append(
             VoiceInput(
                 voice_io.audio,
@@ -141,11 +140,7 @@ def _build_inputs(
                 voice_io.stt,
                 motion,
                 conversation,
-                wake_words=WakeWords(
-                    list(wake.wake_phrases),
-                    min_remainder_len=wake.wake_min_remainder_len,
-                ),
-                archive=WakeArchive(config_store.wake_archive),
+                wake_detector=voice_io.wake_detector,
                 config=config_store.voice,
             )
         )

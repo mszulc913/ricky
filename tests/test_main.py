@@ -1,5 +1,8 @@
+import io
 import json
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -13,8 +16,10 @@ from ricky.config import (
     open_config_store,
     settings_path,
 )
-from ricky.deploy import ShellHost
 from ricky.main import _parse_args, _print_default_config, main
+from ricky.remote import ShellHost
+from ricky.robot import AudioDevice
+from tests.fakes import FakeAudioDevice, FakeVoiceActivityDetector, silence_frame, speech_frame
 
 DEPLOYABLE_SETTINGS = {
     "api": {"url": "https://api.example/v1", "key": "sekret"},
@@ -164,11 +169,12 @@ def test_the_config_command_lists_options_with_defaults_and_descriptions(
     assert out.startswith("settings: ")
     assert "\ntop-level\n" in out
     assert "\napi\n" in out
+    assert "\nwake\n" in out
     assert "\nvoice\n" in out
     assert "url str" in rows
     assert "    Base URL of the OpenAI-compatible API" in out
     assert "The RICKY_API_URL environment variable takes precedence over the settings file." in out
-    assert "wake_phrases tuple[str, ...] default: ('hej ricky', 'hej riki', 'hey ricky')" in rows
+    assert "phrases tuple[str, ...] default: ('hej ricky', 'hej riki', 'hey ricky')" in rows
     assert "model str" in rows
     assert "exa_api_key str" in rows
     assert "default: ''" not in out
@@ -236,10 +242,14 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "session_store": {},
         "persona": {},
         "memory": {},
-        "wake_archive": {"enabled": False, "max_bytes": 200_000_000},
+        "wake": {
+            "engine": "openwakeword",
+            "phrases": ["hej ricky", "hej riki", "hey ricky"],
+            "min_remainder_len": 2,
+            "model": None,
+            "threshold": 0.9,
+        },
         "voice": {
-            "wake_phrases": ["hej ricky", "hej riki", "hey ricky"],
-            "wake_min_remainder_len": 2,
             "vad_threshold": 0.5,
             "speech_volume_boost": 1.0,
             "speech_speed": 1.0,
@@ -311,3 +321,27 @@ def test_the_dumped_default_config_loads_back(capsys: pytest.CaptureFixture[str]
     config = open_config_store().current
 
     assert config == Config()
+
+
+def test_the_wake_record_here_command_records_clips(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    backlog = [silence_frame()] * 79
+
+    @asynccontextmanager
+    async def microphone(*_args: object, **_kwargs: object) -> AsyncIterator[AudioDevice]:
+        yield FakeAudioDevice(backlog + [speech_frame()] * 10)
+
+    # The real microphone is the robot's, and the real silero vad downloads an onnx model.
+    monkeypatch.setattr("ricky.wake_record.session._open_microphone", microphone)
+    monkeypatch.setattr(
+        "ricky.wake_record.session.SileroVAD", lambda **_: FakeVoiceActivityDetector()
+    )
+    # Stands in for the person at the terminal: a positive take, an ambient take, then quit.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\na\n\nq\n"))
+    out = tmp_path / "clips"
+    monkeypatch.setattr(sys, "argv", ["ricky", "wake-record-here", str(out)])
+
+    main()
+
+    assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["ambient", "positive"]

@@ -7,12 +7,11 @@ import miniaudio
 import numpy as np
 import pytest
 
-from ricky.robot import Audio
+from ricky.robot import SAMPLE_RATE, Audio
 from ricky.robot.host.audio import (
     BUFFER_MILLISECONDS,
     FRAME_MILLISECONDS,
     MAX_BACKLOG_MILLISECONDS,
-    SAMPLE_RATE,
     HostAudioDevice,
     PlaybackBuffer,
     find_device,
