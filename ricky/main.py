@@ -7,10 +7,9 @@ from functools import partial
 from pathlib import Path
 
 from ricky.config import (
-    Config,
     ConfigError,
     ConfigStore,
-    config_dump,
+    default_config_dump,
     format_settings,
     open_config_store,
 )
@@ -102,7 +101,7 @@ async def _run_local(config_store: ConfigStore, *, text: bool) -> None:
 
 
 def _print_default_config() -> None:
-    sys.stdout.write(json.dumps(config_dump(Config()), indent=2) + "\n")
+    sys.stdout.write(json.dumps(default_config_dump(), indent=2) + "\n")
 
 
 def _parse_args() -> argparse.Namespace:

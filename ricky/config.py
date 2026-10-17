@@ -481,11 +481,15 @@ def config_options() -> tuple[ConfigOption, ...]:
 def config_dump(config: Config, *, overridden: frozenset[str] = frozenset()) -> dict[str, object]:
     dump = config.model_dump(mode="json")
     for option in config_options():
-        if (
-            option.detected
-            and option.path not in overridden
-            and option.read(config) == option.default
-        ):
+        if option.read(config) == option.default and option.path not in overridden:
+            _discard(dump, option.path)
+    return {section: value for section, value in dump.items() if value != {}}
+
+
+def default_config_dump() -> dict[str, object]:
+    dump = Config().model_dump(mode="json")
+    for option in config_options():
+        if option.detected:
             _discard(dump, option.path)
     return dump
 

@@ -688,11 +688,8 @@ def test_the_options_resolved_from_this_machine_are_marked_detected(
     assert by_path["memory.root"].default == tmp_path / "ricky" / "memory"
 
 
-def test_a_detected_default_is_left_out_of_a_config_dump() -> None:
-    settings = config_dump(Config())
-
-    assert "timezone" not in settings
-    assert settings["session_store"] == {}
+def test_a_setting_at_its_default_is_left_out_of_a_config_dump() -> None:
+    assert config_dump(Config()) == {}
 
 
 def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
@@ -704,8 +701,14 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
         build_config(timezone="Europe/Warsaw", session_store={"root": tmp_path / "custom"})
     )
 
-    assert settings["timezone"] == "Europe/Warsaw"
-    assert settings["session_store"] == {"root": str(tmp_path / "custom")}
+    assert settings == {
+        "api": {"url": "https://api.test/v1", "key": "test-key"},
+        "llm": {"model": "test/model"},
+        "stt": {"model": "test/stt"},
+        "tts": {"model": "test/tts"},
+        "timezone": "Europe/Warsaw",
+        "session_store": {"root": str(tmp_path / "custom")},
+    }
 
 
 def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_the_default(
@@ -715,7 +718,7 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
 
     settings = config_dump(Config(), overridden=frozenset({"timezone"}))
 
-    assert settings == {**config_dump(Config()), "timezone": "Asia/Tokyo"}
+    assert settings == {"timezone": "Asia/Tokyo"}
 
 
 @pytest.mark.parametrize(
