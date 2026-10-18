@@ -74,13 +74,9 @@ and set `wake.model`; `ricky deploy` copies the file to the robot:
 ```
 
 `ricky wake-record <dir>` records training clips through the robot's microphone and copies
-them to `<dir>/{positive,negative,ambient}` on this computer. Each file name starts with the
-session time, so you can split the clips by session for training. After each take, you
-keep it or record it again, and pick the kind of the next take or quit. Positive takes (the
-wake phrase) and negative takes (other speech) go through the Silero voice activity
-detector. A take ends when you stop speaking, and the clip keeps only your speech. Ambient
-takes skip the detector and record quiet room tone until you press Enter, for 5 min at
-most. The command stops ricky on the robot for the session and starts it again after.
+them to `<dir>/{positive,negative,ambient}` on this computer. Positive takes (the wake phrase)
+and negative takes (other speech) go through the Silero voice activity detector. A take ends
+when you stop speaking, and the clip keeps only your speech. 
 
 Set `wake.engine` to `transcript` to skip the model: ricky then matches `wake.phrases` in
 the speech-to-text output, at one speech-to-text call per utterance heard outside a

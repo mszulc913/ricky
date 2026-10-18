@@ -22,7 +22,11 @@ from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
 from ricky.voice.wake.openwakeword import WakeModelError
 from ricky.wake_record.robot import record_wake_clips_on_robot
-from ricky.wake_record.session import WakeRecordingError, record_wake_clips
+from ricky.wake_record.session import (
+    DEFAULT_AMBIENT_SECONDS,
+    WakeRecordingError,
+    record_wake_clips,
+)
 
 logger = get_logger()
 
@@ -59,11 +63,19 @@ def main() -> None:
             case "wake-record":
                 setup_logging(level="info")
                 with suppress(KeyboardInterrupt):
-                    record_wake_clips_on_robot(ShellHost(args.target), args.out)
+                    record_wake_clips_on_robot(
+                        ShellHost(args.target), args.out, ambient_seconds=args.ambient_seconds
+                    )
             case "wake-record-here":
                 setup_logging(level="warning")
                 with suppress(KeyboardInterrupt):
-                    asyncio.run(record_wake_clips(open_config_store(), args.out))
+                    asyncio.run(
+                        record_wake_clips(
+                            open_config_store(),
+                            args.out,
+                            ambient_seconds=args.ambient_seconds,
+                        )
+                    )
     except (
         ConfigError,
         DeployError,
@@ -175,6 +187,12 @@ def _parse_args() -> argparse.Namespace:
         default="pollen@reachy-mini.local",
         help="SSH destination of the robot to record on",
     )
+    wake_record_parser.add_argument(
+        "--ambient-seconds",
+        type=float,
+        default=DEFAULT_AMBIENT_SECONDS,
+        help="longest ambient take in seconds",
+    )
 
     wake_record_here_parser = subparsers.add_parser(
         "wake-record-here",
@@ -184,6 +202,12 @@ def _parse_args() -> argparse.Namespace:
         "out",
         type=Path,
         help="directory to add the clips to, as positive|negative|ambient",
+    )
+    wake_record_here_parser.add_argument(
+        "--ambient-seconds",
+        type=float,
+        default=DEFAULT_AMBIENT_SECONDS,
+        help="longest ambient take in seconds",
     )
 
     args = parser.parse_args()

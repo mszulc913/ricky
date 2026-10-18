@@ -41,9 +41,12 @@ def speech_frame(doa: Doa | None = None) -> AudioFrame:
 
 
 class FakeAudioDevice(AudioDevice):
-    def __init__(self, frames: Sequence[AudioFrame] = ()) -> None:
+    def __init__(
+        self, frames: Sequence[AudioFrame] = (), *, captured: Sequence[AudioFrame] = ()
+    ) -> None:
         super().__init__(playback_rate=SAMPLE_RATE)
         self._frames = deque(frames)
+        self._captured = deque(captured)
         self.played: list[PCM] = []
         self.served = 0
         self.stops = 0
@@ -56,8 +59,13 @@ class FakeAudioDevice(AudioDevice):
     async def read_frame(self) -> AudioFrame:
         await asyncio.sleep(0)
         self.served += 1
+        if self._captured:
+            return self._captured.popleft()
         # A real microphone never runs dry; it keeps delivering silence.
         return self._frames.popleft() if self._frames else silence_frame()
+
+    async def discard_backlog(self) -> None:
+        self._captured.clear()
 
     def _play(self, audio: Audio) -> None:
         self.played.append(audio.pcm)
@@ -187,6 +195,7 @@ class FakeRobotHost:
         self.dashboard_up = dashboard_up
         self.captures: list[list[str]] = []
         self.runs: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
+        self.interactive: list[list[str]] = []
         self.writes: dict[Path, tuple[bytes, int, str]] = {}
 
     @property
@@ -220,7 +229,8 @@ class FakeRobotHost:
 
     def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None: ...
 
-    def run_interactive(self, command: Sequence[str]) -> None: ...
+    def run_interactive(self, command: Sequence[str]) -> None:
+        self.interactive.append(list(command))
 
     def fetch(self, source: Path, destination: Path) -> None: ...
 

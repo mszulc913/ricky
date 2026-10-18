@@ -55,6 +55,9 @@ class AudioDevice(ABC):
     @abstractmethod
     async def read_frame(self) -> AudioFrame: ...
 
+    @abstractmethod
+    async def discard_backlog(self) -> None: ...
+
     def play(self, audio: Audio) -> None:
         if audio.sample_rate != self._playback_rate:
             raise ValueError(

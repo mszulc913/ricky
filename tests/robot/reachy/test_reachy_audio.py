@@ -26,11 +26,16 @@ type DoaReading = tuple[float, bool] | None
 
 class FakeMedia:
     def __init__(
-        self, capture_rate: int, playback_rate: int, doa_readings: Sequence[DoaReading]
+        self,
+        capture_rate: int,
+        playback_rate: int,
+        doa_readings: Sequence[DoaReading],
+        samples: Sequence[np.ndarray] | None = None,
     ) -> None:
         self._capture_rate = capture_rate
         self._playback_rate = playback_rate
         self._doa_readings = deque(doa_readings)
+        self._samples = deque(samples) if samples is not None else None
 
     def get_input_audio_samplerate(self) -> int:
         return self._capture_rate
@@ -47,8 +52,14 @@ class FakeMedia:
     def push_audio_sample(self, pcm: np.ndarray) -> None:
         pass
 
-    def get_audio_sample(self) -> np.ndarray:
-        return np.zeros((self._capture_rate * FRAME_MILLISECONDS // 1000, 2), dtype=np.float32)
+    def get_audio_sample(self) -> np.ndarray | None:
+        if self._samples is None:
+            return np.zeros((self._capture_rate * FRAME_MILLISECONDS // 1000, 2), dtype=np.float32)
+        return self._samples.popleft() if self._samples else None
+
+    def feed(self, sample: np.ndarray) -> None:
+        assert self._samples is not None
+        self._samples.append(sample)
 
     def get_DoA(self) -> DoaReading:  # noqa: N802
         return self._doa_readings.popleft() if self._doa_readings else None
@@ -60,8 +71,9 @@ class FakeMini:
         capture_rate: int = CAPTURE_RATE,
         playback_rate: int = PLAYBACK_RATE,
         doa_readings: Sequence[DoaReading] = (),
+        samples: Sequence[np.ndarray] | None = None,
     ) -> None:
-        self.media = FakeMedia(capture_rate, playback_rate, doa_readings)
+        self.media = FakeMedia(capture_rate, playback_rate, doa_readings, samples)
 
     def get_current_head_pose(self) -> np.ndarray:
         return np.eye(4)
@@ -121,3 +133,17 @@ async def test_frames_between_two_reads_carry_the_same_reading() -> None:
     assert first.doa == Doa(angle=1.2, head_yaw=0.0, measured_at=ANY)
     assert before <= first.doa.measured_at <= after
     assert second.doa == first.doa
+
+
+async def test_discarding_the_backlog_drops_buffered_samples_and_the_partial_frame() -> None:
+    mini = FakeMini(samples=[])
+    device = reachy_audio(mini)
+    frame_samples = CAPTURE_RATE * FRAME_MILLISECONDS // 1000
+    mini.media.feed(np.full((2 * frame_samples + 100, 2), 0.1, dtype=np.float32))
+    await device.read_frame()
+
+    await device.discard_backlog()
+    fresh = np.full((frame_samples, 2), 0.2, dtype=np.float32)
+    mini.media.feed(fresh)
+
+    assert np.array_equal((await device.read_frame()).pcm, fresh[:, 0])

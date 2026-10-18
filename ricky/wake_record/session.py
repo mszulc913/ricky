@@ -1,15 +1,12 @@
 import asyncio
 import itertools
 import math
-import sys
-import termios
-import threading
 from collections import Counter
 from collections.abc import AsyncIterator, Collection, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal
 
 import numpy as np
 import soundfile
@@ -20,22 +17,23 @@ from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.vad import VAD, SileroVAD
+from ricky.wake_record.console import (
+    CaptureState,
+    RecordingStatus,
+    RecordingView,
+    TerminalConsole,
+)
 
 Label = Literal["positive", "negative", "ambient"]
 
+DEFAULT_AMBIENT_SECONDS = 300.0
+
 _TRIM_MARGIN_SECONDS = 0.1
 _MIN_SPEECH_SECONDS = 0.2
-_BACKLOG_SECONDS = 2.5
 _MAX_TAKE_SECONDS = 5
-_MAX_AMBIENT_SECONDS = 300.0
 _VARY = "Vary your angle, distance and room between takes."
-_PROMPTS: dict[Label, str] = {
-    "positive": f"Say the wake phrase. {_VARY}",
-    "negative": f"Say anything but the wake phrase: a near miss or a short sentence. {_VARY}",
-    "ambient": f"Stay quiet. Press Enter to stop ({_MAX_AMBIENT_SECONDS / 60:.0f} min at most).",
-}
 _START_MENU = "Get ready. [Enter] positive, [n]egative, [a]mbient, [q]uit: "
-_TAKE_MENU = "[Enter] another, [r]edo, [p]ositive, [n]egative, [a]mbient, [q]uit: "
+_TAKE_MENU = "[Enter] again  [r]edo  [p]os [n]eg [a]mb [q]uit: "
 _LABEL_KEYS: dict[str, Label] = {"p": "positive", "n": "negative", "a": "ambient"}
 _START_KEYS = {"", "q", *_LABEL_KEYS}
 _TAKE_KEYS = {*_START_KEYS, "r"}
@@ -44,39 +42,49 @@ _TAKE_KEYS = {*_START_KEYS, "r"}
 class WakeRecordingError(Exception): ...
 
 
-class Console(Protocol):
-    def say(self, line: str) -> None: ...
-
-    async def ask(self, question: str) -> str: ...
-
-
-async def record_wake_clips(config_store: ConfigStore, out: Path) -> None:
+async def record_wake_clips(
+    config_store: ConfigStore, out: Path, *, ambient_seconds: float = DEFAULT_AMBIENT_SECONDS
+) -> None:
     console = TerminalConsole()
-    async with _open_microphone() as audio:
-        vad = SileroVAD(threshold=config_store.current.voice.vad_threshold)
-        recorder = UtteranceRecorder(audio, vad, config_store.voice)
-        tally = await record_session(recorder, out, console)
+    console.say("Starting the microphone...")
+    tally: Counter[Label] = Counter()
+    try:
+        async with _open_microphone() as audio:
+            vad = SileroVAD(threshold=config_store.current.voice.vad_threshold)
+            recorder = UtteranceRecorder(audio, vad, config_store.voice)
+            tally = await record_session(recorder, out, console, ambient_seconds=ambient_seconds)
+    finally:
+        console.restore()
     for label, count in sorted(tally.items()):
         console.say(f"{label}: {count}")
 
 
 async def record_session(
-    recorder: "UtteranceRecorder", out: Path, console: Console
+    recorder: "UtteranceRecorder",
+    out: Path,
+    console: TerminalConsole,
+    *,
+    ambient_seconds: float,
 ) -> Counter[Label]:
     session = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     tally: Counter[Label] = Counter()
     clip_numbers = itertools.count(1)
+    introduced: set[Label] = set()
     label = _next_label(await _ask_key(console, _START_MENU, _START_KEYS), "positive")
     while label is not None:
         await recorder.discard_backlog()
-        console.say(f"  {label} {tally[label] + 1}: {_PROMPTS[label]}")
+        if label not in introduced:
+            console.say(f"{label}: {_prompt(label, ambient_seconds)}")
+            introduced.add(label)
         pcm = (
-            await _record_ambient(recorder, console)
+            await _record_ambient(recorder, console, ambient_seconds=ambient_seconds)
             if label == "ambient"
             else await _record_speech(recorder, console)
         )
         answer = await _ask_key(
-            console, f"      recorded {len(pcm) / SAMPLE_RATE:.1f} s. {_TAKE_MENU}", _TAKE_KEYS
+            console,
+            f"  {label} {tally[label] + 1}  {len(pcm) / SAMPLE_RATE:.1f} s  {_TAKE_MENU}",
+            _TAKE_KEYS,
         )
         if answer == "r":
             continue
@@ -95,31 +103,40 @@ class UtteranceRecorder:
         self._segmenter = Segmenter(config)
 
     async def discard_backlog(self) -> None:
-        discarded = 0.0
-        while discarded < _BACKLOG_SECONDS:
-            discarded += (await self._read_frame()).duration
+        await self._audio.discard_backlog()
 
-    async def record(self) -> PCM:
+    async def record(self, view: RecordingView | None = None) -> PCM:
         self._vad.reset()
         self._segmenter.reset()
         while True:
-            utterance = await self._read_utterance()
+            utterance = await self._read_utterance(view)
             if (speech := _speech_with_margin(utterance.heard)) is not None:
                 return speech
 
-    async def record_ambient(self, stop: asyncio.Future[str]) -> PCM:
+    async def record_ambient(
+        self,
+        stop: asyncio.Future[str],
+        view: RecordingView | None = None,
+        *,
+        ambient_seconds: float,
+    ) -> PCM:
         frames = [await self._read_frame()]
         collected = frames[0].duration
-        while not stop.done() and collected < _MAX_AMBIENT_SECONDS:
+        _report(view, "ambient", frames[0], collected)
+        while not stop.done() and collected < ambient_seconds:
             frame = await self._read_frame()
             frames.append(frame)
             collected += frame.duration
+            _report(view, "ambient", frame, collected)
         return np.concatenate([frame.pcm for frame in frames]).astype(np.float32)
 
-    async def _read_utterance(self) -> Utterance:
+    async def _read_utterance(self, view: RecordingView | None = None) -> Utterance:
         while True:
             frame = await self._read_frame()
-            utterance = self._segmenter.hear(frame, await self._vad.is_speech(frame))
+            is_speech = await self._vad.is_speech(frame)
+            utterance = self._segmenter.hear(frame, is_speech)
+            state = _capture_state(is_speech, self._segmenter)
+            _report(view, state, frame, self._segmenter.duration)
             if utterance is not None:
                 return utterance
 
@@ -132,21 +149,6 @@ class UtteranceRecorder:
         return frame
 
 
-class TerminalConsole:
-    def say(self, line: str) -> None:
-        sys.stdout.write(f"{line}\n")
-        sys.stdout.flush()
-
-    async def ask(self, question: str) -> str:
-        if sys.stdin.isatty():
-            termios.tcflush(sys.stdin, termios.TCIFLUSH)
-        loop = asyncio.get_running_loop()
-        answer: asyncio.Future[str] = loop.create_future()
-        # a daemon thread, so Ctrl+C does not wait for input() to return
-        threading.Thread(target=_read_answer, args=(question, loop, answer), daemon=True).start()
-        return await answer
-
-
 @asynccontextmanager
 async def _open_microphone() -> AsyncIterator[AudioDevice]:
     with ReachyMini() as mini:
@@ -157,22 +159,7 @@ async def _open_microphone() -> AsyncIterator[AudioDevice]:
             audio.close()
 
 
-def _read_answer(
-    question: str, loop: asyncio.AbstractEventLoop, answer: asyncio.Future[str]
-) -> None:
-    try:
-        line = input(question)
-    except EOFError:
-        line = ""
-    loop.call_soon_threadsafe(_set_answer, answer, line)
-
-
-def _set_answer(answer: asyncio.Future[str], line: str) -> None:
-    if not answer.done():
-        answer.set_result(line)
-
-
-async def _ask_key(console: Console, question: str, keys: Collection[str]) -> str:
+async def _ask_key(console: TerminalConsole, question: str, keys: Collection[str]) -> str:
     while True:
         answer = (await console.ask(question)).strip().lower()
         if answer in keys:
@@ -189,20 +176,61 @@ def _next_label(answer: str, current: Label) -> Label | None:
             return _LABEL_KEYS[answer]
 
 
-async def _record_speech(recorder: UtteranceRecorder, console: Console) -> PCM:
-    while True:
-        pcm = await recorder.record()
-        seconds = len(pcm) / SAMPLE_RATE
-        if seconds <= _MAX_TAKE_SECONDS:
-            return pcm
-        console.say(f"      {seconds:.1f} s is too long, say it again.")
+async def _record_speech(recorder: UtteranceRecorder, console: TerminalConsole) -> PCM:
+    try:
+        while True:
+            pcm = await recorder.record(console)
+            seconds = len(pcm) / SAMPLE_RATE
+            if seconds <= _MAX_TAKE_SECONDS:
+                return pcm
+            console.say(f"      {seconds:.1f} s is too long, say it again.")
+    finally:
+        console.clear()
 
 
-async def _record_ambient(recorder: UtteranceRecorder, console: Console) -> PCM:
+async def _record_ambient(
+    recorder: UtteranceRecorder, console: TerminalConsole, *, ambient_seconds: float
+) -> PCM:
     stop = asyncio.ensure_future(console.ask(""))
-    pcm = await recorder.record_ambient(stop)
-    await stop
-    return pcm
+    try:
+        return await recorder.record_ambient(stop, console, ambient_seconds=ambient_seconds)
+    finally:
+        stop.cancel()
+        with suppress(asyncio.CancelledError):
+            await stop
+        console.clear()
+
+
+def _prompt(label: Label, ambient_seconds: float) -> str:
+    match label:
+        case "positive":
+            return f"Say the wake phrase. {_VARY}"
+        case "negative":
+            return f"Say anything but the wake phrase: a near miss or a short sentence. {_VARY}"
+        case "ambient":
+            return f"Stay quiet. Press Enter to stop ({_format_duration(ambient_seconds)} at most)."
+
+
+def _format_duration(seconds: float) -> str:
+    minutes = seconds / 60
+    return f"{minutes:g} min" if minutes >= 1 else f"{seconds:g} s"
+
+
+def _capture_state(is_speech: bool, segmenter: Segmenter) -> CaptureState:
+    if is_speech:
+        return "voice"
+    return "closing" if segmenter.is_mid_utterance else "listening"
+
+
+def _report(
+    view: RecordingView | None, state: CaptureState, frame: AudioFrame, elapsed: float
+) -> None:
+    if view is not None:
+        view.update(RecordingStatus(state, _rms(frame.pcm), elapsed))
+
+
+def _rms(pcm: PCM) -> float:
+    return float(np.sqrt(np.mean(np.square(pcm))))
 
 
 def _speech_with_margin(heard: Sequence[HeardFrame]) -> PCM | None:

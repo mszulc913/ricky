@@ -57,6 +57,9 @@ class ReachyAudioDevice(AudioDevice):
         )
         return AudioFrame(pcm=pcm, sample_rate=self._capture_rate, doa=self._doa)
 
+    async def discard_backlog(self) -> None:
+        await asyncio.to_thread(self._drain)
+
     def _play(self, audio: Audio) -> None:
         self._playback.add(audio.duration)
         self._mini.media.push_audio_sample(audio.pcm)
@@ -95,6 +98,11 @@ class ReachyAudioDevice(AudioDevice):
 
         if stalled:
             logger.info("microphone recovered", stalled_for=time.monotonic() - started)
+
+    def _drain(self) -> None:
+        self._pending = np.zeros(0, dtype=np.float32)
+        while self._mini.media.get_audio_sample() is not None:
+            pass
 
     def _read_doa(self) -> None:
         now = time.monotonic()

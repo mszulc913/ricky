@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Awaitable, Generator
 from dataclasses import dataclass, field
@@ -126,6 +127,22 @@ async def test_the_oldest_audio_is_dropped_once_the_backlog_is_full(
     frame = await device.read_frame()
 
     assert np.array_equal(frame.pcm, np.ones(FRAME_SAMPLES, dtype=np.float32))
+
+
+async def test_discarding_the_backlog_drops_captured_audio_and_the_partial_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = fake_backend(monkeypatch)
+    device = HostAudioDevice()
+    backend.recording.send(bytearray(np.full(FRAME_SAMPLES + 100, 0.1, dtype=np.float32).tobytes()))
+    await device.read_frame()
+
+    await device.discard_backlog()
+    fresh = np.full(FRAME_SAMPLES, 0.2, dtype=np.float32)
+    backend.recording.send(bytearray(fresh.tobytes()))
+    await asyncio.sleep(0)
+
+    assert np.array_equal((await device.read_frame()).pcm, fresh)
 
 
 async def test_played_audio_reaches_the_speaker(monkeypatch: pytest.MonkeyPatch) -> None:

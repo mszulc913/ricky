@@ -85,6 +85,11 @@ class HostAudioDevice(AudioDevice):
         )
         return AudioFrame(pcm=pcm, sample_rate=SAMPLE_RATE)
 
+    async def discard_backlog(self) -> None:
+        while not self._captured.empty():
+            self._captured.get_nowait()
+        self._pending = np.zeros(0, dtype=np.float32)
+
     def _play(self, audio: Audio) -> None:
         self._clock.add(audio.duration)
         self._buffer.write(audio.pcm)

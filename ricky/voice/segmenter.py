@@ -37,6 +37,10 @@ class Segmenter:
     def is_mid_utterance(self) -> bool:
         return self._heard is not None
 
+    @property
+    def duration(self) -> float:
+        return self._duration if self._heard is not None else 0.0
+
     def hear(self, frame: AudioFrame, is_speech: bool) -> Utterance | None:
         config = self._config.read()
         heard = HeardFrame(frame, is_speech)
