@@ -60,6 +60,24 @@ def test_parse_args(
     assert args.debug is debug
 
 
+@pytest.mark.parametrize("command", ["wake-record", "wake-record-here"])
+def test_the_wake_record_commands_take_an_ambient_limit(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", command, "clips", "--ambient-seconds", "90"])
+
+    assert _parse_args().ambient_seconds == 90.0
+
+
+@pytest.mark.parametrize("command", ["wake-record", "wake-record-here"])
+def test_the_wake_record_commands_default_the_ambient_limit(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", command, "clips"])
+
+    assert _parse_args().ambient_seconds == 300.0
+
+
 @pytest.mark.parametrize(
     ("argv", "copy_settings", "expected"),
     [
@@ -327,7 +345,7 @@ def test_the_dumped_default_config_loads_back(capsys: pytest.CaptureFixture[str]
 
 
 def test_the_wake_record_here_command_records_clips(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     backlog = [silence_frame()] * 79
 
@@ -347,4 +365,5 @@ def test_the_wake_record_here_command_records_clips(
 
     main()
 
+    assert "REC" not in capsys.readouterr().out
     assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["ambient", "positive"]
