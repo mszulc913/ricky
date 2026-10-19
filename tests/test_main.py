@@ -268,7 +268,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "phrases": ["hej ricky", "hej riki", "hey ricky"],
             "min_remainder_len": 2,
             "model": None,
-            "threshold": 0.9,
+            "threshold": 0.45,
         },
         "voice": {
             "vad_threshold": 0.5,
