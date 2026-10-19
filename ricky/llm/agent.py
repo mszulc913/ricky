@@ -8,7 +8,7 @@ from opentelemetry.trace import Status, StatusCode
 from ricky.llm.completion import Completion, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.tools import Tool, ToolResult
-from ricky.llm.types import Effect, Message, Text, ToolCall, TurnEvent
+from ricky.llm.types import Effect, EndSession, Message, Text, ToolCall, TurnEvent
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -62,8 +62,11 @@ class Agent:
             if not tool_calls:
                 return
 
-            for effect in await self._call_tools(tool_calls):
+            effects = await self._call_tools(tool_calls)
+            for effect in effects:
                 yield effect
+            if any(isinstance(effect, EndSession) for effect in effects):
+                return
 
     async def _call_tools(self, tool_calls: Sequence[ToolCall]) -> list[Effect]:
         effects = []
