@@ -7,7 +7,7 @@ from opentelemetry import trace
 
 from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation.render.base import Renderer
-from ricky.llm.types import TextDelta, TurnEvent
+from ricky.llm.types import TextDelta, ToolCall, TurnEvent
 from ricky.robot import Activity, AudioDevice, MotionDevice
 from ricky.voice.effects import apply_effects
 from ricky.voice.tts import TextToSpeech
@@ -66,11 +66,14 @@ class SpeechRenderer(Renderer):
 async def _sentences(events: AsyncIterable[TurnEvent]) -> AsyncGenerator[str]:
     buffer = _SentenceBuffer()
     async for event in events:
-        if isinstance(event, TextDelta):
-            for sentence in buffer.feed(event.content):
-                yield sentence
-    tail = buffer.drain()
-    if tail:
+        match event:
+            case TextDelta():
+                for sentence in buffer.feed(event.content):
+                    yield sentence
+            case ToolCall():
+                if tail := buffer.drain():
+                    yield tail
+    if tail := buffer.drain():
         yield tail
 
 

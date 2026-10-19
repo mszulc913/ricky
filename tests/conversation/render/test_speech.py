@@ -187,6 +187,31 @@ async def test_the_tail_is_spoken_when_the_stream_ends() -> None:
     assert tts.synthesized == ["No terminator here"]
 
 
+async def test_the_answer_before_a_tool_call_is_spoken_on_its_own() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    events = [
+        TextDelta(content=FIRST),
+        ToolCall(name="move", id="1", arguments="{}"),
+        TextDelta(content=SECOND),
+    ]
+
+    await speech_renderer(tts, audio).render(stream(events))
+
+    assert tts.synthesized == [FIRST, SECOND]
+
+
+async def test_the_answer_before_a_tool_call_is_spoken_while_the_tool_runs() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    gate = asyncio.Event()
+    events = [TextDelta(content=FIRST), ToolCall(name="move", id="1", arguments="{}")]
+
+    task = asyncio.create_task(speech_renderer(tts, audio).render(gated_stream(events, gate)))
+    await until(lambda: tts.synthesized == [FIRST])
+
+    gate.set()
+    await task
+
+
 async def test_non_text_events_are_ignored() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
     events = [ToolCall(name="move", id="1", arguments="{}")]
