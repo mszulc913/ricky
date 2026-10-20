@@ -23,7 +23,7 @@ from ricky.runtime import serve
 from ricky.voice.wake.openwakeword import WakeModelError
 from ricky.wake_record.robot import record_wake_clips_on_robot
 from ricky.wake_record.session import (
-    DEFAULT_AMBIENT_SECONDS,
+    DEFAULT_MAX_TAKE_SECONDS,
     WakeRecordingError,
     record_wake_clips,
 )
@@ -64,7 +64,7 @@ def main() -> None:
                 setup_logging(level="info")
                 with suppress(KeyboardInterrupt):
                     record_wake_clips_on_robot(
-                        ShellHost(args.target), args.out, ambient_seconds=args.ambient_seconds
+                        ShellHost(args.target), args.out, max_take_seconds=args.max_take_seconds
                     )
             case "wake-record-here":
                 setup_logging(level="warning")
@@ -73,7 +73,7 @@ def main() -> None:
                         record_wake_clips(
                             open_config_store(),
                             args.out,
-                            ambient_seconds=args.ambient_seconds,
+                            max_take_seconds=args.max_take_seconds,
                         )
                     )
     except (
@@ -188,10 +188,10 @@ def _parse_args() -> argparse.Namespace:
         help="SSH destination of the robot to record on",
     )
     wake_record_parser.add_argument(
-        "--ambient-seconds",
+        "--max-take-seconds",
         type=float,
-        default=DEFAULT_AMBIENT_SECONDS,
-        help="longest ambient take in seconds",
+        default=DEFAULT_MAX_TAKE_SECONDS,
+        help="longest free take in seconds",
     )
 
     wake_record_here_parser = subparsers.add_parser(
@@ -204,10 +204,10 @@ def _parse_args() -> argparse.Namespace:
         help="directory to add the clips to, as positive|negative|ambient",
     )
     wake_record_here_parser.add_argument(
-        "--ambient-seconds",
+        "--max-take-seconds",
         type=float,
-        default=DEFAULT_AMBIENT_SECONDS,
-        help="longest ambient take in seconds",
+        default=DEFAULT_MAX_TAKE_SECONDS,
+        help="longest free take in seconds",
     )
 
     args = parser.parse_args()

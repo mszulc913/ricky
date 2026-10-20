@@ -73,10 +73,10 @@ and set `wake.model`; `ricky deploy` copies the file to the robot:
 {"wake": {"model": "/home/me/.config/ricky/hey_computer.onnx"}}
 ```
 
-`ricky wake-record <dir>` records training clips through the robot's microphone and copies
-them to `<dir>/{positive,negative,ambient}` on this computer. Positive takes (the wake phrase)
-and negative takes (other speech) go through the Silero voice activity detector. A take ends
-when you stop speaking, and the clip keeps only your speech. 
+`ricky wake-record <dir>` records training clips through the robot's microphone into
+`<dir>/{positive,negative,ambient}`. The terminal guides you. With the VAD (voice activity
+detector) on, a take keeps only your speech; with it off, a take keeps raw sound until you press
+Enter. `ambient` is quiet room tone, which the trainer keeps as a separate negative source.
 
 Set `wake.engine` to `transcript` to skip the model: ricky then matches `wake.phrases` in
 the speech-to-text output, at one speech-to-text call per utterance heard outside a

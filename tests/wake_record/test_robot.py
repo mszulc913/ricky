@@ -25,14 +25,14 @@ def test_the_recording_sends_its_logs_to_a_file(tmp_path: Path) -> None:
     host = FakeRobotHost()
     binary = RICKY_VENV / "bin" / "ricky"
 
-    record_wake_clips_on_robot(host, tmp_path, ambient_seconds=600)
+    record_wake_clips_on_robot(host, tmp_path, max_take_seconds=600)
 
     assert host.interactive == [
         [
             "sh",
             "-c",
             (
-                f"exec {binary} wake-record-here .ricky-wake-record --ambient-seconds 600 "
+                f"exec {binary} wake-record-here .ricky-wake-record --max-take-seconds 600 "
                 "2>/tmp/ricky-wake-record.log"
             ),
         ]
