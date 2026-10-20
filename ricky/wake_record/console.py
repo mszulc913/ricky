@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-CaptureState = Literal["listening", "voice", "closing", "ambient"]
+CaptureState = Literal["listening", "voice", "closing", "free"]
 
 _REFRESH_SECONDS = 0.08
 _METER_WIDTH = 12
@@ -131,7 +131,7 @@ def _status_line(
     status: RecordingStatus, symbols: tuple[str, str, str, str], *, color: bool
 ) -> str:
     active_symbol, idle_symbol, filled, empty = symbols
-    active = status.state in {"voice", "ambient"}
+    active = status.state in {"voice", "free"}
     icon = active_symbol if active else idle_symbol
     tint = _GREEN if active else _YELLOW
     reset = _RESET if color else ""

@@ -61,21 +61,21 @@ def test_parse_args(
 
 
 @pytest.mark.parametrize("command", ["wake-record", "wake-record-here"])
-def test_the_wake_record_commands_take_an_ambient_limit(
+def test_the_wake_record_commands_take_a_max_take_limit(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
-    monkeypatch.setattr(sys, "argv", ["ricky", command, "clips", "--ambient-seconds", "90"])
+    monkeypatch.setattr(sys, "argv", ["ricky", command, "clips", "--max-take-seconds", "90"])
 
-    assert _parse_args().ambient_seconds == 90.0
+    assert _parse_args().max_take_seconds == 90.0
 
 
 @pytest.mark.parametrize("command", ["wake-record", "wake-record-here"])
-def test_the_wake_record_commands_default_the_ambient_limit(
+def test_the_wake_record_commands_default_the_max_take_limit(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["ricky", command, "clips"])
 
-    assert _parse_args().ambient_seconds == 300.0
+    assert _parse_args().max_take_seconds == 300.0
 
 
 @pytest.mark.parametrize(
@@ -367,3 +367,25 @@ def test_the_wake_record_here_command_records_clips(
 
     assert "REC" not in capsys.readouterr().out
     assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["ambient", "positive"]
+
+
+def test_a_negative_take_with_silero_off_needs_no_voice_detector(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    @asynccontextmanager
+    async def microphone(*_args: object, **_kwargs: object) -> AsyncIterator[AudioDevice]:
+        yield FakeAudioDevice([speech_frame()] * 10)
+
+    def refuse_silero(**_kwargs: object) -> FakeVoiceActivityDetector:
+        raise AssertionError("silero opened with silero off")
+
+    monkeypatch.setattr("ricky.wake_record.session._open_microphone", microphone)
+    monkeypatch.setattr("ricky.wake_record.session.SileroVAD", refuse_silero)
+    # The person toggles silero off, records a free positive, a free negative, then quits.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("s\n\n\nn\n\nq\n"))
+    out = tmp_path / "clips"
+    monkeypatch.setattr(sys, "argv", ["ricky", "wake-record-here", str(out)])
+
+    main()
+
+    assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["negative", "positive"]

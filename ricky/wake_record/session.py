@@ -2,9 +2,11 @@ import asyncio
 import itertools
 import math
 from collections import Counter
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -25,115 +27,100 @@ from ricky.wake_record.console import (
 )
 
 Label = Literal["positive", "negative", "ambient"]
+Capture = Literal["silero", "free"]
 
-DEFAULT_AMBIENT_SECONDS = 300.0
+DEFAULT_MAX_TAKE_SECONDS = 300.0
 
 _TRIM_MARGIN_SECONDS = 0.1
 _MIN_SPEECH_SECONDS = 0.2
-_MAX_TAKE_SECONDS = 5
+_MAX_SPEECH_SECONDS = 5
 _VARY = "Vary your angle, distance and room between takes."
-_START_MENU = "Get ready. [Enter] positive, [n]egative, [a]mbient, [q]uit: "
-_TAKE_MENU = "[Enter] again  [r]edo  [p]os [n]eg [a]mb [q]uit: "
 _LABEL_KEYS: dict[str, Label] = {"p": "positive", "n": "negative", "a": "ambient"}
-_START_KEYS = {"", "q", *_LABEL_KEYS}
-_TAKE_KEYS = {*_START_KEYS, "r"}
 
 
 class WakeRecordingError(Exception): ...
 
 
+@dataclass(frozen=True)
+class Mode:
+    label: Label = "positive"
+    silero: bool = True
+
+    @property
+    def capture(self) -> Capture:
+        if self.label == "ambient" or not self.silero:
+            return "free"
+        return "silero"
+
+
 async def record_wake_clips(
-    config_store: ConfigStore, out: Path, *, ambient_seconds: float = DEFAULT_AMBIENT_SECONDS
+    config_store: ConfigStore, out: Path, *, max_take_seconds: float = DEFAULT_MAX_TAKE_SECONDS
 ) -> None:
     console = TerminalConsole()
     console.say("Starting the microphone...")
     tally: Counter[Label] = Counter()
     try:
         async with _open_microphone() as audio:
-            vad = SileroVAD(threshold=config_store.current.voice.vad_threshold)
-            recorder = UtteranceRecorder(audio, vad, config_store.voice)
-            tally = await record_session(recorder, out, console, ambient_seconds=ambient_seconds)
+            recorder = UtteranceRecorder(
+                audio,
+                partial(SileroVAD, threshold=config_store.current.voice.vad_threshold),
+                config_store.voice,
+            )
+            tally = await _record_session(recorder, out, console, max_take_seconds=max_take_seconds)
     finally:
         console.restore()
     for label, count in sorted(tally.items()):
         console.say(f"{label}: {count}")
 
 
-async def record_session(
-    recorder: "UtteranceRecorder",
-    out: Path,
-    console: TerminalConsole,
-    *,
-    ambient_seconds: float,
-) -> Counter[Label]:
-    session = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    tally: Counter[Label] = Counter()
-    clip_numbers = itertools.count(1)
-    introduced: set[Label] = set()
-    label = _next_label(await _ask_key(console, _START_MENU, _START_KEYS), "positive")
-    while label is not None:
-        await recorder.discard_backlog()
-        if label not in introduced:
-            console.say(f"{label}: {_prompt(label, ambient_seconds)}")
-            introduced.add(label)
-        pcm = (
-            await _record_ambient(recorder, console, ambient_seconds=ambient_seconds)
-            if label == "ambient"
-            else await _record_speech(recorder, console)
-        )
-        answer = await _ask_key(
-            console,
-            f"  {label} {tally[label] + 1}  {len(pcm) / SAMPLE_RATE:.1f} s  {_TAKE_MENU}",
-            _TAKE_KEYS,
-        )
-        if answer == "r":
-            continue
-        path = out / label / f"{session}_{next(clip_numbers):03d}.wav"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        soundfile.write(path, pcm, SAMPLE_RATE, subtype="PCM_16")
-        tally[label] += 1
-        label = _next_label(answer, label)
-    return tally
-
-
 class UtteranceRecorder:
-    def __init__(self, audio: AudioDevice, vad: VAD, config: ConfigView[VoiceConfig]) -> None:
+    def __init__(
+        self, audio: AudioDevice, vad: Callable[[], VAD], config: ConfigView[VoiceConfig]
+    ) -> None:
         self._audio = audio
-        self._vad = vad
+        self._make_vad = vad
+        self._vad: VAD | None = None
         self._segmenter = Segmenter(config)
 
     async def discard_backlog(self) -> None:
         await self._audio.discard_backlog()
 
-    async def record(self, view: RecordingView | None = None) -> PCM:
-        self._vad.reset()
+    async def record_speech(self, view: RecordingView | None = None) -> PCM:
+        vad = self._voice_detector
+        vad.reset()
         self._segmenter.reset()
         while True:
-            utterance = await self._read_utterance(view)
+            utterance = await self._read_utterance(vad, view)
             if (speech := _speech_with_margin(utterance.heard)) is not None:
                 return speech
 
-    async def record_ambient(
+    async def record_free(
         self,
         stop: asyncio.Future[str],
         view: RecordingView | None = None,
         *,
-        ambient_seconds: float,
+        max_seconds: float,
     ) -> PCM:
         frames = [await self._read_frame()]
         collected = frames[0].duration
-        _report(view, "ambient", frames[0], collected)
-        while not stop.done() and collected < ambient_seconds:
+        _report(view, "free", frames[0], collected)
+        while not stop.done() and collected < max_seconds:
             frame = await self._read_frame()
             frames.append(frame)
             collected += frame.duration
-            _report(view, "ambient", frame, collected)
+            _report(view, "free", frame, collected)
         return np.concatenate([frame.pcm for frame in frames]).astype(np.float32)
 
-    async def _read_utterance(self, view: RecordingView | None = None) -> Utterance:
+    @property
+    def _voice_detector(self) -> VAD:
+        if self._vad is None:
+            self._vad = self._make_vad()
+        return self._vad
+
+    async def _read_utterance(self, vad: VAD, view: RecordingView | None = None) -> Utterance:
         while True:
             frame = await self._read_frame()
-            is_speech = await self._vad.is_speech(frame)
+            is_speech = await vad.is_speech(frame)
             utterance = self._segmenter.hear(frame, is_speech)
             state = _capture_state(is_speech, self._segmenter)
             _report(view, state, frame, self._segmenter.duration)
@@ -147,6 +134,36 @@ class UtteranceRecorder:
                 f"the microphone delivers {frame.sample_rate} Hz, recording needs {SAMPLE_RATE} Hz"
             )
         return frame
+
+
+async def _record_session(
+    recorder: UtteranceRecorder,
+    out: Path,
+    console: TerminalConsole,
+    *,
+    max_take_seconds: float,
+) -> Counter[Label]:
+    session = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    tally: Counter[Label] = Counter()
+    clip_numbers = itertools.count(1)
+    introduced: set[Mode] = set()
+    mode = await _pick_start_mode(console, max_take_seconds=max_take_seconds)
+    while mode is not None:
+        await recorder.discard_backlog()
+        if mode not in introduced:
+            console.say(f"{_mode_name(mode)}: {_prompt(mode)}")
+            introduced.add(mode)
+        pcm = await _take(recorder, mode, console, max_take_seconds=max_take_seconds)
+        answer, next_mode = await _answer_take(console, mode, tally, pcm)
+        if answer == "r":
+            mode = next_mode
+            continue
+        path = out / mode.label / f"{session}_{next(clip_numbers):03d}.wav"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        soundfile.write(path, pcm, SAMPLE_RATE, subtype="PCM_16")
+        tally[mode.label] += 1
+        mode = _next_mode(answer, next_mode)
+    return tally
 
 
 @asynccontextmanager
@@ -166,34 +183,75 @@ async def _ask_key(console: TerminalConsole, question: str, keys: Collection[str
             return answer
 
 
-def _next_label(answer: str, current: Label) -> Label | None:
+def _next_mode(answer: str, mode: Mode) -> Mode | None:
     match answer:
-        case "":
-            return current
         case "q":
             return None
+        case "s":
+            return replace(mode, silero=not mode.silero)
+        case "":
+            return mode
         case _:
-            return _LABEL_KEYS[answer]
+            return replace(mode, label=_LABEL_KEYS[answer])
 
 
-async def _record_speech(recorder: UtteranceRecorder, console: TerminalConsole) -> PCM:
+async def _pick_start_mode(console: TerminalConsole, *, max_take_seconds: float) -> Mode | None:
+    mode = Mode()
+    for line in _vad_help(max_take_seconds):
+        console.say(line)
+    while True:
+        answer = await _ask_key(console, _start_menu(mode), _start_keys(mode))
+        if answer == "":
+            return mode
+        next_mode = _next_mode(answer, mode)
+        if next_mode is None:
+            return None
+        mode = next_mode
+
+
+async def _answer_take(
+    console: TerminalConsole, mode: Mode, tally: Counter[Label], pcm: PCM
+) -> tuple[str, Mode]:
+    recorded = mode
+    while True:
+        answer = await _ask_key(
+            console,
+            _take_menu(recorded, count=tally[recorded.label] + 1, seconds=len(pcm) / SAMPLE_RATE),
+            _take_keys(recorded),
+        )
+        if answer != "s":
+            return answer, mode
+        mode = replace(mode, silero=not mode.silero)
+
+
+async def _take(
+    recorder: UtteranceRecorder, mode: Mode, console: TerminalConsole, *, max_take_seconds: float
+) -> PCM:
+    match mode.capture:
+        case "silero":
+            return await _take_speech(recorder, console)
+        case "free":
+            return await _take_free(recorder, console, max_seconds=max_take_seconds)
+
+
+async def _take_speech(recorder: UtteranceRecorder, console: TerminalConsole) -> PCM:
     try:
         while True:
-            pcm = await recorder.record(console)
+            pcm = await recorder.record_speech(console)
             seconds = len(pcm) / SAMPLE_RATE
-            if seconds <= _MAX_TAKE_SECONDS:
+            if seconds <= _MAX_SPEECH_SECONDS:
                 return pcm
             console.say(f"      {seconds:.1f} s is too long, say it again.")
     finally:
         console.clear()
 
 
-async def _record_ambient(
-    recorder: UtteranceRecorder, console: TerminalConsole, *, ambient_seconds: float
+async def _take_free(
+    recorder: UtteranceRecorder, console: TerminalConsole, *, max_seconds: float
 ) -> PCM:
     stop = asyncio.ensure_future(console.ask(""))
     try:
-        return await recorder.record_ambient(stop, console, ambient_seconds=ambient_seconds)
+        return await recorder.record_free(stop, console, max_seconds=max_seconds)
     finally:
         stop.cancel()
         with suppress(asyncio.CancelledError):
@@ -201,14 +259,55 @@ async def _record_ambient(
         console.clear()
 
 
-def _prompt(label: Label, ambient_seconds: float) -> str:
-    match label:
-        case "positive":
+def _mode_name(mode: Mode) -> str:
+    return f"{mode.label} VAD {'on' if mode.capture == 'silero' else 'off'}"
+
+
+def _vad_help(max_take_seconds: float) -> tuple[str, str]:
+    limit = _format_duration(max_take_seconds)
+    return (
+        "VAD on: a take ends when you stop speaking and keeps only your speech.",
+        f"VAD off: a take ends when you press Enter and keeps raw sound, {limit} at most.",
+    )
+
+
+def _start_menu(mode: Mode) -> str:
+    return f"{_mode_name(mode)}  [Enter] start  {_label_menu(mode)}  [q]uit: "
+
+
+def _take_menu(mode: Mode, *, count: int, seconds: float) -> str:
+    return (
+        f"  {_mode_name(mode)} {count}  {seconds:.1f} s"
+        f"  [Enter] again  [r]edo  {_label_menu(mode)}  [q]uit: "
+    )
+
+
+def _label_menu(mode: Mode) -> str:
+    toggle = "" if mode.label == "ambient" else "  [s] toggle VAD"
+    return f"[p]os  [n]eg  [a]mb{toggle}"
+
+
+def _start_keys(mode: Mode) -> set[str]:
+    toggle = {"s"} if mode.label != "ambient" else set()
+    return {"", "q", *_LABEL_KEYS} | toggle
+
+
+def _take_keys(mode: Mode) -> set[str]:
+    return _start_keys(mode) | {"r"}
+
+
+def _prompt(mode: Mode) -> str:
+    match (mode.label, mode.capture):
+        case ("positive", "silero"):
             return f"Say the wake phrase. {_VARY}"
-        case "negative":
+        case ("positive", "free"):
+            return f"Say the wake phrase, then press Enter. Keep it under {_MAX_SPEECH_SECONDS} s."
+        case ("negative", "silero"):
             return f"Say anything but the wake phrase: a near miss or a short sentence. {_VARY}"
-        case "ambient":
-            return f"Stay quiet. Press Enter to stop ({_format_duration(ambient_seconds)} at most)."
+        case ("negative", "free"):
+            return "Talk or stay quiet, just keep the wake phrase out. Press Enter when done."
+        case ("ambient", _):
+            return "Stay quiet. Press Enter to stop."
 
 
 def _format_duration(seconds: float) -> str:
