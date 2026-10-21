@@ -81,7 +81,7 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 
 async def test_an_applied_edit_reaches_a_running_renderer() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
-    config_store = build_config_store()
+    config_store = build_config_store(voice=VoiceConfig(speech_volume_boost=1.0))
     renderer = SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))

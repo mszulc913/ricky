@@ -344,7 +344,7 @@ def test_applying_an_edit_replaces_the_current_config() -> None:
 
     config_store.apply({"voice.speech_volume_boost": 2.5})
 
-    assert before.voice.speech_volume_boost == 1.0
+    assert before.voice.speech_volume_boost == 2.0
     assert config_store.current.voice.speech_volume_boost == 2.5
 
 

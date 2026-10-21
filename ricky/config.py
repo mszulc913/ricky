@@ -280,7 +280,7 @@ class WakeConfig(_Model):
         ),
     )
     threshold: float = Field(
-        default=0.45,
+        default=0.55,
         ge=0,
         le=1,
         description="Wake model score at or above which the wake word counts as heard.",
@@ -295,7 +295,7 @@ class VoiceConfig(_Model):
         description="Voice-activity probability above which an audio frame counts as speech.",
     )
     speech_volume_boost: Annotated[float, ModelVisible(editable=True)] = Field(
-        default=1.0,
+        default=2.0,
         ge=0,
         le=4.0,
         allow_inf_nan=False,

@@ -268,11 +268,11 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "phrases": ["hej ricky", "hej riki", "hey ricky"],
             "min_remainder_len": 2,
             "model": None,
-            "threshold": 0.45,
+            "threshold": 0.55,
         },
         "voice": {
             "vad_threshold": 0.5,
-            "speech_volume_boost": 1.0,
+            "speech_volume_boost": 2.0,
             "speech_speed": 1.0,
             "preroll_seconds": 0.6,
             "silence_seconds": 0.8,
