@@ -4,6 +4,15 @@
 VAD whether the frame is speech, and acts on the conversation state. `Conversation`
 (`ricky/conversation/conversation.py`) owns that state.
 
+## Detecting speech
+
+`SileroVAD` (`ricky/voice/vad.py`) runs the Silero VAD v6.2.3 model, which its first
+start downloads into `~/.cache/ricky`. It scores each frame and uses two thresholds. Speech
+starts when the score reaches `voice.vad_threshold` (default 0.5) and ends only when it
+drops below `voice.vad_release_threshold` (default 0.35). Soft syllables in the middle
+of a sentence score between the two, so they do not split the utterance. An utterance
+ends after `voice.silence_seconds` (default 1.0) of frames that are not speech.
+
 ## Conversation states
 
 `Conversation` is always in one of three states. `Conversation.state` derives it from
@@ -49,7 +58,7 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
 ## Interrupting and ending
 
 `VoiceInput` treats sustained speech as a barge-in only while `RESPONDING`, and only
-after `voice.barge_in_seconds` (default 0.4). It then calls `Conversation.interrupt()`,
+after `voice.barge_in_seconds` (default 1.0) of continuous speech. It then calls `Conversation.interrupt()`,
 which cancels the response and returns to `LISTENING`; the recording that follows is
 submitted as a fresh turn.
 

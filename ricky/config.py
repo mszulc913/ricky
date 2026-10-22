@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Annotated, Literal, NamedTuple, Protocol, get_args, get_origin
+from typing import Annotated, Literal, NamedTuple, Protocol, Self, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -17,6 +17,7 @@ from pydantic import (
     Field,
     ValidationError,
     field_validator,
+    model_validator,
 )
 from pydantic.fields import FieldInfo
 
@@ -292,7 +293,16 @@ class VoiceConfig(_Model):
         default=0.5,
         ge=0,
         le=1,
-        description="Voice-activity probability above which an audio frame counts as speech.",
+        description="Voice-activity probability above which an audio frame starts speech.",
+    )
+    vad_release_threshold: float = Field(
+        default=0.35,
+        ge=0,
+        le=1,
+        description=(
+            "Voice-activity probability below which ongoing speech ends; "
+            "keeps soft syllables from splitting an utterance."
+        ),
     )
     speech_volume_boost: Annotated[float, ModelVisible(editable=True)] = Field(
         default=2.0,
@@ -335,6 +345,12 @@ class VoiceConfig(_Model):
         gt=0,
         description="Maximum length of one utterance in seconds.",
     )
+
+    @model_validator(mode="after")
+    def _release_below_threshold(self) -> Self:
+        if self.vad_release_threshold > self.vad_threshold:
+            raise ValueError("vad_release_threshold must not exceed vad_threshold")
+        return self
 
 
 TelemetrySignal = Literal["traces", "metrics", "logs"]
