@@ -1,6 +1,8 @@
 import re
 from collections.abc import Sequence
 
+from opentelemetry import trace
+
 from ricky.llm.prompt import PromptSection
 from ricky.llm.storage import MessageEntry, SessionID, SessionStore
 from ricky.llm.types import Message, Text, Usage
@@ -52,11 +54,7 @@ class AgentContext:
         if not self._is_active_session:
             await self._start_session(message)
 
-        self._messages.append(message)
-        if self._session_id is not None and self._session_store is not None:
-            await self._session_store.append(
-                self._session_id, MessageEntry(message=message, usage=usage)
-            )
+        await self._record(message, usage)
 
         # Tool results can echo what the model wrote (notes, errors); the web tools fill the
         # allowlist themselves.
@@ -73,11 +71,30 @@ class AgentContext:
         prompt = await _compose_prompt(self._sections)
         session_id = None
         if self._session_store is not None:
-            session_id = (await self._session_store.create_session(_session_name(first))).id
+            session_id = (
+                await self._session_store.create_session(
+                    _session_name(first), trace_id=_current_trace_id()
+                )
+            ).id
 
         self._session_id = session_id
         self._is_active_session = True
-        self._messages = [Message(role="system", content=[Text(content=prompt)])] if prompt else []
+        self._messages = []
+        if prompt:
+            await self._record(Message(role="system", content=[Text(content=prompt)]))
+
+    async def _record(self, message: Message, usage: Usage | None = None) -> None:
+        self._messages.append(message)
+        if self._session_id is not None and self._session_store is not None:
+            await self._session_store.append(
+                self._session_id,
+                MessageEntry(message=message, usage=usage, trace_id=_current_trace_id()),
+            )
+
+
+def _current_trace_id() -> str | None:
+    context = trace.get_current_span().get_span_context()
+    return trace.format_trace_id(context.trace_id) if context.is_valid else None
 
 
 def _session_name(message: Message) -> str:

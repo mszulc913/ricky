@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -153,12 +153,15 @@ async def test_every_answer_is_stored_with_the_usage_it_cost(tmp_path: Path) -> 
 
     assert [(entry.message, entry.usage) for entry in session.entries] == [
         (USER_MESSAGE, None),
-        (Message(role="assistant", content=[tool_call]), USAGE),
+        (Message(role="assistant", content=[tool_call]), replace(USAGE, model="fake/model")),
         (
             Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
             None,
         ),
-        (Message(role="assistant", content=[Text(content="done")]), final_usage),
+        (
+            Message(role="assistant", content=[Text(content="done")]),
+            replace(final_usage, model="fake/model"),
+        ),
     ]
 
 
@@ -174,6 +177,49 @@ async def test_an_answer_the_provider_never_priced_is_stored_without_usage(tmp_p
     assert [(entry.message, entry.usage) for entry in session.entries] == [
         (USER_MESSAGE, None),
         (Message(role="assistant", content=[Text(content="hi")]), None),
+    ]
+
+
+async def test_every_answer_is_stored_with_the_model_that_wrote_it(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    harness = build(
+        [[TextDelta(content="hi"), UsageEvent(USAGE)]],
+        storage=store,
+    )
+
+    _events = await collect(harness.agent.turn("hello"))
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [(entry.message, entry.usage) for entry in session.entries] == [
+        (USER_MESSAGE, None),
+        (
+            Message(role="assistant", content=[Text(content="hi")]),
+            replace(USAGE, model="fake/model"),
+        ),
+    ]
+
+
+async def test_an_interrupted_answer_is_stored_with_its_model(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    harness = build(
+        [[UsageEvent(USAGE), TextDelta(content="hi "), TextDelta(content="there")]],
+        storage=store,
+    )
+    events = harness.agent.turn("hello")
+
+    assert await anext(events) == TextDelta(content="hi ")
+    await events.aclose()
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [(entry.message, entry.usage) for entry in session.entries] == [
+        (USER_MESSAGE, None),
+        (
+            Message(role="assistant", content=[Text(content="hi ")]),
+            replace(USAGE, model="fake/model"),
+        ),
+        (INTERRUPTED_MESSAGE, None),
     ]
 
 

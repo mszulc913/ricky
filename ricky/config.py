@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import json
 import os
 import threading
@@ -20,6 +21,8 @@ from pydantic import (
     model_validator,
 )
 from pydantic.fields import FieldInfo
+
+from ricky.files import write_atomic
 
 
 class ConfigError(Exception): ...
@@ -329,12 +332,12 @@ class VoiceConfig(_Model):
         ),
     )
     silence_seconds: float = Field(
-        default=0.8,
+        default=1.0,
         ge=0,
         description="Seconds of silence that end an utterance.",
     )
     barge_in_seconds: float = Field(
-        default=0.4,
+        default=1.0,
         ge=0,
         description=(
             "Seconds of continuous speech needed to interrupt the assistant while it responds."
@@ -400,16 +403,46 @@ class TelemetryConfig(_Model):
     service_name: str = Field(
         default="ricky", description="service.name resource attribute reported to the backends."
     )
+    local_storage: bool = Field(
+        default=True,
+        description="Store spans in the local SQLite database for the dashboard.",
+    )
     sample_ratio: float = Field(
         default=1.0,
         ge=0,
         le=1,
-        description="Fraction of turns traced, from 0 to 1; applies to traces only.",
+        description=(
+            "Fraction of turns sent to the trace exporters, from 0 to 1; "
+            "local storage keeps every turn."
+        ),
     )
     exporters: Annotated[tuple[TelemetryExporterConfig, ...], Secret()] = Field(
         default=(),
         description="OTLP endpoints that receive telemetry; empty turns telemetry off.",
     )
+
+
+class DashboardConfig(_Model):
+    enabled: bool = Field(default=True, description="Install and start the dashboard.")
+    host: str = Field(default="0.0.0.0", description="Address the dashboard listens on.")
+    port: int = Field(default=8080, ge=1, le=65535, description="Port the dashboard listens on.")
+    http_port: int = Field(
+        default=80,
+        ge=1,
+        le=65535,
+        description=(
+            "Port that redirects plain HTTP to the dashboard; set it equal to dashboard.port "
+            "to turn the redirect off."
+        ),
+    )
+    robot_name: str = Field(default="Ricky", description="Name shown in the dashboard header.")
+    token: Annotated[str, Secret(), EnvVar("RICKY_DASHBOARD_TOKEN")] = Field(
+        default="", description="Shared password for the dashboard login."
+    )
+    cert: Path | None = Field(
+        default=None, description="TLS certificate path; generated when empty."
+    )
+    key: Path | None = Field(default=None, description="TLS key path; generated when empty.")
 
 
 class Config(_Model):
@@ -450,6 +483,9 @@ class Config(_Model):
     )
     telemetry: TelemetryConfig = Field(
         default_factory=TelemetryConfig, description="OpenTelemetry export."
+    )
+    dashboard: DashboardConfig = Field(
+        default_factory=DashboardConfig, description="Local dashboard."
     )
 
 
@@ -537,6 +573,14 @@ def format_settings(config: Config | None) -> str:
 
 def settings_path() -> Path:
     return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "settings.json"
+
+
+def telemetry_path() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "telemetry.db"
+
+
+def dashboard_dir() -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "dashboard"
 
 
 def check_config(config: Config, *, voice: bool) -> None:
@@ -630,8 +674,8 @@ class ConfigStore:
         if unknown:
             raise ConfigError(f"unknown settings: {', '.join(unknown)}")
 
-        with self._lock:
-            document = deepcopy(self._document)
+        with self._lock, _locked(self._path):
+            document = deepcopy(self._latest_document())
             for path, value in edits.items():
                 _assign(document, path, value)
             try:
@@ -645,6 +689,19 @@ class ConfigStore:
             _write(self._path, document)
             self._document = document
             self._current = updated
+
+    def reload(self) -> None:
+        with self._lock:
+            document = self._latest_document()
+            if document == self._document:
+                return
+            self._current = _resolve(document, self._overrides, self._path)
+            self._document = document
+
+    def _latest_document(self) -> dict[str, object]:
+        if not self._path.is_file():
+            return self._document
+        return _read_settings(self._path)
 
 
 def open_config_store(*, overrides: Mapping[str, object] | None = None) -> ConfigStore:
@@ -673,10 +730,21 @@ def _apply_overrides(config: Config, overrides: Mapping[str, object]) -> Config:
         raise ConfigError(f"invalid override: {_describe(e)}") from None
 
 
-def _write(path: Path, document: Mapping[str, object]) -> None:
+@contextlib.contextmanager
+def _locked(path: Path) -> Iterator[None]:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        lock = path.with_name(f"{path.name}.lock").open("a")
+    except OSError as e:
+        raise ConfigError(f"could not lock {path}: {e}") from None
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _write(path: Path, document: Mapping[str, object]) -> None:
+    try:
+        write_atomic(path, (json.dumps(document, indent=2) + "\n").encode("utf-8"))
     except (OSError, TypeError, ValueError) as e:
         raise ConfigError(f"could not write {path}: {e}") from None
 

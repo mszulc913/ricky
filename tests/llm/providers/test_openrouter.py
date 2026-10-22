@@ -589,6 +589,7 @@ async def test_usage_chunk_maps_to_port_usage(harness: Harness) -> None:
         cache_read_tokens=12,
         completion_tokens=2,
         cost=0.9,
+        model="test-model",
     )
 
 

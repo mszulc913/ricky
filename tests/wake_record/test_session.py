@@ -24,8 +24,11 @@ def voiced_frame(value: float) -> AudioFrame:
 
 
 class VoiceSettings:
+    def __init__(self, config: VoiceConfig | None = None) -> None:
+        self._config = config or VoiceConfig()
+
     def read(self) -> VoiceConfig:
-        return VoiceConfig()
+        return self._config
 
 
 class FakeRecordingView:
@@ -95,7 +98,9 @@ async def test_the_recorder_reports_the_voice_it_hears_with_a_level() -> None:
     audio = FakeAudioDevice(
         [silence_frame()] * 2 + [voiced_frame(0.5)] * 10 + [silence_frame()] * 30
     )
-    recorder = UtteranceRecorder(audio, FakeVoiceActivityDetector, VoiceSettings())
+    recorder = UtteranceRecorder(
+        audio, FakeVoiceActivityDetector, VoiceSettings(VoiceConfig(silence_seconds=0.8))
+    )
     view = FakeRecordingView()
 
     await recorder.record_speech(view)

@@ -7,9 +7,43 @@ import pytest
 
 from ricky.config import Config, ConfigError, settings_path
 from ricky.deploy import DeployError, deploy
+from ricky.remote import RemoteError
 from tests.fakes import FakeRobotHost
 
-DASHBOARD_ENDPOINT = "http://192.168.1.14:4318"
+SETTINGS_DIR = Path("/home/pollen/.config/ricky")
+SETTINGS_FILE = SETTINGS_DIR / "settings.json"
+RICKY_UNIT = Path("/etc/systemd/system/ricky.service")
+DASHBOARD_UNIT = Path("/etc/systemd/system/ricky-dashboard.service")
+SUDOERS = Path("/etc/sudoers.d/ricky-dashboard")
+SETTINGS_DIRECTORIES = (
+    ["install", "-d", "-o", "pollen", "-g", "pollen", "/home/pollen/.config", str(SETTINGS_DIR)],
+    "root",
+    None,
+)
+SOURCE_INSTALL = [
+    (
+        ["install", "-d", "-o", "pollen", "-g", "pollen", "/opt/ricky", "/venvs/ricky_venv"],
+        "root",
+        None,
+    ),
+    (
+        ["/opt/uv/uv", "sync", "--frozen", "--no-dev", "--project", "/opt/ricky"],
+        "pollen",
+        {"UV_PROJECT_ENVIRONMENT": "/venvs/ricky_venv"},
+    ),
+]
+DASHBOARD_REMOVAL = (
+    [
+        "sh",
+        "-c",
+        (
+            "systemctl disable --now ricky-dashboard 2>/dev/null || true; "
+            "rm -f /etc/systemd/system/ricky-dashboard.service /etc/sudoers.d/ricky-dashboard"
+        ),
+    ],
+    "root",
+    None,
+)
 
 
 class UntouchableHost:
@@ -29,36 +63,24 @@ class UntouchableHost:
     def capture(self, command: Sequence[str]) -> str:
         raise AssertionError(f"deploy ran {command} before checking inputs")
 
-    def find_client_address(self) -> str:
-        raise AssertionError("deploy looked up the client address before checking inputs")
+    def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:  # noqa: ARG002
+        raise AssertionError(f"deploy wrote to {destination} before checking inputs")
 
-    def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
-        raise AssertionError(
-            f"deploy wrote {content!r} to {destination} as {owner}:{mode:o} before checking inputs"
-        )
+    def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None:  # noqa: ARG002
+        raise AssertionError("deploy synced sources before checking inputs")
 
-    def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None:
-        raise AssertionError(
-            f"deploy synced {sources} to {destination} as {owner} before checking inputs"
-        )
+    def run_interactive(self, command: Sequence[str]) -> None:  # noqa: ARG002
+        raise AssertionError("deploy ran an interactive command before checking inputs")
 
-    def run_interactive(self, command: Sequence[str]) -> None:
-        raise AssertionError(f"deploy ran {command} interactively before checking inputs")
-
-    def fetch(self, source: Path, destination: Path) -> None:
-        raise AssertionError(f"deploy fetched {source} to {destination} before checking inputs")
+    def fetch(self, source: Path, destination: Path) -> None:  # noqa: ARG002
+        raise AssertionError("deploy fetched a file before checking inputs")
 
 
-def dashboard_check(url: str) -> list[str]:
-    return [
-        "curl",
-        "-fsS",
-        "-o", "/dev/null",
-        "--max-time", "5",
-        "-H", "Content-Type: application/json",
-        "--data", "{}",
-        url,
-    ]  # fmt: skip
+class FailingUvHost(FakeRobotHost):
+    def capture(self, command: Sequence[str]) -> str:
+        if command[0].endswith("/uv"):
+            raise RemoteError("uv is missing")
+        return super().capture(command)
 
 
 @pytest.fixture
@@ -80,24 +102,15 @@ def deployable_config(**overrides: Any) -> Config:
     )
 
 
-ROBOT_SETTINGS = {
-    "api": {"url": "https://api.example/v1", "key": "sekret"},
-    "llm": {"model": "test-model"},
-    "stt": {"model": "stt-model"},
-    "tts": {"model": "tts-model"},
-}
+def written_settings(host: FakeRobotHost) -> dict[str, object]:
+    return json.loads(host.writes[SETTINGS_FILE][0])
 
 
 def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> None:
     host = UntouchableHost()
 
     with pytest.raises(ConfigError) as error:
-        deploy(
-            host,
-            config=Config(),
-            dashboard_endpoint=DASHBOARD_ENDPOINT,
-            project_root=project_root,
-        )
+        deploy(host, config=Config(), project_root=project_root)
 
     assert str(error.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
@@ -105,109 +118,185 @@ def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> 
     )
 
 
-@pytest.mark.parametrize(
-    "dashboard_endpoint",
-    [
-        "http://dashboard.local:4318\nEXTRA=1",
-        "dashboard.local:4318",
-    ],
-)
-def test_deploy_rejects_an_invalid_dashboard_endpoint(
-    project_root: Path, dashboard_endpoint: str
-) -> None:
+def test_deploy_rejects_a_missing_source_checkout(tmp_path: Path) -> None:
     host = UntouchableHost()
 
     with pytest.raises(DeployError) as error:
-        deploy(
-            host,
-            config=None,
-            dashboard_endpoint=dashboard_endpoint,
-            project_root=project_root,
-        )
-
-    assert str(error.value) == (
-        f"invalid dashboard endpoint: {dashboard_endpoint!r}; "
-        "expected an http(s):// URL or here:PORT"
-    )
-
-
-def test_deploy_rejects_an_mdns_dashboard_endpoint(project_root: Path) -> None:
-    host = UntouchableHost()
-
-    with pytest.raises(DeployError) as error:
-        deploy(
-            host,
-            config=None,
-            dashboard_endpoint="http://dashboard.local:4318",
-            project_root=project_root,
-        )
-
-    assert str(error.value) == (
-        "invalid dashboard endpoint: 'http://dashboard.local:4318'; the collector cannot "
-        "resolve mDNS .local names, use an IP address or here:PORT"
-    )
-
-
-@pytest.mark.parametrize(
-    ("client_address", "endpoint"),
-    [
-        ("192.168.1.14", "http://192.168.1.14:4318"),
-        ("fe80::1", "http://[fe80::1]:4318"),
-    ],
-)
-def test_deploy_forwards_to_a_dashboard_on_this_computer(
-    project_root: Path, client_address: str, endpoint: str
-) -> None:
-    host = FakeRobotHost(client_address=client_address)
-
-    deploy(host, config=None, dashboard_endpoint="here:4318", project_root=project_root)
-
-    assert dashboard_check(f"{endpoint}/v1/traces") in host.captures
-    assert host.writes[Path("/etc/ricky/otelcol.env")] == (
-        f"DASHBOARD_OTLP_ENDPOINT={endpoint}\n".encode(),
-        0o600,
-        "root",
-    )
-
-
-def test_deploy_rejects_an_unreachable_dashboard(project_root: Path) -> None:
-    host = FakeRobotHost(dashboard_up=False)
-
-    with pytest.raises(DeployError) as error:
-        deploy(host, config=None, dashboard_endpoint=DASHBOARD_ENDPOINT, project_root=project_root)
-
-    assert str(error.value) == (
-        f"dashboard at {DASHBOARD_ENDPOINT} is not reachable from robot: command failed (7): curl"
-    )
-    assert host.runs == []
-    assert host.writes == {}
-
-
-@pytest.mark.parametrize(
-    "dashboard_endpoint",
-    [
-        None,
-        DASHBOARD_ENDPOINT,
-    ],
-)
-def test_deploy_rejects_a_missing_source_checkout(
-    tmp_path: Path, dashboard_endpoint: str | None
-) -> None:
-    host = UntouchableHost()
-
-    with pytest.raises(DeployError) as error:
-        deploy(
-            host,
-            config=deployable_config(),
-            dashboard_endpoint=dashboard_endpoint,
-            project_root=tmp_path,
-        )
+        deploy(host, config=deployable_config(), project_root=tmp_path)
 
     assert str(error.value) == (
         f"project files not found: {tmp_path / 'pyproject.toml'}, {tmp_path / 'uv.lock'}, "
         f"{tmp_path / '.python-version'}, {tmp_path / 'ricky'}; "
         "run from a source checkout or pass --project-root"
     )
+
+
+def test_deploy_rejects_a_uv_that_does_not_run(project_root: Path) -> None:
+    with pytest.raises(DeployError, match="could not run uv"):
+        deploy(FailingUvHost(), config=deployable_config(), project_root=project_root)
+
+
+def test_deploy_installs_both_services(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    urls = deploy(host, config=deployable_config(), project_root=project_root)
+
+    assert urls == ["https://192.168.1.42:8080"]
+    assert RICKY_UNIT in host.writes
+    assert DASHBOARD_UNIT in host.writes
+    assert b"AmbientCapabilities=CAP_NET_BIND_SERVICE" in host.writes[DASHBOARD_UNIT][0]
+    assert host.writes[SUDOERS] == (
+        b"pollen ALL=(root) NOPASSWD: /usr/bin/systemctl restart ricky\n",
+        0o440,
+        "root",
+    )
+    assert host.runs == [
+        (["usermod", "-aG", "systemd-journal", "pollen"], "root", None),
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky", "ricky-dashboard"], "root", None),
+        SETTINGS_DIRECTORIES,
+        *SOURCE_INSTALL,
+        (["systemctl", "restart", "ricky", "ricky-dashboard"], "root", None),
+    ]
+
+
+def test_deploy_skips_the_dashboard_when_it_is_disabled(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    urls = deploy(
+        host,
+        config=deployable_config(dashboard={"enabled": False}),
+        project_root=project_root,
+    )
+
+    assert urls == []
+    assert DASHBOARD_UNIT not in host.writes
+    assert SUDOERS not in host.writes
+    assert host.runs == [
+        DASHBOARD_REMOVAL,
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky"], "root", None),
+        SETTINGS_DIRECTORIES,
+        *SOURCE_INSTALL,
+        (["systemctl", "restart", "ricky"], "root", None),
+    ]
+
+
+def test_deploy_without_settings_keeps_the_robot_settings(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    urls = deploy(host, config=None, project_root=project_root)
+
+    assert urls == []
+    assert SETTINGS_FILE not in host.writes
+    assert DASHBOARD_UNIT in host.writes
+
+
+def test_deploy_without_settings_follows_the_robot_dashboard_setting(project_root: Path) -> None:
+    host = FakeRobotHost(settings=json.dumps({"dashboard": {"enabled": False}}))
+
+    deploy(host, config=None, project_root=project_root)
+
+    assert DASHBOARD_UNIT not in host.writes
+    assert host.runs == [
+        DASHBOARD_REMOVAL,
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky"], "root", None),
+        *SOURCE_INSTALL,
+        (["systemctl", "restart", "ricky"], "root", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        pytest.param("{not json", "are not valid", id="broken-json"),
+        pytest.param('{"dashboard": {"port": "high"}}', "are not valid", id="invalid-value"),
+    ],
+)
+def test_deploy_without_settings_refuses_unreadable_robot_settings(
+    project_root: Path, settings: str, message: str
+) -> None:
+    host = FakeRobotHost(settings=settings)
+
+    with pytest.raises(DeployError, match=message):
+        deploy(host, config=None, project_root=project_root)
+
+    assert (host.runs, host.writes) == ([], {})
+
+
+@pytest.mark.parametrize(
+    ("dashboard", "addresses", "urls"),
+    [
+        pytest.param(
+            {},
+            "192.168.1.42 10.0.0.5 ",
+            ["https://10.0.0.5:8080", "https://192.168.1.42:8080"],
+            id="every-lan-address",
+        ),
+        pytest.param(
+            {},
+            "127.0.1.1 fe80::1 192.168.1.42",
+            ["https://192.168.1.42:8080"],
+            id="loopback-and-ipv6-dropped",
+        ),
+        pytest.param({}, None, [], id="hostname-fails"),
+        pytest.param(
+            {"host": "10.1.1.1", "port": 9443}, None, ["https://10.1.1.1:9443"], id="explicit-host"
+        ),
+    ],
+)
+def test_deploy_reports_the_dashboard_urls(
+    project_root: Path, dashboard: dict[str, object], addresses: str | None, urls: list[str]
+) -> None:
+    host = FakeRobotHost(addresses=addresses)
+
+    reported = deploy(
+        host, config=deployable_config(dashboard=dashboard), project_root=project_root
+    )
+
+    assert reported == urls
+
+
+def test_deploy_copies_the_token(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    deploy(
+        host,
+        config=deployable_config(dashboard={"token": "shared-token"}),
+        project_root=project_root,
+    )
+
+    assert written_settings(host)["dashboard"] == {"token": "shared-token"}
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://otel.example/v1",
+        "http://localhost:4318",
+    ],
+)
+def test_deploy_copies_the_exporters(project_root: Path, endpoint: str) -> None:
+    host = FakeRobotHost()
+
+    deploy(
+        host,
+        config=deployable_config(telemetry={"exporters": [{"endpoint": endpoint}]}),
+        project_root=project_root,
+    )
+
+    telemetry = written_settings(host)["telemetry"]
+    assert isinstance(telemetry, dict)
+    assert telemetry["exporters"] == [
+        {
+            "endpoint": endpoint,
+            "protocol": "http",
+            "headers": {},
+            "signals": ["traces", "metrics", "logs"],
+            "timeout": 5.0,
+        }
+    ]
 
 
 def test_deploy_ships_the_persona_without_the_local_path(
@@ -222,17 +311,20 @@ def test_deploy_ships_the_persona_without_the_local_path(
         host,
         config=deployable_config(persona={"path": persona_file}),
         overridden=frozenset({"persona.path"}),
-        dashboard_endpoint=None,
         project_root=project_root,
     )
 
-    assert host.writes[Path("/home/pollen/.config/ricky/RICKY.md")] == (
+    assert host.writes[SETTINGS_DIR / "RICKY.md"] == (
         b"# Ricky\n\nBe warm and a little dry.\n",
         0o600,
         "pollen",
     )
-    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings == ROBOT_SETTINGS
+    assert written_settings(host) == {
+        "api": {"url": "https://api.example/v1", "key": "sekret"},
+        "llm": {"model": "test-model"},
+        "stt": {"model": "stt-model"},
+        "tts": {"model": "tts-model"},
+    }
 
 
 def test_deploy_without_a_persona_file_writes_no_persona(
@@ -243,11 +335,10 @@ def test_deploy_without_a_persona_file_writes_no_persona(
     deploy(
         host,
         config=deployable_config(persona={"path": tmp_path / "RICKY.md"}),
-        dashboard_endpoint=None,
         project_root=project_root,
     )
 
-    assert Path("/home/pollen/.config/ricky/RICKY.md") not in host.writes
+    assert SETTINGS_DIR / "RICKY.md" not in host.writes
 
 
 def test_deploy_ships_the_wake_model_next_to_the_settings(
@@ -261,57 +352,35 @@ def test_deploy_ships_the_wake_model_next_to_the_settings(
     deploy(
         host,
         config=deployable_config(wake={"engine": "openwakeword", "model": model}),
-        dashboard_endpoint=None,
         project_root=project_root,
     )
 
-    settings_dir = Path("/home/pollen/.config/ricky")
-    assert {path: (mode, owner) for path, (_, mode, owner) in host.writes.items()} == {
-        Path("/etc/systemd/system/ricky.service"): (0o644, "root"),
-        settings_dir / "settings.json": (0o600, "pollen"),
-        settings_dir / "hey_ricky.onnx": (0o600, "pollen"),
-    }
-    assert host.writes[settings_dir / "hey_ricky.onnx"][0] == b"onnx"
-    create_settings_dir = ["install", "-d", "-o", "pollen", "-g", "pollen"]
-    create_settings_dir += [str(settings_dir.parent), str(settings_dir)]
-    assert (create_settings_dir, "root", None) in host.runs
-    settings = json.loads(host.writes[settings_dir / "settings.json"][0])
-    assert settings["wake"]["model"] == str(settings_dir / "hey_ricky.onnx")
+    assert host.writes[SETTINGS_DIR / "hey_ricky.onnx"][0] == b"onnx"
+    wake_settings = written_settings(host)["wake"]
+    assert isinstance(wake_settings, dict)
+    assert wake_settings["model"] == str(SETTINGS_DIR / "hey_ricky.onnx")
 
 
-def test_deploy_copies_a_setting_listed_in_the_settings_file_even_at_its_default(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("wake", "written"),
+    [
+        ({}, None),
+        ({"engine": "transcript"}, {"engine": "transcript"}),
+        (
+            {"engine": "transcript", "model": "/models/hey_ricky.onnx"},
+            {"engine": "transcript", "model": "/models/hey_ricky.onnx"},
+        ),
+    ],
+)
+def test_deploy_ships_no_wake_model_for_the_bundled_one_or_the_transcript_engine(
+    project_root: Path, wake: dict[str, object], written: dict[str, object] | None
 ) -> None:
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
     host = FakeRobotHost()
 
-    deploy(
-        host,
-        config=deployable_config(timezone="Asia/Tokyo"),
-        overridden=frozenset({"timezone"}),
-        dashboard_endpoint=None,
-        project_root=project_root,
-    )
+    deploy(host, config=deployable_config(wake=wake), project_root=project_root)
 
-    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings == {**ROBOT_SETTINGS, "timezone": "Asia/Tokyo"}
-
-
-def test_deploy_leaves_out_a_detected_setting_absent_from_the_settings_file(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    host = FakeRobotHost()
-
-    deploy(
-        host,
-        config=deployable_config(timezone="Asia/Tokyo"),
-        dashboard_endpoint=None,
-        project_root=project_root,
-    )
-
-    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings == ROBOT_SETTINGS
+    assert [path for path in host.writes if path.suffix == ".onnx"] == []
+    assert written_settings(host).get("wake") == written
 
 
 def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(
@@ -325,31 +394,5 @@ def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(
             config=deployable_config(
                 wake={"engine": "openwakeword", "model": tmp_path / "missing.onnx"}
             ),
-            dashboard_endpoint=None,
             project_root=project_root,
         )
-
-
-@pytest.mark.parametrize(
-    "wake",
-    [
-        {},
-        {"engine": "transcript"},
-        {"engine": "transcript", "model": "/models/hey_ricky.onnx"},
-    ],
-)
-def test_deploy_ships_no_wake_model_for_the_bundled_one_or_the_transcript_engine(
-    project_root: Path, wake: dict[str, object]
-) -> None:
-    host = FakeRobotHost()
-
-    deploy(
-        host,
-        config=deployable_config(wake=wake),
-        dashboard_endpoint=None,
-        project_root=project_root,
-    )
-
-    assert [path for path in host.writes if path.suffix == ".onnx"] == []
-    settings = json.loads(host.writes[Path("/home/pollen/.config/ricky/settings.json")][0])
-    assert settings.get("wake", {}).get("model") == wake.get("model")

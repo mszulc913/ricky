@@ -15,12 +15,14 @@ class SessionMetadata:
     name: str
     id: SessionID = field(default_factory=lambda: SessionID(uuid4()))
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    trace_id: str | None = None
 
 
 @dataclass(frozen=True)
 class MessageEntry:
     message: Message
     usage: Usage | None = None
+    trace_id: str | None = None
     id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     type: Literal["message"] = "message"
@@ -42,7 +44,9 @@ class Session:
 
 class SessionStore(abc.ABC):
     @abc.abstractmethod
-    async def create_session(self, name: str) -> SessionMetadata: ...
+    async def create_session(
+        self, name: str, *, trace_id: str | None = None
+    ) -> SessionMetadata: ...
 
     @abc.abstractmethod
     async def list_sessions(self) -> list[SessionMetadata]: ...

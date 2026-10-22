@@ -1,20 +1,19 @@
 import json
-import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from string import Template
-from urllib.parse import urlsplit
 
 from ricky.config import (
     Config,
+    DashboardConfig,
     PersonaConfig,
-    TelemetryExporterConfig,
     WakeConfig,
     check_config,
     config_dump,
 )
+from ricky.dashboard.network import dashboard_urls
 from ricky.logging import get_logger
 from ricky.remote import ROOT_USER, Host, RemoteError
 from ricky.service import RICKY_SERVICE, RICKY_VENV
@@ -22,6 +21,7 @@ from ricky.service import RICKY_SERVICE, RICKY_VENV
 logger = get_logger()
 
 _SERVICE_USER = "pollen"
+_DASHBOARD_SERVICE = "ricky-dashboard"
 
 _ASSETS_PACKAGE = "ricky.deploy_assets"
 _SYNCED_SOURCES = ("pyproject.toml", "uv.lock", ".python-version", "ricky")
@@ -33,15 +33,8 @@ _PERSONA_FILE = _SETTINGS_DIR / "RICKY.md"
 _INSTALL_ROOT = Path("/opt/ricky")
 _SYSTEMD_UNITS_DIR = Path("/etc/systemd/system")
 _RICKY_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{RICKY_SERVICE}.service"
-_COLLECTOR_SERVICE = "ricky-otelcol"
-_COLLECTOR_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{_COLLECTOR_SERVICE}.service"
-_COLLECTOR_CONFIG_DIR = Path("/etc/ricky")
-_COLLECTOR_ENV_FILE = _COLLECTOR_CONFIG_DIR / "otelcol.env"
-_COLLECTOR_CONFIG_FILE = _COLLECTOR_CONFIG_DIR / "otelcol.yaml"
-_COLLECTOR_VERSION = "0.135.0"
-_COLLECTOR_BINARY = Path("/usr/local/bin/otelcol-contrib")
-_COLLECTOR_RELEASES = "https://github.com/open-telemetry/opentelemetry-collector-releases/releases"
-_LOCAL_COLLECTOR_ENDPOINT = "http://localhost:4318"
+_DASHBOARD_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{_DASHBOARD_SERVICE}.service"
+_DASHBOARD_SUDOERS_FILE = Path("/etc/sudoers.d/ricky-dashboard")
 
 
 class DeployError(Exception): ...
@@ -52,43 +45,41 @@ def deploy(
     *,
     config: Config | None,
     overridden: frozenset[str] = frozenset(),
-    dashboard_endpoint: str | None,
     project_root: Path,
-) -> None:
+) -> list[str]:
     sources = _require_project_sources(project_root)
     if config is None:
         robot_config, overridden_paths = None, frozenset()
     else:
-        robot_config, overridden_paths = _build_robot_config(config, dashboard_endpoint, overridden)
+        robot_config, overridden_paths = _build_robot_config(config, overridden)
     settings_files = [] if config is None else _read_settings_files(config)
-    collector = None if dashboard_endpoint is None else _prepare_collector(host, dashboard_endpoint)
+    target_config = _current_robot_config(host) if robot_config is None else robot_config
+    dashboard_enabled = target_config.dashboard.enabled
     _check_uv(host)
-    services = [RICKY_SERVICE] if collector is None else [_COLLECTOR_SERVICE, RICKY_SERVICE]
 
     logger.info("deploying ricky", host=host.name)
-    if collector is None:
-        _disable_collector(host)
-    else:
-        _install_collector(host, collector)
     logger.info("installing ricky service", unit=str(_RICKY_UNIT_FILE))
     host.write(_RICKY_UNIT_FILE, _render_ricky_unit(), mode=0o644, owner=ROOT_USER)
+    services = [RICKY_SERVICE]
+    if dashboard_enabled:
+        _install_dashboard(host)
+        services.append(_DASHBOARD_SERVICE)
+    else:
+        _remove_dashboard(host)
     host.run(["systemctl", "daemon-reload"], user=ROOT_USER)
     logger.info("enabling services", services=services)
     host.run(["systemctl", "enable", *services], user=ROOT_USER)
     if robot_config is None:
-        logger.info("keeping the robot's settings, telemetry exporters are unchanged")
+        logger.info("keeping the robot's settings")
     else:
         _copy_settings(host, robot_config, settings_files, overridden_paths)
     _install_sources(host, sources)
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=ROOT_USER)
     logger.info("deploy complete", services=services)
-
-
-@dataclass(frozen=True)
-class _Collector:
-    env_file: bytes
-    architecture: str
+    if robot_config is None or not dashboard_enabled:
+        return []
+    return _dashboard_urls(host, robot_config.dashboard)
 
 
 @dataclass(frozen=True)
@@ -109,18 +100,12 @@ def _require_project_sources(project_root: Path) -> list[Path]:
 
 
 def _build_robot_config(
-    config: Config, dashboard_endpoint: str | None, overridden: frozenset[str]
+    config: Config, overridden: frozenset[str]
 ) -> tuple[Config, frozenset[str]]:
-    exporters = (
-        ()
-        if dashboard_endpoint is None
-        else (TelemetryExporterConfig(endpoint=_LOCAL_COLLECTOR_ENDPOINT),)
-    )
     wake = config.wake
     if (model := _shipped_wake_model(wake)) is not None:
         wake = wake.model_copy(update={"model": _SETTINGS_DIR / model.name})
     replaced_sections = {
-        "telemetry": config.telemetry.model_copy(update={"exporters": exporters}),
         "persona": PersonaConfig(),
         "wake": wake,
     }
@@ -130,73 +115,26 @@ def _build_robot_config(
     return robot_config, kept
 
 
-def _prepare_collector(host: Host, dashboard_endpoint: str) -> _Collector:
-    endpoint = _resolve_dashboard_endpoint(host, dashboard_endpoint)
-    env_file = _build_collector_env_file(endpoint)
-    architecture = _detect_collector_architecture(host)
-    _check_dashboard(host, endpoint)
-    return _Collector(env_file=env_file, architecture=architecture)
-
-
-def _resolve_dashboard_endpoint(host: Host, dashboard_endpoint: str) -> str:
-    match dashboard_endpoint.split(":"):
-        case ["here", port] if port.isdigit():
-            address = host.find_client_address()
-            url_host = f"[{address}]" if ":" in address else address
-            endpoint = f"http://{url_host}:{port}"
-            logger.info("resolved dashboard endpoint", endpoint=endpoint)
-            return endpoint
-        case _:
-            return dashboard_endpoint
-
-
-def _build_collector_env_file(dashboard_endpoint: str) -> bytes:
-    url = urlsplit(dashboard_endpoint)
-    if (
-        url.scheme not in ("http", "https")
-        or not url.hostname
-        or any(character in dashboard_endpoint for character in "\r\n")
-    ):
-        raise DeployError(
-            f"invalid dashboard endpoint: {dashboard_endpoint!r}; "
-            "expected an http(s):// URL or here:PORT"
-        )
-    if url.hostname.endswith(".local"):
-        raise DeployError(
-            f"invalid dashboard endpoint: {dashboard_endpoint!r}; the collector cannot resolve "
-            "mDNS .local names, use an IP address or here:PORT"
-        )
-    return f"DASHBOARD_OTLP_ENDPOINT={dashboard_endpoint}\n".encode()
-
-
-def _detect_collector_architecture(host: Host) -> str:
-    machine = host.capture(["uname", "-m"]).strip()
-    match machine:
-        case "x86_64":
-            return "amd64"
-        case "aarch64":
-            return "arm64"
-        case _:
-            raise DeployError(f"unsupported architecture: {machine}")
-
-
-def _check_dashboard(host: Host, endpoint: str) -> None:
-    url = f"{endpoint.rstrip('/')}/v1/traces"
+def _dashboard_urls(host: Host, config: DashboardConfig) -> list[str]:
     try:
-        host.capture(
-            [
-                "curl",
-                "-fsS",
-                "-o", "/dev/null",
-                "--max-time", "5",
-                "-H", "Content-Type: application/json",
-                "--data", "{}",
-                url,
-            ]
-        )  # fmt: skip
+        addresses = host.capture(["hostname", "-I"]).split()
+    except RemoteError:
+        addresses = []
+    return dashboard_urls(config, addresses)
+
+
+def _current_robot_config(host: Host) -> Config:
+    path = _SETTINGS_DIR / "settings.json"
+    try:
+        document = host.capture(["sh", "-c", f"if [ -e {path} ]; then cat {path}; fi"])
     except RemoteError as e:
-        raise DeployError(f"dashboard at {endpoint} is not reachable from {host.name}: {e}") from e
-    logger.info("dashboard is reachable", endpoint=endpoint)
+        raise DeployError(f"could not read the robot settings at {path}: {e}") from e
+    if not document.strip():
+        return Config()
+    try:
+        return Config.model_validate(json.loads(document))
+    except ValueError as e:
+        raise DeployError(f"the robot settings at {path} are not valid: {e}") from e
 
 
 def _check_uv(host: Host) -> None:
@@ -207,52 +145,24 @@ def _check_uv(host: Host) -> None:
     logger.info("found uv", path=str(_UV), version=version)
 
 
-def _install_collector(host: Host, collector: _Collector) -> None:
-    if _is_collector_current(host):
-        logger.info("collector is up to date", version=_COLLECTOR_VERSION)
-    else:
-        logger.info(
-            "downloading collector",
-            version=_COLLECTOR_VERSION,
-            architecture=collector.architecture,
-        )
-        _download_collector(host, collector.architecture)
-    logger.info("configuring collector", config=str(_COLLECTOR_CONFIG_FILE))
-    _create_directories(host, [_COLLECTOR_CONFIG_DIR], owner=ROOT_USER)
-    host.write(_COLLECTOR_ENV_FILE, collector.env_file, mode=0o600, owner=ROOT_USER)
-    host.write(_COLLECTOR_CONFIG_FILE, _asset("otelcol.yaml"), mode=0o644, owner=ROOT_USER)
-    host.write(_COLLECTOR_UNIT_FILE, _render_collector_unit(), mode=0o644, owner=ROOT_USER)
+def _install_dashboard(host: Host) -> None:
+    logger.info("installing dashboard service", unit=str(_DASHBOARD_UNIT_FILE))
+    host.write(_DASHBOARD_UNIT_FILE, _render_dashboard_unit(), mode=0o644, owner=ROOT_USER)
+    _install_dashboard_permissions(host)
 
 
-def _is_collector_current(host: Host) -> bool:
-    script = f"if [ -x {_COLLECTOR_BINARY} ]; then {_COLLECTOR_BINARY} --version; fi"
-    return host.capture(["sh", "-c", script]).split()[-1:] == [_COLLECTOR_VERSION]
+def _install_dashboard_permissions(host: Host) -> None:
+    logger.info("granting dashboard restart permission")
+    host.write(_DASHBOARD_SUDOERS_FILE, _sudoers_rule(), mode=0o440, owner=ROOT_USER)
+    host.run(["usermod", "-aG", "systemd-journal", _SERVICE_USER], user=ROOT_USER)
 
 
-def _download_collector(host: Host, architecture: str) -> None:
-    url = (
-        f"{_COLLECTOR_RELEASES}/download/v{_COLLECTOR_VERSION}/"
-        f"otelcol-contrib_{_COLLECTOR_VERSION}_linux_{architecture}.tar.gz"
-    )
-    script = "\n".join(
-        [
-            "set -eu",
-            "work=$(mktemp -d)",
-            "trap 'rm -rf \"$work\"' EXIT",
-            f'curl -fsSL -o "$work/otelcol.tar.gz" {shlex.quote(url)}',
-            'tar -xzf "$work/otelcol.tar.gz" -C "$work" otelcol-contrib',
-            f'install -m 755 "$work/otelcol-contrib" {_COLLECTOR_BINARY}',
-        ]
-    )
-    host.run(["sh", "-c", script], user=ROOT_USER)
-    host.capture([str(_COLLECTOR_BINARY), "--version"])
-
-
-def _disable_collector(host: Host) -> None:
+def _remove_dashboard(host: Host) -> None:
+    logger.info("removing dashboard service")
     script = (
-        f"if [ -e {_COLLECTOR_UNIT_FILE} ]; then systemctl disable --now {_COLLECTOR_SERVICE}; fi"
+        f"systemctl disable --now {_DASHBOARD_SERVICE} 2>/dev/null || true; "
+        f"rm -f {_DASHBOARD_UNIT_FILE} {_DASHBOARD_SUDOERS_FILE}"
     )
-    logger.info("disabling collector if installed", service=_COLLECTOR_SERVICE)
     host.run(["sh", "-c", script], user=ROOT_USER)
 
 
@@ -265,13 +175,19 @@ def _render_ricky_unit() -> bytes:
     )
 
 
-def _render_collector_unit() -> bytes:
+def _render_dashboard_unit() -> bytes:
     return _render_asset(
-        "ricky-otelcol.service",
-        binary=_COLLECTOR_BINARY,
-        env_file=_COLLECTOR_ENV_FILE,
-        config_file=_COLLECTOR_CONFIG_FILE,
+        "ricky-dashboard.service",
+        user=_SERVICE_USER,
+        install_root=_INSTALL_ROOT,
+        venv=RICKY_VENV,
     )
+
+
+def _sudoers_rule() -> bytes:
+    return (
+        f"{_SERVICE_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart {RICKY_SERVICE}\n"
+    ).encode()
 
 
 def _copy_settings(

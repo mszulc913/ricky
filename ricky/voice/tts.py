@@ -7,7 +7,7 @@ from opentelemetry.trace import SpanKind
 
 from ricky.retry import RetryPolicy
 from ricky.robot import PCM, Audio
-from ricky.tracing import fail_span
+from ricky.tracing import REQUEST_MODEL, TEXT_TO_SPEECH, fail_span
 
 tracer = trace.get_tracer(__name__)
 
@@ -44,13 +44,13 @@ class TextToSpeech(ABC):
         if not text.strip():
             return Audio(pcm=np.zeros(0, dtype=np.float32), sample_rate=self._sample_rate)
         attributes = {
-            "gen_ai.operation.name": "text_to_speech",
+            "gen_ai.operation.name": TEXT_TO_SPEECH,
             "gen_ai.provider.name": self._provider,
-            "gen_ai.request.model": self._model,
+            REQUEST_MODEL: self._model,
             "ricky.tts.voice": self._voice,
         }
         with tracer.start_as_current_span(
-            f"text_to_speech {self._model}",
+            f"{TEXT_TO_SPEECH} {self._model}",
             kind=SpanKind.CLIENT,
             attributes=attributes,
             record_exception=False,

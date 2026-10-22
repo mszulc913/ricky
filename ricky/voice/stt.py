@@ -8,7 +8,7 @@ from opentelemetry.trace import SpanKind
 from ricky.logging import get_logger
 from ricky.retry import RetryPolicy
 from ricky.robot import AudioFrame
-from ricky.tracing import fail_span
+from ricky.tracing import REQUEST_MODEL, SPEECH_TO_TEXT, fail_span
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -37,12 +37,12 @@ class SpeechToText(ABC):
         if not frames:
             return ""
         attributes = {
-            "gen_ai.operation.name": "speech_to_text",
+            "gen_ai.operation.name": SPEECH_TO_TEXT,
             "gen_ai.provider.name": self._provider,
-            "gen_ai.request.model": self._model,
+            REQUEST_MODEL: self._model,
         }
         with tracer.start_as_current_span(
-            f"speech_to_text {self._model}",
+            f"{SPEECH_TO_TEXT} {self._model}",
             kind=SpanKind.CLIENT,
             attributes=attributes,
             record_exception=False,

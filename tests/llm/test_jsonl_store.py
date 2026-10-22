@@ -17,6 +17,7 @@ USAGE = Usage(
     cache_read_tokens=80,
     completion_tokens=17,
     cost=0.9,
+    model="test/model",
 )
 USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
 ASSISTANT_MESSAGE = Message(
@@ -44,6 +45,15 @@ async def test_creating_a_session_writes_its_header(tmp_path: Path) -> None:
         "timestamp": metadata.timestamp.isoformat().replace("+00:00", "Z"),
     }
     assert UUID(entry_id) != metadata.id
+
+
+async def test_creating_a_session_records_a_trace_id(tmp_path: Path) -> None:
+    metadata = await JsonlSessionStore(tmp_path).create_session("errands", trace_id="a" * 32)
+
+    [header] = jsonl_records(tmp_path / f"{metadata.id}.jsonl")
+
+    assert header["trace_id"] == "a" * 32
+    assert metadata.trace_id == "a" * 32
 
 
 async def test_creating_a_session_creates_its_directory(tmp_path: Path) -> None:
@@ -168,6 +178,7 @@ async def test_usage_is_written_next_to_the_message_it_belongs_to(tmp_path: Path
         "cache_read_tokens": 80,
         "completion_tokens": 17,
         "cost": 0.9,
+        "model": "test/model",
     }
 
 

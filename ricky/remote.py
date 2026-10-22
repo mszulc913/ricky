@@ -36,8 +36,6 @@ class Host(Protocol):
 
     def capture(self, command: Sequence[str]) -> str: ...
 
-    def find_client_address(self) -> str: ...
-
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None: ...
 
     def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None: ...
@@ -70,14 +68,6 @@ class ShellHost:
 
     def capture(self, command: Sequence[str]) -> str:
         return _run_process(self._command(command), capture=True)
-
-    def find_client_address(self) -> str:
-        if self.target is None:
-            return "127.0.0.1"
-        client = self.capture(["sh", "-c", 'echo "$SSH_CLIENT"']).split()
-        if not client:
-            raise RemoteError(f"could not find this computer's address as seen from {self.target}")
-        return client[0]
 
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
         write_command = _write_command(destination, mode=mode, owner=owner)

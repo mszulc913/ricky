@@ -1,0 +1,285 @@
+import asyncio
+import time
+from pathlib import Path
+
+from aiohttp import web
+from aiohttp.typedefs import Handler
+
+from ricky.config import ConfigError, ConfigStore, DashboardConfig, dashboard_dir, telemetry_path
+from ricky.dashboard import data, pages, queries, system
+from ricky.dashboard.auth import (
+    SESSION_MAX_AGE,
+    LoginLimiter,
+    ensure_token,
+    session_cookie,
+    token_matches,
+    valid_session,
+)
+from ricky.dashboard.errors import DashboardError
+from ricky.dashboard.network import dashboard_urls, local_addresses
+from ricky.dashboard.tls import ensure_certificate, server_context
+from ricky.logging import get_logger
+
+logger = get_logger()
+
+_COOKIE = "ricky_session"
+_STATIC = Path(__file__).parent / "static"
+_CONFIG_STORE = web.AppKey("config_store", ConfigStore)
+_REDIRECT = web.AppKey("redirect", web.AppRunner)
+
+
+def run_dashboard(config_store: ConfigStore) -> None:
+    config = config_store.current.dashboard
+    if not config.enabled:
+        logger.info("the dashboard is disabled in settings")
+        return
+    first_start = not config.token
+    ensure_token(config_store)
+    addresses = local_addresses()
+    cert, key = ensure_certificate(config.cert, config.key, dashboard_dir(), addresses)
+    logger.info("dashboard ready", urls=dashboard_urls(config, addresses))
+    if first_start:
+        logger.info("run `ricky dashboard --show-token` to print the login token")
+    app = create_app(config_store)
+    _serve_redirects(app, config)
+    web.run_app(
+        app,
+        host=config.host,
+        port=config.port,
+        ssl_context=server_context(cert, key),
+        print=None,
+    )
+
+
+def create_app(config_store: ConfigStore) -> web.Application:
+    app = web.Application(middlewares=[_security_headers, _errors, _auth])
+    app[_CONFIG_STORE] = config_store
+    app.router.add_static("/static", _STATIC)
+    app.router.add_get("/", _root)
+    for page in pages.PAGES:
+        app.router.add_get(f"/{page.name}", _page(page))
+    app.router.add_get("/login", _login_page)
+    app.router.add_post("/login", _login(LoginLimiter()))
+    app.router.add_post("/logout", _logout)
+    app.router.add_get("/api/status", _status)
+    app.router.add_get("/api/vitals", _vitals)
+    app.router.add_get("/api/conversations", _conversations)
+    app.router.add_get("/api/conversations/{session_id}", _conversation)
+    app.router.add_get("/api/conversations/{session_id}/export", _export_conversation)
+    app.router.add_get("/api/memory", _memory)
+    app.router.add_get("/api/config", _config)
+    app.router.add_get("/api/system", _system)
+    app.router.add_post("/api/system/restart", _restart)
+    return app
+
+
+@web.middleware
+async def _security_headers(request: web.Request, handler: Handler) -> web.StreamResponse:
+    response = await handler(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
+    )
+    return response
+
+
+@web.middleware
+async def _errors(request: web.Request, handler: Handler) -> web.StreamResponse:
+    try:
+        return await handler(request)
+    except DashboardError as error:
+        if request.path.startswith("/api/"):
+            return web.json_response({"error": str(error)}, status=400)
+        return web.Response(text=str(error), status=400)
+
+
+@web.middleware
+async def _auth(request: web.Request, handler: Handler) -> web.StreamResponse:
+    if request.path == "/login" or request.path.startswith("/static/"):
+        return await handler(request)
+    token = _reload_token(request)
+    if not valid_session(token, request.cookies.get(_COOKIE, "")):
+        if request.path.startswith("/api/"):
+            return web.json_response({"error": "login required"}, status=401)
+        raise web.HTTPFound("/login")
+    response = await handler(request)
+    _set_session_cookie(response, token)
+    return response
+
+
+async def _root(_request: web.Request) -> web.StreamResponse:
+    raise web.HTTPFound("/vitals")
+
+
+def _page(page: pages.Page) -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        config = request.app[_CONFIG_STORE].current
+        return web.Response(
+            text=pages.page(config, page, host=request.host),
+            content_type="text/html",
+        )
+
+    return handler
+
+
+async def _login_page(_request: web.Request) -> web.StreamResponse:
+    return web.Response(text=pages.login(), content_type="text/html")
+
+
+def _login(limiter: LoginLimiter) -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        token = _reload_token(request)
+        client = request.remote or "unknown"
+        if not limiter.allowed(client):
+            return web.Response(
+                text=pages.login(error="Too many attempts. Wait one minute."),
+                content_type="text/html",
+                status=429,
+            )
+        form = await request.post()
+        candidate = str(form.get("token", ""))
+        if not token_matches(token, candidate):
+            limiter.record_failure(client)
+            return web.Response(
+                text=pages.login(error="The token is not correct."),
+                content_type="text/html",
+                status=401,
+            )
+        limiter.reset(client)
+        response = web.HTTPFound("/vitals")
+        _set_session_cookie(response, token)
+        raise response
+
+    return handler
+
+
+async def _logout(_request: web.Request) -> web.StreamResponse:
+    response = web.HTTPFound("/login")
+    response.del_cookie(_COOKIE, path="/")
+    raise response
+
+
+async def _status(_request: web.Request) -> web.Response:
+    state = await asyncio.to_thread(system.system_state)
+    service = state.get("assistant_service")
+    online = isinstance(service, dict) and service.get("state") == "active"
+    return web.json_response(
+        {
+            "online": online,
+            "assistant_service": service,
+            "telemetry_available": telemetry_path().is_file(),
+        }
+    )
+
+
+async def _vitals(request: web.Request) -> web.Response:
+    period = request.query.get("period", "1h")
+    result = await asyncio.to_thread(queries.overview, period, time.time_ns())
+    return web.json_response(result)
+
+
+async def _conversations(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    rows = await data.sessions(config, request.query.get("q", ""))
+    return web.json_response({"sessions": rows})
+
+
+async def _conversation(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    detail = await data.session_detail(config, request.match_info["session_id"])
+    if detail is None:
+        return web.json_response({"error": "session not found"}, status=404)
+    return web.json_response(detail)
+
+
+async def _export_conversation(request: web.Request) -> web.StreamResponse:
+    config = request.app[_CONFIG_STORE].current
+    path = data.session_file(config, request.match_info["session_id"])
+    if path is None:
+        return web.json_response({"error": "session not found"}, status=404)
+    return web.FileResponse(
+        path,
+        headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+    )
+
+
+async def _memory(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    return web.json_response(await asyncio.to_thread(data.memory, config))
+
+
+async def _config(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    return web.json_response({"options": data.settings(config)})
+
+
+async def _system(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    health, state, logs = await asyncio.gather(
+        asyncio.to_thread(system.health, config),
+        asyncio.to_thread(system.system_state),
+        asyncio.to_thread(system.journal),
+    )
+    return web.json_response({"health": health, "system": state, "logs": logs})
+
+
+async def _restart(request: web.Request) -> web.Response:
+    if request.headers.get("X-Dashboard") != "1":
+        return web.Response(text="missing request header", status=403)
+    await asyncio.to_thread(system.restart_assistant)
+    return web.Response(status=204)
+
+
+def _reload_token(request: web.Request) -> str:
+    config_store = request.app[_CONFIG_STORE]
+    try:
+        config_store.reload()
+    except ConfigError as error:
+        logger.warning("could not reload the settings", error=str(error))
+    return config_store.current.dashboard.token
+
+
+def _set_session_cookie(response: web.StreamResponse, token: str) -> None:
+    response.set_cookie(
+        _COOKIE,
+        session_cookie(token),
+        max_age=SESSION_MAX_AGE,
+        httponly=True,
+        secure=True,
+        samesite="Strict",
+        path="/",
+    )
+
+
+def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:
+    if config.http_port == config.port:
+        return
+
+    async def start(app: web.Application) -> None:
+        runner = web.AppRunner(_redirect_app(config))
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, config.host, config.http_port).start()
+        except OSError as error:
+            await runner.cleanup()
+            logger.warning("http redirect is unavailable", port=config.http_port, error=str(error))
+            return
+        app[_REDIRECT] = runner
+
+    async def stop(app: web.Application) -> None:
+        if (runner := app.get(_REDIRECT)) is not None:
+            await runner.cleanup()
+
+    app.on_startup.append(start)
+    app.on_cleanup.append(stop)
+
+
+def _redirect_app(config: DashboardConfig) -> web.Application:
+    async def redirect(request: web.Request) -> web.StreamResponse:
+        raise web.HTTPPermanentRedirect(request.url.with_scheme("https").with_port(config.port))
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", redirect)
+    return app

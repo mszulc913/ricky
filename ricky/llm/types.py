@@ -81,6 +81,7 @@ class Usage:
     cache_read_tokens: int
     completion_tokens: int
     cost: float | None = None
+    model: str | None = None
 
     @property
     def total_tokens(self) -> int:

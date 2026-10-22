@@ -9,6 +9,7 @@ from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, ToolCall, TurnEvent
 from ricky.robot import Activity, AudioDevice, MotionDevice
+from ricky.tracing import SPEAK_SENTENCE
 from ricky.voice.effects import apply_effects
 from ricky.voice.tts import TextToSpeech
 
@@ -49,7 +50,7 @@ class SpeechRenderer(Renderer):
 
     async def _speak(self, sentence: str) -> None:
         with tracer.start_as_current_span(
-            "speech speak_sentence", attributes={"ricky.speech.characters": len(sentence)}
+            SPEAK_SENTENCE, attributes={"ricky.speech.characters": len(sentence)}
         ):
             await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
             speech = await self._tts.synthesize(sentence)

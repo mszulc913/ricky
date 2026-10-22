@@ -10,6 +10,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.tools import Tool, ToolResult
 from ricky.llm.types import Effect, EndSession, Message, Text, ToolCall, TurnEvent
 from ricky.logging import get_logger
+from ricky.tracing import EXECUTE_TOOL
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -89,7 +90,7 @@ class Agent:
         tool = self._tools.get(tool_call.name)
         attributes = _tool_attributes(tool_call, tool)
         with tracer.start_as_current_span(
-            f"execute_tool {tool_call.name}", attributes=attributes
+            f"{EXECUTE_TOOL} {tool_call.name}", attributes=attributes
         ) as span:
             result = await self._invoke_tool(tool_call, tool)
             span.set_attribute("gen_ai.tool.call.result", result.result)
@@ -122,7 +123,7 @@ class Agent:
 
 def _tool_attributes(tool_call: ToolCall, tool: Tool | None) -> dict[str, str]:
     attributes = {
-        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.operation.name": EXECUTE_TOOL,
         "gen_ai.tool.name": tool_call.name,
         "gen_ai.tool.type": "function",
         "gen_ai.tool.call.id": tool_call.id,

@@ -1,8 +1,10 @@
 import importlib.metadata
 import logging
+import sqlite3
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -21,12 +23,17 @@ from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, LogRecordExp
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import MetricExporter, PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
-from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor, TracerProvider
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
+)
+from opentelemetry.sdk.trace.sampling import ALWAYS_ON, TraceIdRatioBased
 
-from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
+from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal, telemetry_path
 from ricky.logging import get_logger
+from ricky.span_store import Span, SpanStore
 
 logger = get_logger()
 
@@ -51,6 +58,35 @@ _LOG_EXPORTERS: Mapping[str, Callable[..., LogRecordExporter]] = {
     "http": http_log.OTLPLogExporter,
     "grpc": grpc_log.OTLPLogExporter,
 }
+
+
+class SQLiteSpanExporter(SpanExporter):
+    def __init__(self, path: Path) -> None:
+        self._store = SpanStore(path)
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        try:
+            self._store.write([_stored_span(span) for span in spans])
+        except sqlite3.Error as error:
+            logger.warning("local telemetry export failed", error=str(error))
+            return SpanExportResult.FAILURE
+        return SpanExportResult.SUCCESS
+
+    def shutdown(self) -> None:
+        self._store.close()
+
+
+class _SampledSpanProcessor(BatchSpanProcessor):
+    def __init__(self, exporter: SpanExporter, ratio: float) -> None:
+        super().__init__(exporter)
+        self._bound = TraceIdRatioBased.get_bound_for_rate(ratio)
+
+    def on_end(self, span: ReadableSpan) -> None:
+        context = span.get_span_context()
+        if context is None:
+            return
+        if context.trace_id & TraceIdRatioBased.TRACE_ID_LIMIT < self._bound:
+            super().on_end(span)
 
 
 @contextmanager
@@ -84,18 +120,40 @@ def otel_log_handler(provider: ApiLoggerProvider) -> logging.Handler:
 
 
 def _build_tracer_provider(resource: Resource, config: TelemetryConfig) -> TracerProvider | None:
-    exporters = [
-        _export(exporter_config, _SPAN_EXPORTERS, signal="traces")
+    processors: list[SpanProcessor] = [
+        _SampledSpanProcessor(
+            _export(exporter_config, _SPAN_EXPORTERS, signal="traces"), config.sample_ratio
+        )
         for exporter_config in _selected(config, "traces")
     ]
-    if not exporters:
+    if config.local_storage:
+        processors.insert(0, BatchSpanProcessor(SQLiteSpanExporter(telemetry_path())))
+    if not processors:
         return None
-    provider = TracerProvider(
-        resource=resource, sampler=ParentBased(TraceIdRatioBased(config.sample_ratio))
-    )
-    for exporter in exporters:
-        provider.add_span_processor(BatchSpanProcessor(exporter))
+    provider = TracerProvider(resource=resource, sampler=ALWAYS_ON)
+    for processor in processors:
+        provider.add_span_processor(processor)
     return provider
+
+
+def _stored_span(span: ReadableSpan) -> Span:
+    context = span.get_span_context()
+    parent = span.parent
+    attributes = dict(span.attributes or {})
+    error_type = attributes.get("error.type")
+    return Span(
+        trace_id=trace.format_trace_id(context.trace_id if context is not None else 0),
+        span_id=trace.format_span_id(context.span_id if context is not None else 0),
+        parent_span_id=trace.format_span_id(parent.span_id)
+        if parent is not None and parent.span_id
+        else None,
+        name=span.name,
+        start_ns=span.start_time or 0,
+        end_ns=span.end_time,
+        status=span.status.status_code.name.lower(),
+        error_type=error_type if isinstance(error_type, str) else None,
+        attributes=attributes,
+    )
 
 
 def _build_meter_provider(resource: Resource, config: TelemetryConfig) -> MeterProvider | None:

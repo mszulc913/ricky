@@ -90,6 +90,7 @@ async def test_a_chat_span_covers_the_whole_operation(otel: RecordedTelemetry) -
         "gen_ai.usage.output_tokens": 7,
         "gen_ai.usage.cache_read.input_tokens": 5,
         "gen_ai.usage.cache_write.input_tokens": 2,
+        "ricky.llm.cost": 0.25,
     }
 
 
