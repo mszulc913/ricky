@@ -272,6 +272,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         },
         "voice": {
             "vad_threshold": 0.5,
+            "vad_release_threshold": 0.35,
             "speech_volume_boost": 2.0,
             "speech_speed": 1.0,
             "preroll_seconds": 0.6,

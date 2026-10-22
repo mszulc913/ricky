@@ -63,7 +63,11 @@ async def record_wake_clips(
         async with _open_microphone() as audio:
             recorder = UtteranceRecorder(
                 audio,
-                partial(SileroVAD, threshold=config_store.current.voice.vad_threshold),
+                partial(
+                    SileroVAD,
+                    threshold=config_store.current.voice.vad_threshold,
+                    release_threshold=config_store.current.voice.vad_release_threshold,
+                ),
                 config_store.voice,
             )
             tally = await _record_session(recorder, out, console, max_take_seconds=max_take_seconds)

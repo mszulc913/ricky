@@ -17,7 +17,7 @@ _CONTEXT_SAMPLES = 64
 # Silero's LSTM's state: (batch, hidden, cell)
 _STATE_SHAPE = (2, 1, 128)
 _SILERO_MODEL_URL = (
-    "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
+    "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx"
 )
 _LEVEL_REPORT_EVERY = 2.0
 
@@ -31,8 +31,9 @@ class VAD(ABC):
 
 
 class SileroVAD(VAD):
-    def __init__(self, *, threshold: float = 0.5) -> None:
+    def __init__(self, *, threshold: float = 0.5, release_threshold: float = 0.35) -> None:
         self._threshold = threshold
+        self._release_threshold = release_threshold
         self._session = load_session(download_model(_SILERO_MODEL_URL))
         self._peak_probability = 0.0
         self._peak_rms = 0.0
@@ -43,7 +44,8 @@ class SileroVAD(VAD):
         probability = await asyncio.to_thread(self._score_frame, frame.pcm)
         rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
         self._report_level(probability, rms, frame.duration)
-        is_speech = probability >= self._threshold
+        threshold = self._release_threshold if self._was_speech else self._threshold
+        is_speech = probability >= threshold
 
         if is_speech is not self._was_speech:
             event = "speech detected" if is_speech else "speech ended"

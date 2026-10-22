@@ -70,11 +70,19 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
     ],
 )
 async def test_threshold_governs_the_decision(threshold: float, expected: bool) -> None:
-    vad = SileroVAD(threshold=threshold)
+    vad = SileroVAD(threshold=threshold, release_threshold=threshold)
 
     detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())]
 
     assert all(detection is expected for detection in detections)
+
+
+async def test_speech_ends_only_below_the_release_threshold() -> None:
+    vad = SileroVAD(threshold=0.0, release_threshold=1.1)
+
+    detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())[:4]]
+
+    assert detections == [True, False, True, False]
 
 
 @pytest.mark.parametrize(
