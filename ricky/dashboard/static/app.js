@@ -98,6 +98,29 @@ async function get(path) {
   }
 }
 
+function updateView(root, html) {
+  const active = document.activeElement;
+  const focused = active instanceof HTMLElement && active.id && root.contains(active) ? active : null;
+  const details = new Map([...root.querySelectorAll("details[data-key]")].map((node) => [node.dataset.key, node.open]));
+  const scrolls = new Map([...root.querySelectorAll("[data-scroll]")].map((node) => [node.dataset.scroll, node.scrollTop]));
+  const rootScroll = root.scrollTop;
+  root.innerHTML = html;
+  root.scrollTop = rootScroll;
+  root.querySelectorAll("[data-scroll]").forEach((node) => {
+    if (scrolls.has(node.dataset.scroll)) node.scrollTop = scrolls.get(node.dataset.scroll);
+  });
+  root.querySelectorAll("details[data-key]").forEach((node) => {
+    if (details.has(node.dataset.key)) node.toggleAttribute("open", details.get(node.dataset.key));
+  });
+  if (!focused) return;
+  const node = document.getElementById(focused.id);
+  if (!node || !root.contains(node)) return;
+  node.focus({ preventScroll: true });
+  if (typeof node.setSelectionRange === "function" && typeof focused.selectionStart === "number") {
+    node.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+  }
+}
+
 function niceMax(values) {
   const max = Math.max(...values, 1);
   const power = 10 ** Math.floor(Math.log10(max));
@@ -644,7 +667,7 @@ async function conversations() {
   const list = document.getElementById("session-list");
   const count = document.getElementById("session-count");
   if (count) count.textContent = data.sessions.length;
-  list.innerHTML = data.sessions.length
+  const sessions = data.sessions.length
     ? data.sessions
         .map(
           (session) => `<button class="session-item" data-id="${esc(session.id)}" aria-selected="${state.session === session.id}">
@@ -654,6 +677,7 @@ async function conversations() {
         )
         .join("")
     : `<div class="empty">No sessions found.</div>`;
+  updateView(list, sessions);
   list.querySelectorAll("button").forEach((button) => {
     button.addEventListener("click", () => {
       state.session = button.dataset.id;
@@ -669,7 +693,7 @@ async function conversations() {
     const key = `${entries.length}:${entries[entries.length - 1]?.timestamp || ""}`;
     const changed = state.lastMessageKey !== null && state.lastMessageKey !== key;
     state.lastMessageKey = key;
-    document.getElementById("session-detail").innerHTML = renderSession(detail);
+    updateView(document.getElementById("session-detail"), renderSession(detail));
     bindTimeline();
     document.querySelectorAll("[data-filter]").forEach((button) => {
       button.addEventListener("click", () => {
@@ -749,7 +773,7 @@ function renderSession(session) {
       <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
     </div>
     <div class="transcript">
-      ${state.showSystem && session.system_prompt ? `<details class="system-prompt"><summary>system prompt</summary><pre>${esc(session.system_prompt)}</pre></details>` : ""}
+      ${state.showSystem && session.system_prompt ? `<details class="system-prompt" data-key="system-prompt"><summary>system prompt</summary><pre data-scroll="system-prompt">${esc(session.system_prompt)}</pre></details>` : ""}
       ${messages.join("")}
     </div>`;
 }
@@ -823,8 +847,8 @@ function pretty(value) {
 
 function renderToolCallMessage(entry, block, result) {
   const body = `<div class="tool-card">
-    <div class="tool-row"><span class="label">input</span><pre>${esc(pretty(block.arguments || "{}"))}</pre></div>
-    ${result ? `<div class="tool-row"><span class="label">result</span><pre>${esc(pretty(result.text || "(empty)"))}</pre></div>` : '<div class="tool-row"><span class="label">result</span><pre>(no result)</pre></div>'}
+    <div class="tool-row"><span class="label">input</span><pre data-scroll="tool-input-${esc(block.id)}">${esc(pretty(block.arguments || "{}"))}</pre></div>
+    ${result ? `<div class="tool-row"><span class="label">result</span><pre data-scroll="tool-result-${esc(block.id)}">${esc(pretty(result.text || "(empty)"))}</pre></div>` : '<div class="tool-row"><span class="label">result</span><pre>(no result)</pre></div>'}
   </div>`;
   return `<article class="message tool">
     <div class="avatar-col"><span class="role">T</span><span class="thread"></span></div>
@@ -837,7 +861,7 @@ function renderToolCallMessage(entry, block, result) {
 
 function renderToolResult(entry) {
   const body = `<div class="tool-card">
-    <div class="tool-row"><span class="label">result</span><pre>${esc(pretty(entry.text || "(empty)"))}</pre></div>
+    <div class="tool-row"><span class="label">result</span><pre data-scroll="tool-result-${esc(entry.id)}">${esc(pretty(entry.text || "(empty)"))}</pre></div>
   </div>`;
   return `<article class="message tool">
     <div class="avatar-col"><span class="role">T</span><span class="thread"></span></div>
@@ -850,10 +874,10 @@ function renderToolResult(entry) {
 async function memory() {
   const data = await get("/api/memory");
   const root = document.getElementById("memory");
-  root.innerHTML = `
+  updateView(root, `
     <section class="panel">
       <div class="panel-title"><h2>Pinned</h2><span>pinned.md to system prompt</span></div>
-      <pre class="memory-pinned">${esc(data.pinned || "Pinned memory is empty.")}</pre>
+      <pre class="memory-pinned" data-scroll="pinned">${esc(data.pinned || "Pinned memory is empty.")}</pre>
       <div class="memory-foot"><span>≈${Math.ceil((data.pinned || "").length / 4)} tokens</span><span>${data.pinned_modified ? `saved ${date(data.pinned_modified * 1000)}` : "not saved"}</span></div>
     </section>
     <section class="panel">
@@ -866,7 +890,7 @@ async function memory() {
           )
           .join("") || '<div class="empty">No notes yet.</div>'}
       </div>
-    </section>`;
+    </section>`);
   const apply = () => {
     const needle = state.memory.toLowerCase();
     document.querySelectorAll(".note-row").forEach((note) => {
@@ -1002,28 +1026,31 @@ async function config() {
   configSections = sections;
   const root = document.getElementById("config-body");
   if (state.configView === "json" || state.configView === "yaml") {
-    root.innerHTML = renderRawConfig(sections);
+    updateView(root, renderRawConfig(sections));
     return;
   }
   if (!sections.has(state.configSection)) {
     state.configSection = sections.keys().next().value || "general";
   }
-  root.innerHTML = `<div class="two-col config-layout">
-    <div class="list-pane">
-      <div class="list-head"><span>sections</span><span id="config-count"></span></div>
-      <div class="session-list" id="config-sections"></div>
-    </div>
-    <div class="detail" id="config-detail"></div>
-  </div>`;
-  document.getElementById("config-count").textContent = sections.size;
-  document.getElementById("config-sections").innerHTML = [...sections]
-    .map(
-      ([name, options]) => `<button class="session-item" data-section="${esc(name)}" aria-selected="${name === state.configSection}">
-        <strong>${esc(name)}</strong>
-        <small>${options.length} settings</small>
-      </button>`,
-    )
-    .join("");
+  updateView(
+    root,
+    `<div class="two-col config-layout">
+      <div class="list-pane">
+        <div class="list-head"><span>sections</span><span>${sections.size}</span></div>
+        <div class="session-list" id="config-sections" data-scroll="config-sections">
+          ${[...sections]
+            .map(
+              ([name, options]) => `<button class="session-item" data-section="${esc(name)}" aria-selected="${name === state.configSection}">
+                <strong>${esc(name)}</strong>
+                <small>${options.length} settings</small>
+              </button>`,
+            )
+            .join("")}
+        </div>
+      </div>
+      <div class="detail" id="config-detail">${configSection(sections.get(state.configSection) || [])}</div>
+    </div>`,
+  );
   document.querySelectorAll("#config-sections .session-item").forEach((button) => {
     button.addEventListener("click", () => {
       state.configSection = button.dataset.section;
@@ -1032,15 +1059,19 @@ async function config() {
         item.setAttribute("aria-selected", String(item === button));
       });
       const scrollY = window.scrollY;
-      renderConfigSection(configSections.get(state.configSection) || []);
+      updateView(
+        document.getElementById("config-detail"),
+        configSection(configSections.get(state.configSection) || []),
+      );
+      bindConfigSearch();
       requestAnimationFrame(() => window.scrollTo(0, scrollY));
     });
   });
-  renderConfigSection(sections.get(state.configSection) || []);
+  bindConfigSearch();
 }
 
-function renderConfigSection(options) {
-  document.getElementById("config-detail").innerHTML = `
+function configSection(options) {
+  return `
     <div class="config-head">
       <div><h2>${esc(state.configSection)}</h2><span class="muted">${options.length} settings</span></div>
       <label class="search"><input id="config-search" type="search" value="${esc(state.configQuery)}" placeholder="Filter keys"></label>
@@ -1054,6 +1085,9 @@ function renderConfigSection(options) {
           .join("")}
       </tbody></table>
     </div>`;
+}
+
+function bindConfigSearch() {
   const search = document.getElementById("config-search");
   const apply = (needle) => {
     document.querySelectorAll("#config-detail tbody tr").forEach((row) => {
