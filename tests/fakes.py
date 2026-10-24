@@ -88,6 +88,20 @@ class FakeAudioDevice(AudioDevice):
         await asyncio.sleep(0)
 
 
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.sounded: list[str] = []
+
+    def online(self) -> None:
+        self.sounded.append("online")
+
+    def offline(self) -> None:
+        self.sounded.append("offline")
+
+    def error(self) -> None:
+        self.sounded.append("error")
+
+
 class FakeMotionDevice(MotionDevice):
     def __init__(self, moves: Sequence[str] = ("nod", "shake", "dance")) -> None:
         super().__init__()

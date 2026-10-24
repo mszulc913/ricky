@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import ConfigError, open_config_store
+from ricky.config import AlertsConfig, ConfigError, open_config_store
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.prompt import SYSTEM_PROMPT
@@ -21,6 +22,7 @@ from tests.fakes import (
     FakeAudioDevice,
     FakeCompletion,
     FakeMotionDevice,
+    FakeNotifier,
     FakePageFetcher,
     FakeSearchEngine,
     FakeSpeechToText,
@@ -87,6 +89,7 @@ def build(
         fetch=FakePageFetcher(),
         motion=motion,
         search=FakeSearchEngine(),
+        alerts=FakeNotifier(),
         voice_io=VoiceIO(
             audio=audio,
             stt=stt,
@@ -116,6 +119,7 @@ def build_typed(
         fetch=fetch or FakePageFetcher(),
         motion=motion,
         search=search or FakeSearchEngine(),
+        alerts=FakeNotifier(),
         voice_io=None,
         lines=stream(lines),
     )
@@ -158,6 +162,47 @@ async def test_serve_closes_owned_devices() -> None:
 
     assert audio.closed
     assert motion.closed
+
+
+async def test_serve_sounds_the_start_and_the_stop() -> None:
+    audio = FakeAudioDevice()
+
+    await serve(
+        config_store=build_config_store(),
+        audio=lambda: audio,
+        motion=FakeMotionDevice,
+        stopped=stopped,
+    )
+
+    assert len(audio.played) == 2
+    assert not np.array_equal(audio.played[0], audio.played[1])
+
+
+async def test_serve_stays_silent_when_the_sounds_are_disabled() -> None:
+    audio = FakeAudioDevice()
+
+    await serve(
+        config_store=build_config_store(alerts=AlertsConfig(enabled=False)),
+        audio=lambda: audio,
+        motion=FakeMotionDevice,
+        stopped=stopped,
+    )
+
+    assert audio.played == []
+
+
+async def test_serve_does_not_say_goodbye_when_the_assistant_fails() -> None:
+    audio = FakeAudioDevice()
+
+    with pytest.raises(RuntimeError, match="stdin exploded"):
+        await serve(
+            config_store=build_config_store(),
+            audio=lambda: audio,
+            motion=FakeMotionDevice,
+            lines=exploding_lines,
+        )
+
+    assert len(audio.played) == 1
 
 
 async def test_serve_closes_devices_and_reraises_when_the_assistant_fails() -> None:

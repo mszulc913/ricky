@@ -606,6 +606,7 @@ def test_config_options_lists_every_setting() -> None:
         "voice.silence_seconds",
         "voice.barge_in_seconds",
         "voice.max_utterance_seconds",
+        "alerts.enabled",
         "telemetry.service_name",
         "telemetry.local_storage",
         "telemetry.sample_ratio",

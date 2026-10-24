@@ -3,6 +3,7 @@ import sys
 from collections.abc import AsyncIterable, Iterable, Sequence
 from dataclasses import dataclass
 
+from ricky.alerts import Notifier
 from ricky.config import ConfigStore, ConfigView, VoiceConfig
 from ricky.conversation import Conversation
 from ricky.conversation.render import (
@@ -69,6 +70,7 @@ def build_assistant(
     motion: MotionDevice,
     search: SearchEngine,
     voice_io: VoiceIO | None,
+    alerts: Notifier,
     lines: AsyncIterable[str] | None = None,
 ) -> Assistant:
     if voice_io is None and lines is None:
@@ -106,9 +108,10 @@ def build_assistant(
     conversation = Conversation(
         agent,
         context,
-        _build_renderer(motion, voice_io, config_store.voice),
+        _build_renderer(motion, voice_io, config_store.voice, alerts),
         motion,
         config=config_store.conversation,
+        alerts=alerts,
     )
     return Assistant(
         conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)
@@ -116,12 +119,15 @@ def build_assistant(
 
 
 def _build_renderer(
-    motion: MotionDevice, voice_io: VoiceIO | None, config: ConfigView[VoiceConfig]
+    motion: MotionDevice,
+    voice_io: VoiceIO | None,
+    config: ConfigView[VoiceConfig],
+    alerts: Notifier,
 ) -> Renderer:
     speech = []
     if voice_io is not None:
         speech.append(SpeechRenderer(voice_io.tts, voice_io.audio, config, motion))
-    return BroadcastRenderer([*speech, MotionRenderer(motion)])
+    return BroadcastRenderer([*speech, MotionRenderer(motion)], alerts=alerts)
 
 
 def _build_inputs(

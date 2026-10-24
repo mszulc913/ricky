@@ -356,6 +356,13 @@ class VoiceConfig(_Model):
         return self
 
 
+class AlertsConfig(_Model):
+    enabled: bool = Field(
+        default=True,
+        description="Play the sounds for starting, stopping and failing.",
+    )
+
+
 TelemetrySignal = Literal["traces", "metrics", "logs"]
 
 
@@ -480,6 +487,9 @@ class Config(_Model):
     wake: WakeConfig = Field(default_factory=WakeConfig, description="Wake word detection.")
     voice: VoiceConfig = Field(
         default_factory=VoiceConfig, description="Audio capture and speech behaviour."
+    )
+    alerts: AlertsConfig = Field(
+        default_factory=AlertsConfig, description="Startup, stop and error sounds."
     )
     telemetry: TelemetryConfig = Field(
         default_factory=TelemetryConfig, description="OpenTelemetry export."
@@ -668,6 +678,10 @@ class ConfigStore:
     @property
     def voice(self) -> ConfigView[VoiceConfig]:
         return _View(lambda: self._current.voice)
+
+    @property
+    def alerts(self) -> ConfigView[AlertsConfig]:
+        return _View(lambda: self._current.alerts)
 
     def apply(self, edits: Mapping[str, object]) -> None:
         unknown = sorted(path for path in edits if path not in _paths())

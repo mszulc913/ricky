@@ -8,6 +8,7 @@ from typing import Self
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
+from ricky.alerts import Notifier
 from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
@@ -49,12 +50,14 @@ class Conversation:
         motion: MotionDevice,
         *,
         config: ConfigView[ConversationConfig],
+        alerts: Notifier,
     ) -> None:
         self._agent = agent
         self._context = context
         self._renderer = renderer
         self._motion = motion
         self._config = config
+        self._alerts = alerts
         self._response: asyncio.Task[None] | None = None
         self._teardown: asyncio.Task[None] | None = None
         self._deadline: float | None = None
@@ -147,6 +150,7 @@ class Conversation:
                 await self._renderer.render(turn)
             except Exception as error:
                 fail_span(span, error)
+                self._alerts.error()
                 _log_failed_response(error)
                 return
             finally:
