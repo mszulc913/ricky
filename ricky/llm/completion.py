@@ -2,7 +2,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Self
 
 from opentelemetry import trace
@@ -25,7 +25,17 @@ from ricky.llm.types import (
 )
 from ricky.logging import get_logger
 from ricky.retry import RetryPolicy
-from ricky.tracing import fail_span
+from ricky.tracing import (
+    CACHE_READ_TOKENS,
+    CACHE_WRITE_TOKENS,
+    CHAT,
+    INPUT_TOKENS,
+    LLM_COST,
+    OUTPUT_TOKENS,
+    REQUEST_MODEL,
+    TIME_TO_FIRST_CHUNK,
+    fail_span,
+)
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -53,8 +63,9 @@ class Request:
 
 
 class CompletionStream:
-    def __init__(self, events: AsyncGenerator[Event]) -> None:
+    def __init__(self, events: AsyncGenerator[Event], *, model: str) -> None:
         self._events = events
+        self._model = model
         self._iterator = self._iterate()
         self._blocks: list[Thinking | Text | ToolCall] = []
         self._thinking: list[str] = []
@@ -91,7 +102,7 @@ class CompletionStream:
             async for event in self._events:
                 match event:
                     case UsageEvent(usage=usage):
-                        self._usage = usage
+                        self._usage = replace(usage, model=usage.model or self._model)
                         logger.info(
                             "completion usage",
                             prompt_tokens=usage.prompt_tokens,
@@ -183,8 +194,12 @@ class Completion(ABC):
     async def __aexit__(self, *_exc_info: object) -> None:
         await self.aclose()
 
+    @property
+    def model(self) -> str:
+        return self._model
+
     def stream(self, request: Request) -> CompletionStream:
-        return CompletionStream(self._complete(request))
+        return CompletionStream(self._complete(request), model=self._model)
 
     async def aclose(self) -> None:  # noqa: B027
         pass
@@ -196,7 +211,7 @@ class Completion(ABC):
         with (
             trace.use_span(
                 tracer.start_span(
-                    f"chat {self._model}",
+                    f"{CHAT} {self._model}",
                     kind=SpanKind.CLIENT,
                     attributes={
                         **_chat_attributes(self._provider, self._model),
@@ -260,24 +275,26 @@ class _CompletionTelemetry:
         if self._time_to_first_chunk is not None:
             return
         self._time_to_first_chunk = time.monotonic() - started
-        self._span.set_attribute("gen_ai.response.time_to_first_chunk", self._time_to_first_chunk)
+        self._span.set_attribute(TIME_TO_FIRST_CHUNK, self._time_to_first_chunk)
 
 
 def _chat_attributes(provider: str, model: str) -> dict[str, str]:
     return {
-        "gen_ai.operation.name": "chat",
+        "gen_ai.operation.name": CHAT,
         "gen_ai.provider.name": provider,
-        "gen_ai.request.model": model,
+        REQUEST_MODEL: model,
     }
 
 
-def _usage_attributes(usage: Usage) -> dict[str, int]:
-    attributes = {
-        "gen_ai.usage.input_tokens": usage.prompt_tokens,
-        "gen_ai.usage.output_tokens": usage.completion_tokens,
+def _usage_attributes(usage: Usage) -> dict[str, int | float]:
+    attributes: dict[str, int | float] = {
+        INPUT_TOKENS: usage.prompt_tokens,
+        OUTPUT_TOKENS: usage.completion_tokens,
     }
     if usage.cache_read_tokens:
-        attributes["gen_ai.usage.cache_read.input_tokens"] = usage.cache_read_tokens
+        attributes[CACHE_READ_TOKENS] = usage.cache_read_tokens
     if usage.cache_write_tokens:
-        attributes["gen_ai.usage.cache_write.input_tokens"] = usage.cache_write_tokens
+        attributes[CACHE_WRITE_TOKENS] = usage.cache_write_tokens
+    if usage.cost is not None:
+        attributes[LLM_COST] = usage.cost
     return attributes

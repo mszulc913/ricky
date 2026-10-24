@@ -16,7 +16,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
-from ricky.tracing import fail_span, untraced_context
+from ricky.tracing import TURN, TURN_REQUEST, fail_span, untraced_context
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -137,9 +137,9 @@ class Conversation:
             await self._run_turn(text)
 
     async def _run_turn(self, text: str) -> None:
-        attributes = {"ricky.turn.request": text}
+        attributes = {TURN_REQUEST: text}
         with tracer.start_as_current_span(
-            "turn", kind=SpanKind.CONSUMER, attributes=attributes
+            TURN, kind=SpanKind.CONSUMER, attributes=attributes
         ) as span:
             events = self._agent.turn(text)
             turn = Turn(events)

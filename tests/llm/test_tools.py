@@ -370,7 +370,8 @@ def test_change_setting_reports_a_failed_save_and_keeps_the_old_value() -> None:
 
     result = asyncio.run(tool.run({"key": "voice.speech_speed", "value": 1.5}))
 
-    error = f"could not write {path}: [Errno 21] Is a directory: '{path}'"
+    partial = path.with_name(f"{path.name}.tmp")
+    error = f"could not write {path}: [Errno 21] Is a directory: '{partial}' -> '{path}'"
     assert result == ToolResult(json.dumps({"error": error}), is_error=True)
     assert store.current == before
 

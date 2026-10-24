@@ -183,25 +183,3 @@ def test_a_remote_fetch_copies_over_ssh(recorded: RecordedCommands, tmp_path: Pa
         ]
     ]
     assert (tmp_path / "clips").is_dir()
-
-
-def test_the_client_address_is_the_one_the_robot_sees(
-    monkeypatch: pytest.MonkeyPatch, recorded: RecordedCommands
-) -> None:
-    monkeypatch.setenv("OUTPUT", "192.168.1.14 52814 22\n")
-    host = ShellHost("pollen@robot")
-
-    address = host.find_client_address()
-
-    assert address == "192.168.1.14"
-    assert recorded.argvs() == [[*SSH, "pollen@robot", "sh -c 'echo \"$SSH_CLIENT\"'"]]
-
-
-def test_a_robot_that_does_not_see_the_client_is_reported(recorded: RecordedCommands) -> None:
-    host = ShellHost("pollen@robot")
-
-    with pytest.raises(RemoteError) as error:
-        host.find_client_address()
-
-    assert str(error.value) == "could not find this computer's address as seen from pollen@robot"
-    assert len(recorded.argvs()) == 1

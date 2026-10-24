@@ -40,7 +40,8 @@ where = ["."]
 include = ["ricky*"]
 
 [tool.setuptools.package-data]
-"ricky.deploy_assets" = ["*.yaml", "*.service"]
+"ricky.deploy_assets" = ["*.service"]
+"ricky.dashboard" = ["static/*", "static/fonts/*"]
 "ricky.voice.wake" = ["*.onnx"]
 
 [tool.pytest.ini_options]

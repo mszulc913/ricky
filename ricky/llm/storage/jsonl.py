@@ -22,12 +22,12 @@ class JsonlSessionStore(SessionStore):
     def __init__(self, root: Path) -> None:
         self._root = root
 
-    async def create_session(self, name: str) -> SessionMetadata:
+    async def create_session(self, name: str, *, trace_id: str | None = None) -> SessionMetadata:
         self._root.mkdir(parents=True, exist_ok=True)
 
-        header = _SessionHeader(name=name)
-        with self._session_path(header.session_id).open("w", encoding="utf-8") as file:
-            file.write(_RecordAdapter.dump_json(header).decode() + "\n")
+        header = _SessionHeader(name=name, trace_id=trace_id)
+        with self.session_path(header.session_id).open("w", encoding="utf-8") as file:
+            file.write(_RecordAdapter.dump_json(header, exclude_none=True).decode() + "\n")
         return header.metadata
 
     async def list_sessions(self) -> list[SessionMetadata]:
@@ -43,7 +43,7 @@ class JsonlSessionStore(SessionStore):
         return sorted(sessions, key=lambda metadata: metadata.timestamp)
 
     async def get_session(self, session_id: SessionID) -> Session:
-        path = self._session_path(session_id)
+        path = self.session_path(session_id)
         if not path.is_file():
             raise ValueError(f"unknown session '{session_id}'")
         with path.open(encoding="utf-8") as file:
@@ -54,7 +54,7 @@ class JsonlSessionStore(SessionStore):
     async def append(
         self, session_id: SessionID, entries: SessionEntry | list[SessionEntry]
     ) -> None:
-        path = self._session_path(session_id)
+        path = self.session_path(session_id)
         if self._read_header(path) is None:
             raise ValueError(f"unknown session '{session_id}'")
         if not isinstance(entries, list):
@@ -63,7 +63,7 @@ class JsonlSessionStore(SessionStore):
             for entry in entries:
                 file.write(_RecordAdapter.dump_json(entry).decode() + "\n")
 
-    def _session_path(self, session_id: SessionID) -> Path:
+    def session_path(self, session_id: SessionID) -> Path:
         return self._root / f"{session_id}.jsonl"
 
     def _read_header(self, path: Path) -> "_SessionHeader | None":
@@ -83,12 +83,18 @@ class _SessionHeader:
     session_id: SessionID = field(default_factory=lambda: SessionID(uuid4()))
     id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    trace_id: str | None = None
     version: Literal[1] = 1
     type: Literal["session"] = "session"
 
     @property
     def metadata(self) -> SessionMetadata:
-        return SessionMetadata(name=self.name, id=self.session_id, timestamp=self.timestamp)
+        return SessionMetadata(
+            name=self.name,
+            id=self.session_id,
+            timestamp=self.timestamp,
+            trace_id=self.trace_id,
+        )
 
 
 _Record = MessageEntry | _SessionHeader

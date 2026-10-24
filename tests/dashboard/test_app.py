@@ -1,0 +1,351 @@
+import shutil
+import socket
+import subprocess
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+
+import pytest
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestClient, TestServer, unused_port
+from structlog.testing import capture_logs
+
+from ricky.config import Config, ConfigStore, open_config_store, settings_path
+from ricky.dashboard import app as dashboard_app
+from ricky.dashboard import system
+from ricky.dashboard.app import _serve_redirects, create_app, run_dashboard
+from ricky.dashboard.auth import rotate_token, session_cookie, valid_session
+from ricky.dashboard.pages import PAGES, login, page
+from ricky.llm.storage import JsonlSessionStore, MessageEntry
+from ricky.llm.types import Message, Text
+
+TOKEN = "dashboard-token"
+VITALS = next(item for item in PAGES if item.name == "vitals")
+CSP = (
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
+)
+
+
+@pytest.fixture
+def store() -> ConfigStore:
+    return ConfigStore({"dashboard": {"token": TOKEN}})
+
+
+@pytest.fixture
+async def client(store: ConfigStore) -> AsyncIterator[TestClient]:
+    async with TestClient(TestServer(create_app(store))) as client:
+        yield client
+
+
+def signed_in(token: str = TOKEN) -> dict[str, str]:
+    # The cookie jar drops Secure cookies over the plain HTTP test server.
+    return {"Cookie": f"ricky_session={session_cookie(token)}"}
+
+
+def test_a_page_escapes_the_robot_name_and_marks_the_current_tab() -> None:
+    config = Config.model_validate({"dashboard": {"robot_name": "<Ricky&>"}})
+
+    html = page(config, VITALS, host="robot:8080")
+
+    assert "&lt;Ricky&amp;&gt;" in html
+    assert 'href="/vitals" aria-current="page"' in html
+    assert "robot:8080" in html
+    assert 'rel="icon" href="/static/favicon.svg"' in html
+
+
+def test_the_login_page_escapes_the_error() -> None:
+    html = login(error="<bad>")
+
+    assert "&lt;bad&gt;" in html
+    assert 'rel="icon" href="/static/favicon.svg"' in html
+
+
+async def test_every_response_carries_the_security_headers(client: TestClient) -> None:
+    response = await client.get("/login")
+
+    assert {
+        name: response.headers[name]
+        for name in ("X-Content-Type-Options", "Referrer-Policy", "Content-Security-Policy")
+    } == {
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": CSP,
+    }
+
+
+async def test_a_dashboard_error_is_a_bad_request(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real command runs sudo systemctl on the host.
+    monkeypatch.setattr(
+        system,
+        "_run",
+        lambda command: subprocess.CompletedProcess(command, 1, "", "refused"),
+    )
+
+    response = await client.post("/api/system/restart", headers={**signed_in(), "X-Dashboard": "1"})
+
+    assert (response.status, await response.json()) == (400, {"error": "refused"})
+
+
+async def test_a_page_without_a_session_redirects_to_the_login(client: TestClient) -> None:
+    response = await client.get("/vitals", allow_redirects=False)
+
+    assert (response.status, response.headers["Location"]) == (302, "/login")
+
+
+async def test_an_api_call_without_a_session_is_unauthorized(client: TestClient) -> None:
+    response = await client.get("/api/config")
+
+    assert (response.status, await response.json()) == (401, {"error": "login required"})
+
+
+async def test_a_valid_session_is_served_and_refreshed(client: TestClient) -> None:
+    response = await client.get("/api/config", headers=signed_in())
+
+    assert response.status == 200
+    assert valid_session(TOKEN, response.cookies["ricky_session"].value)
+    assert response.cookies["ricky_session"]["httponly"]
+    assert response.cookies["ricky_session"]["secure"]
+    assert response.cookies["ricky_session"]["samesite"] == "Strict"
+
+
+async def test_the_right_token_signs_in(client: TestClient) -> None:
+    response = await client.post("/login", data={"token": TOKEN}, allow_redirects=False)
+
+    assert (response.status, response.headers["Location"]) == (302, "/vitals")
+    assert valid_session(TOKEN, response.cookies["ricky_session"].value)
+
+
+async def test_a_wrong_token_is_refused(client: TestClient) -> None:
+    response = await client.post("/login", data={"token": "wrong"}, allow_redirects=False)
+
+    assert response.status == 401
+    assert "The token is not correct." in await response.text()
+    assert "ricky_session" not in response.cookies
+
+
+async def test_repeated_wrong_tokens_are_rate_limited(client: TestClient) -> None:
+    for _ in range(5):
+        await client.post("/login", data={"token": "wrong"})
+
+    response = await client.post("/login", data={"token": TOKEN}, allow_redirects=False)
+
+    assert response.status == 429
+
+
+async def test_signing_out_clears_the_session(client: TestClient) -> None:
+    response = await client.post("/logout", headers=signed_in(), allow_redirects=False)
+
+    assert (response.status, response.headers["Location"]) == (302, "/login")
+    assert response.cookies["ricky_session"].value == ""
+
+
+async def test_a_rotated_token_refuses_old_sessions_at_once(
+    client: TestClient, store: ConfigStore
+) -> None:
+    store.apply({"dashboard.token": TOKEN})
+    rotated = rotate_token(open_config_store())
+
+    old = await client.get("/api/config", headers=signed_in(TOKEN))
+    new = await client.get("/api/config", headers=signed_in(rotated))
+
+    assert (old.status, new.status) == (401, 200)
+
+
+async def test_a_restart_needs_the_dashboard_header(client: TestClient) -> None:
+    response = await client.post("/api/system/restart", headers=signed_in())
+
+    assert (response.status, await response.text()) == (403, "missing request header")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("/api/conversations/not-a-uuid", id="malformed-detail"),
+        pytest.param(
+            "/api/conversations/00000000-0000-0000-0000-000000000000", id="unknown-detail"
+        ),
+        pytest.param("/api/conversations/not-a-uuid/export", id="malformed-export"),
+        pytest.param(
+            "/api/conversations/00000000-0000-0000-0000-000000000000/export", id="unknown-export"
+        ),
+    ],
+)
+async def test_a_missing_conversation_is_not_found(client: TestClient, path: str) -> None:
+    response = await client.get(path, headers=signed_in())
+
+    assert (response.status, await response.json()) == (404, {"error": "session not found"})
+
+
+async def test_a_plain_http_request_redirects_to_the_dashboard_port(store: ConfigStore) -> None:
+    http_port = unused_port()
+    config = Config.model_validate(
+        {"dashboard": {"host": "127.0.0.1", "port": 9443, "http_port": http_port}}
+    )
+    app = create_app(store)
+    _serve_redirects(app, config.dashboard)
+
+    async with TestServer(app), ClientSession() as session:
+        response = await session.get(
+            f"http://127.0.0.1:{http_port}/vitals?period=1h", allow_redirects=False
+        )
+
+    assert (response.status, response.headers["Location"]) == (
+        308,
+        "https://127.0.0.1:9443/vitals?period=1h",
+    )
+
+
+async def test_a_busy_http_port_leaves_the_dashboard_running(store: ConfigStore) -> None:
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        http_port = busy.getsockname()[1]
+        config = Config.model_validate(
+            {"dashboard": {"host": "127.0.0.1", "port": 9443, "http_port": http_port}}
+        )
+        app = create_app(store)
+        _serve_redirects(app, config.dashboard)
+
+        with capture_logs() as logs:
+            async with TestClient(TestServer(app)) as client:
+                response = await client.get("/login")
+
+    assert response.status == 200
+    assert [log["event"] for log in logs if log["log_level"] == "warning"] == [
+        "http redirect is unavailable"
+    ]
+
+
+async def test_the_root_opens_the_vitals(client: TestClient) -> None:
+    response = await client.get("/", headers=signed_in(), allow_redirects=False)
+
+    assert (response.status, response.headers["Location"]) == (302, "/vitals")
+
+
+@pytest.mark.parametrize("path", ["/login", "/static/app.js"])
+async def test_the_login_and_static_files_need_no_session(client: TestClient, path: str) -> None:
+    response = await client.get(path, allow_redirects=False)
+
+    assert response.status == 200
+
+
+async def test_the_vitals_report_missing_telemetry(client: TestClient) -> None:
+    response = await client.get("/api/vitals?period=15m", headers=signed_in())
+
+    assert (response.status, await response.json()) == (
+        200,
+        {"telemetry_available": False, "period": "15m", "latency": [], "tokens": {}},
+    )
+
+
+async def test_the_status_reports_an_unknown_assistant_without_systemctl(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The host running the tests may have systemctl and a real ricky service.
+    monkeypatch.setattr(system.shutil, "which", lambda _name: None)
+
+    response = await client.get("/api/status", headers=signed_in())
+
+    assert (response.status, await response.json()) == (
+        200,
+        {"online": False, "assistant_service": None, "telemetry_available": False},
+    )
+
+
+async def test_a_stored_conversation_is_listed_shown_and_exported(
+    client: TestClient, store: ConfigStore
+) -> None:
+    sessions = JsonlSessionStore(store.current.session_store.root)
+    metadata = await sessions.create_session("Weather")
+    question = Message(role="user", content=[Text(content="Is it raining?")])
+    entry = MessageEntry(message=question, timestamp=datetime.now(UTC))
+    await sessions.append(metadata.id, [entry])
+
+    listed = await client.get("/api/conversations", headers=signed_in())
+    shown = await client.get(f"/api/conversations/{metadata.id}", headers=signed_in())
+    exported = await client.get(f"/api/conversations/{metadata.id}/export", headers=signed_in())
+
+    assert listed.status == 200
+    assert [row["id"] for row in (await listed.json())["sessions"]] == [str(metadata.id)]
+    assert shown.status == 200
+    assert (await shown.json())["id"] == str(metadata.id)
+    path = sessions.session_path(metadata.id)
+    assert (exported.status, exported.headers["Content-Disposition"], await exported.read()) == (
+        200,
+        f'attachment; filename="{path.name}"',
+        path.read_bytes(),
+    )
+
+
+async def test_the_memory_is_served(client: TestClient, store: ConfigStore) -> None:
+    response = await client.get("/api/memory", headers=signed_in())
+
+    assert (response.status, await response.json()) == (
+        200,
+        {
+            "pinned": "",
+            "pinned_modified": None,
+            "notes_path": str(store.current.memory.root / "notes"),
+            "notes": [],
+        },
+    )
+
+
+async def test_a_restart_with_the_dashboard_header_restarts_the_assistant(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+    # The real command runs sudo systemctl on the host.
+    monkeypatch.setattr(
+        system,
+        "_run",
+        lambda command: commands.append(command) or subprocess.CompletedProcess(command, 0),
+    )
+
+    response = await client.post("/api/system/restart", headers={**signed_in(), "X-Dashboard": "1"})
+
+    assert response.status == 204
+    assert commands == [["sudo", "-n", "systemctl", "restart", "ricky"]]
+
+
+async def test_a_broken_settings_file_keeps_the_last_token(
+    client: TestClient, store: ConfigStore
+) -> None:
+    store.apply({"dashboard.token": TOKEN})
+    settings_path().write_text("{", encoding="utf-8")
+
+    with capture_logs() as logs:
+        response = await client.get("/api/config", headers=signed_in())
+
+    assert response.status == 200
+    assert [log["event"] for log in logs] == ["could not reload the settings"]
+
+
+def test_a_disabled_dashboard_does_not_serve(monkeypatch: pytest.MonkeyPatch) -> None:
+    served: list[web.Application] = []
+    # The real server blocks until the process is stopped.
+    monkeypatch.setattr(dashboard_app.web, "run_app", lambda app, **_kwargs: served.append(app))
+    store = ConfigStore({"dashboard": {"enabled": False}})
+
+    with capture_logs() as logs:
+        run_dashboard(store)
+
+    assert served == []
+    assert [log["event"] for log in logs] == ["the dashboard is disabled in settings"]
+    assert not settings_path().exists()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_the_first_start_creates_a_token_and_serves(monkeypatch: pytest.MonkeyPatch) -> None:
+    served: list[web.Application] = []
+    # The real server blocks until the process is stopped.
+    monkeypatch.setattr(dashboard_app.web, "run_app", lambda app, **_kwargs: served.append(app))
+    store = ConfigStore({})
+
+    run_dashboard(store)
+
+    assert len(served) == 1
+    assert store.current.dashboard.token
+    assert open_config_store().current.dashboard.token == store.current.dashboard.token

@@ -348,6 +348,60 @@ def test_applying_an_edit_replaces_the_current_config() -> None:
     assert config_store.current.voice.speech_volume_boost == 2.5
 
 
+def test_reloading_picks_up_a_change_another_process_saved() -> None:
+    config_store = open_config_store()
+    config_store.apply({"dashboard.token": "old"})
+    open_config_store().apply({"dashboard.token": "new"})
+
+    config_store.reload()
+
+    assert config_store.current.dashboard.token == "new"
+
+
+def test_an_edit_keeps_a_change_another_process_saved() -> None:
+    stale = open_config_store()
+    open_config_store().apply({"dashboard.token": "saved-elsewhere"})
+
+    stale.apply({"voice.speech_volume_boost": 2.5})
+
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    assert settings == {
+        "dashboard": {"token": "saved-elsewhere"},
+        "voice": {"speech_volume_boost": 2.5},
+    }
+    assert stale.current.dashboard.token == "saved-elsewhere"
+
+
+def test_an_edit_over_a_broken_settings_file_is_refused() -> None:
+    config_store = open_config_store()
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
+    settings_path().write_text("{", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="is not valid JSON"):
+        config_store.apply({"voice.speech_volume_boost": 2.5})
+
+    assert settings_path().read_text(encoding="utf-8") == "{"
+
+
+def test_reloading_without_a_settings_file_keeps_the_current_config() -> None:
+    config_store = ConfigStore({"dashboard": {"token": "in-memory"}})
+
+    config_store.reload()
+
+    assert config_store.current.dashboard.token == "in-memory"
+
+
+def test_reloading_a_broken_settings_file_keeps_the_current_config() -> None:
+    config_store = open_config_store()
+    config_store.apply({"dashboard.token": "kept"})
+    settings_path().write_text("{", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="is not valid JSON"):
+        config_store.reload()
+
+    assert config_store.current.dashboard.token == "kept"
+
+
 def test_an_edit_is_validated_and_coerced_like_a_settings_file() -> None:
     config_store = open_config_store()
 
@@ -553,8 +607,17 @@ def test_config_options_lists_every_setting() -> None:
         "voice.barge_in_seconds",
         "voice.max_utterance_seconds",
         "telemetry.service_name",
+        "telemetry.local_storage",
         "telemetry.sample_ratio",
         "telemetry.exporters",
+        "dashboard.enabled",
+        "dashboard.host",
+        "dashboard.port",
+        "dashboard.http_port",
+        "dashboard.robot_name",
+        "dashboard.token",
+        "dashboard.cert",
+        "dashboard.key",
     ]
 
 
@@ -581,6 +644,7 @@ def test_the_options_holding_credentials_are_marked_secret() -> None:
         "api.key",
         "web.exa_api_key",
         "telemetry.exporters",
+        "dashboard.token",
     ]
 
 

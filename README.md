@@ -47,7 +47,8 @@ Run `ricky config` for the full list of settings with descriptions, defaults and
 `ricky default-config` prints a JSON with default values.
 
 The following settings can be supplied through environment variables (they take
-precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`
+precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`,
+`RICKY_DASHBOARD_TOKEN`.
 
 ### RICKY.md
 You can personalize ricky's system prompt with the `RICKY.md` file
@@ -82,18 +83,36 @@ Set `wake.engine` to `transcript` to skip the model: ricky then matches `wake.ph
 the speech-to-text output, at one speech-to-text call per utterance heard outside a
 conversation.
 
+## Dashboard
+
+The dashboard shows latency, conversations, memory, machine health, and settings.
+Start it on the robot with `uv run ricky dashboard`.
+
+The first start writes a token to `settings.json`, and
+`ricky dashboard --show-token` prints it. Open `https://<robot-ip>:8080` from the
+same network, accept the self-signed certificate, and enter the token. A request
+on port 80 redirects to the TLS port. Set `dashboard.http_port` to change that
+port. `ricky dashboard --rotate-token` replaces the token and signs out every
+device.
+
+`ricky deploy` installs `ricky.service` and `ricky-dashboard.service`. Set
+`dashboard.enabled` to false to deploy without the dashboard.
+
 ## Telemetry
 
-ricky exports [OpenTelemetry](https://opentelemetry.io/) traces, metrics and logs
-to any backend that accepts OTLP. Export is off
-until you list at least one endpoint in `telemetry.exporters`:
+ricky stores spans in `$XDG_DATA_HOME/ricky/telemetry.db` for the dashboard.
+`telemetry.local_storage` is true by default. Set it to false to turn local storage off.
+
+ricky can also export [OpenTelemetry](https://opentelemetry.io/) traces, metrics,
+and logs to any backend that accepts OTLP. List each endpoint in
+`telemetry.exporters`:
 
 ```json
 {
   "telemetry": {
     "exporters": [
       {
-        "endpoint": "http://localhost:4318",
+        "endpoint": "http://192.168.1.14:4318",
         "protocol": "http",
         "headers": {"authorization": "Bearer <token>"},
         "signals": ["traces", "metrics", "logs"]
@@ -102,4 +121,5 @@ until you list at least one endpoint in `telemetry.exporters`:
   }
 }
 ```
+
 Spans follow the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/).

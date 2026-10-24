@@ -13,6 +13,9 @@ from ricky.config import (
     format_settings,
     open_config_store,
 )
+from ricky.dashboard.app import run_dashboard
+from ricky.dashboard.auth import ensure_token, rotate_token
+from ricky.dashboard.errors import DashboardError
 from ricky.deploy import DeployError, deploy
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
@@ -43,13 +46,18 @@ def main() -> None:
             case "deploy":
                 setup_logging(level="debug" if args.debug else "info")
                 store = open_config_store() if args.copy_settings else None
-                deploy(
-                    ShellHost(None if args.local else args.target),
+                host = ShellHost(None if args.local else args.target)
+                token = None
+                if store is not None:
+                    token = ensure_token(store)
+                urls = deploy(
+                    host,
                     config=store.current if store else None,
                     overridden=store.overridden if store else frozenset(),
-                    dashboard_endpoint=args.dashboard_endpoint,
                     project_root=args.project_root,
                 )
+                if urls:
+                    logger.info("dashboard ready", urls=urls, token=token)
             case "config":
                 try:
                     config = _build_config_store(debug=False).current
@@ -60,6 +68,15 @@ def main() -> None:
                 sys.stdout.write(format_settings(config))
             case "default-config":
                 _print_default_config()
+            case "dashboard":
+                setup_logging(level="debug" if args.debug else "info")
+                store = _build_config_store(debug=args.debug)
+                if args.rotate_token:
+                    sys.stdout.write(rotate_token(store) + "\n")
+                elif args.show_token:
+                    sys.stdout.write(ensure_token(store) + "\n")
+                else:
+                    run_dashboard(store)
             case "wake-record":
                 setup_logging(level="info")
                 with suppress(KeyboardInterrupt):
@@ -78,6 +95,7 @@ def main() -> None:
                     )
     except (
         ConfigError,
+        DashboardError,
         DeployError,
         RemoteError,
         WakeModelError,
@@ -133,9 +151,7 @@ def _parse_args() -> argparse.Namespace:
 
     subparsers.add_parser("config", help="list the available settings with descriptions")
 
-    deploy_parser = subparsers.add_parser(
-        "deploy", help="install and restart ricky and its collector on the robot"
-    )
+    deploy_parser = subparsers.add_parser("deploy", help="install and restart ricky on the robot")
     host = deploy_parser.add_mutually_exclusive_group()
     host.add_argument(
         "--target",
@@ -146,14 +162,6 @@ def _parse_args() -> argparse.Namespace:
         "--local",
         action="store_true",
         help="deploy on this host instead of over SSH",
-    )
-    deploy_parser.add_argument(
-        "--dashboard-endpoint",
-        help=(
-            "OTLP endpoint of the dashboard the robot's collector forwards to, for example "
-            "http://192.168.1.14:4318, or here:4318 for a dashboard on this computer. "
-            "Omit to deploy without a collector and turn telemetry off"
-        ),
     )
     deploy_parser.add_argument(
         "--project-root",
@@ -169,6 +177,17 @@ def _parse_args() -> argparse.Namespace:
     )
 
     subparsers.add_parser("default-config", help="print a default settings file to stdout")
+
+    dashboard_parser = subparsers.add_parser("dashboard", help="serve the local control panel")
+    tokens = dashboard_parser.add_mutually_exclusive_group()
+    tokens.add_argument(
+        "--show-token", action="store_true", help="print the dashboard token and exit"
+    )
+    tokens.add_argument(
+        "--rotate-token",
+        action="store_true",
+        help="replace the dashboard token, invalidate cookies, and exit",
+    )
 
     wake_record_parser = subparsers.add_parser(
         "wake-record",

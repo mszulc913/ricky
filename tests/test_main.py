@@ -27,6 +27,7 @@ DEPLOYABLE_SETTINGS = {
     "stt": {"model": "stt-model"},
     "tts": {"model": "tts-model"},
     "timezone": "Europe/Warsaw",
+    "dashboard": {"token": "test-token"},
 }
 
 
@@ -46,6 +47,7 @@ def normalized_rows(out: str) -> set[str]:
         (["--debug", "local", "--text"], "local", True, True),
         (["config"], "config", False, False),
         (["default-config"], "default-config", False, False),
+        (["dashboard"], "dashboard", False, False),
     ],
 )
 def test_parse_args(
@@ -86,16 +88,14 @@ def test_the_wake_record_commands_default_the_max_take_limit(
             True,
             {
                 "host": ShellHost("pollen@reachy-mini.local"),
-                "dashboard_endpoint": None,
                 "project_root": Path(),
             },
         ),
         (
-            ["ricky", "deploy", "--local", "--dashboard-endpoint", "http://dashboard.local:4318"],
+            ["ricky", "deploy", "--local"],
             True,
             {
                 "host": ShellHost(),
-                "dashboard_endpoint": "http://dashboard.local:4318",
                 "project_root": Path(),
             },
         ),
@@ -112,7 +112,6 @@ def test_the_wake_record_commands_default_the_max_take_limit(
             False,
             {
                 "host": ShellHost("pollen@reachy.local"),
-                "dashboard_endpoint": None,
                 "project_root": Path("/src/ricky"),
             },
         ),
@@ -162,9 +161,94 @@ def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
         "host": ShellHost(),
         "config": None,
         "overridden": frozenset(),
-        "dashboard_endpoint": None,
         "project_root": Path(),
     }
+
+
+def test_the_deploy_command_creates_and_ships_a_missing_dashboard_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = {key: value for key, value in DEPLOYABLE_SETTINGS.items() if key != "dashboard"}
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    captured: dict[str, object] = {}
+    # The real deploy runs ssh and sudo against a robot.
+    monkeypatch.setattr(
+        "ricky.main.deploy", lambda host, **kwargs: captured.update(host=host, **kwargs) or []
+    )
+    monkeypatch.setattr(sys, "argv", ["ricky", "deploy", "--local"])
+
+    main()
+
+    token = open_config_store().current.dashboard.token
+    assert token
+    assert captured == {
+        "host": ShellHost(),
+        "config": Config.model_validate({**settings, "dashboard": {"token": token}}),
+        "overridden": frozenset({"timezone"}),
+        "project_root": Path(),
+    }
+
+
+def test_the_dashboard_command_shows_a_new_token_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", "dashboard", "--show-token"])
+
+    main()
+    first = capsys.readouterr().out
+    main()
+    second = capsys.readouterr().out
+
+    token = open_config_store().current.dashboard.token
+    assert (first, second) == (f"{token}\n", f"{token}\n")
+
+
+def test_the_dashboard_command_rotates_the_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    open_config_store().apply({"dashboard.token": "old-token"})
+    monkeypatch.setattr(sys, "argv", ["ricky", "dashboard", "--rotate-token"])
+
+    main()
+
+    token = open_config_store().current.dashboard.token
+    assert token != "old-token"
+    assert capsys.readouterr().out == f"{token}\n"
+
+
+def test_the_dashboard_command_refuses_to_rotate_a_token_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RICKY_DASHBOARD_TOKEN", "from-env")
+    monkeypatch.setattr(sys, "argv", ["ricky", "dashboard", "--rotate-token"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == "RICKY_DASHBOARD_TOKEN sets the token; unset it before rotating"
+
+
+def test_the_dashboard_command_takes_one_token_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", "dashboard", "--show-token", "--rotate-token"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == 2
+    assert not settings_path().exists()
+
+
+def test_the_dashboard_command_exits_cleanly_when_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    open_config_store().apply({"dashboard.enabled": False})
+    monkeypatch.setattr(sys, "argv", ["ricky", "dashboard"])
+
+    main()
+
+    assert open_config_store().current.dashboard.token == ""
 
 
 def test_the_deploy_command_rejects_a_target_that_looks_like_an_option(
@@ -276,14 +360,25 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "speech_volume_boost": 2.0,
             "speech_speed": 1.0,
             "preroll_seconds": 0.6,
-            "silence_seconds": 0.8,
-            "barge_in_seconds": 0.4,
+            "silence_seconds": 1.0,
+            "barge_in_seconds": 1.0,
             "max_utterance_seconds": 30.0,
         },
         "telemetry": {
             "service_name": "ricky",
+            "local_storage": True,
             "sample_ratio": 1.0,
             "exporters": [],
+        },
+        "dashboard": {
+            "enabled": True,
+            "host": "0.0.0.0",
+            "port": 8080,
+            "http_port": 80,
+            "robot_name": "Ricky",
+            "token": "",
+            "cert": None,
+            "key": None,
         },
     }
 

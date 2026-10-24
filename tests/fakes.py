@@ -190,9 +190,14 @@ class FakeWakeDetector(WakeDetector):
 
 # The real robot is reached with ssh and sudo.
 class FakeRobotHost:
-    def __init__(self, *, client_address: str = "192.168.1.14", dashboard_up: bool = True) -> None:
-        self.client_address = client_address
-        self.dashboard_up = dashboard_up
+    def __init__(
+        self,
+        *,
+        settings: str | None = None,
+        addresses: str | None = "192.168.1.42 ",
+    ) -> None:
+        self.settings = settings
+        self.addresses = addresses
         self.captures: list[list[str]] = []
         self.runs: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
         self.interactive: list[list[str]] = []
@@ -214,15 +219,14 @@ class FakeRobotHost:
     def capture(self, command: Sequence[str]) -> str:
         self.captures.append(list(command))
         match command[0]:
-            case "uname":
-                return "aarch64\n"
-            case "curl" if not self.dashboard_up:
-                raise RemoteError("command failed (7): curl")
+            case "hostname":
+                if self.addresses is None:
+                    raise RemoteError("command failed (1): hostname")
+                return f"{self.addresses}\n"
+            case "sh" if "settings.json" in command[-1]:
+                return self.settings or ""
             case _:
                 return ""
-
-    def find_client_address(self) -> str:
-        return self.client_address
 
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
         self.writes[destination] = (content, mode, owner)

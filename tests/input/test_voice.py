@@ -1,7 +1,9 @@
 import asyncio
+import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from unittest.mock import ANY
 
 import pytest
 from opentelemetry.trace import SpanKind, StatusCode
@@ -530,6 +532,30 @@ async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> 
     assert transcription.parent == utterance.context
 
 
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(ConversationState.IDLE, id="wake-sentence"),
+        pytest.param(ConversationState.LISTENING, id="recording"),
+    ],
+)
+async def test_an_utterance_records_its_duration_and_end_of_speech(
+    state: ConversationState, otel: RecordedTelemetry
+) -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"], state=state)
+    before = time.time_ns()
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    after = time.time_ns()
+    [utterance] = spans_named(otel, "utterance")
+    attributes = dict(utterance.attributes or {})
+    end_ns = attributes.pop("ricky.utterance.end_ns")
+    assert attributes == {"ricky.utterance.duration": 0.256}
+    assert isinstance(end_ns, int)
+    assert before <= end_ns <= after
+
+
 async def test_the_recording_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:
     harness = build(
         frames=[speech_frame()] * 3, transcripts=["go on"], state=ConversationState.LISTENING
@@ -625,13 +651,14 @@ async def test_a_transcription_open_at_shutdown_ends_its_span(
 
 
 @pytest.mark.parametrize(
-    ("frames", "motion", "conversation", "message"),
+    ("frames", "motion", "conversation", "message", "attributes"),
     [
         pytest.param(
             [speech_frame(), speech_frame(doa=Doa(angle=1.5, head_yaw=0.0, measured_at=0.0))],
             StuckMotionDevice(),
             FakeConversation(ConversationState.LISTENING),
             "motion stuck",
+            {"error.type": "RuntimeError"},
             id="on-a-direction",
         ),
         pytest.param(
@@ -639,6 +666,7 @@ async def test_a_transcription_open_at_shutdown_ends_its_span(
             FakeMotionDevice(),
             ExpiredConversation(ConversationState.LISTENING),
             "session expired",
+            {"error.type": "RuntimeError"},
             id="on-a-recording-frame",
         ),
         pytest.param(
@@ -646,6 +674,11 @@ async def test_a_transcription_open_at_shutdown_ends_its_span(
             FakeMotionDevice(),
             RejectingConversation(ConversationState.LISTENING),
             "submission rejected",
+            {
+                "error.type": "RuntimeError",
+                "ricky.utterance.duration": 0.256,
+                "ricky.utterance.end_ns": ANY,
+            },
             id="on-submit",
         ),
     ],
@@ -655,6 +688,7 @@ async def test_a_failure_while_recording_fails_the_utterance(
     motion: FakeMotionDevice,
     conversation: FakeConversation,
     message: str,
+    attributes: dict[str, object],
     otel: RecordedTelemetry,
 ) -> None:
     harness = build(frames=frames, transcripts=["hello"], motion=motion, conversation=conversation)
@@ -663,7 +697,7 @@ async def test_a_failure_while_recording_fails_the_utterance(
         await harness.voice.run()
 
     [utterance] = spans_named(otel, "utterance")
-    assert dict(utterance.attributes or {}) == {"error.type": "RuntimeError"}
+    assert dict(utterance.attributes or {}) == attributes
     assert utterance.status.status_code is StatusCode.ERROR
     assert utterance.status.description == message
     assert [event.name for event in utterance.events] == ["exception"]

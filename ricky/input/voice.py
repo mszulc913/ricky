@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 
@@ -9,7 +10,7 @@ from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, AudioFrame, Doa, MotionDevice
-from ricky.tracing import fail_span
+from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_span
 from ricky.voice.segmenter import Segmenter, Utterance
 from ricky.voice.stt import SpeechToText
 from ricky.voice.vad import VAD
@@ -106,7 +107,7 @@ class VoiceInput(Input):
                     "utterance too long, stopping recording", duration=utterance.duration
                 )
             logger.debug("recording stopped", duration=utterance.duration)
-            with recording.ending():
+            with recording.ending(utterance):
                 if recording.awaiting_sentence:
                     logger.debug("no sentence after the wake word")
                     return
@@ -130,14 +131,20 @@ class VoiceInput(Input):
 
 class _Recording:
     def __init__(self, *, awaiting_sentence: bool = False) -> None:
-        self._span = tracer.start_span("utterance", kind=SpanKind.PRODUCER)
+        self._span = tracer.start_span(UTTERANCE, kind=SpanKind.PRODUCER)
         self.awaiting_sentence = awaiting_sentence
 
     def use_span(self) -> AbstractContextManager[Span]:
         return trace.use_span(self._span, record_exception=False, set_status_on_exception=False)
 
     @contextmanager
-    def ending(self) -> Iterator[None]:
+    def ending(self, utterance: Utterance) -> Iterator[None]:
+        self._span.set_attributes(
+            {
+                UTTERANCE_DURATION: utterance.duration,
+                UTTERANCE_END_NS: time.time_ns(),
+            }
+        )
         try:
             yield
         except BaseException as error:
@@ -157,5 +164,5 @@ def _utterance_span(utterance: Utterance | None) -> Iterator[None]:
         yield
         return
     recording = _Recording()
-    with recording.use_span(), recording.ending():
+    with recording.use_span(), recording.ending(utterance):
         yield

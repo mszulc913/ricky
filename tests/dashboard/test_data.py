@@ -1,0 +1,328 @@
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ricky.config import Config, telemetry_path
+from ricky.dashboard import data
+from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionMetadata
+from ricky.llm.types import Message, Text, Usage
+from ricky.span_store import Span, SpanStore
+
+SYSTEM = Message(role="system", content=[Text(content="You are Ricky.")])
+
+USER = Message(role="user", content=[Text(content="What is the weather?")])
+ASSISTANT = Message(role="assistant", content=[Text(content="Cool and wet.")])
+USAGE = Usage(
+    prompt_tokens=100,
+    cache_write_tokens=10,
+    cache_read_tokens=60,
+    completion_tokens=20,
+    cost=0.01,
+    model="model-a",
+)
+
+
+async def stored_session(config: Config, entries: list[MessageEntry]) -> SessionMetadata:
+    store = JsonlSessionStore(config.session_store.root)
+    metadata = await store.create_session("Weather", trace_id="a" * 32)
+    await store.append(metadata.id, entries)
+    return metadata
+
+
+def transcript(start: datetime) -> list[MessageEntry]:
+    return [
+        MessageEntry(message=SYSTEM, timestamp=start),
+        MessageEntry(message=USER, timestamp=start),
+        MessageEntry(
+            message=ASSISTANT,
+            usage=USAGE,
+            timestamp=start + timedelta(seconds=3),
+        ),
+    ]
+
+
+async def test_sessions_are_listed_with_their_usage() -> None:
+    config = Config()
+    metadata = await stored_session(config, transcript(datetime.now(UTC)))
+
+    rows = await data.sessions(config)
+
+    assert rows == [
+        {
+            "id": str(metadata.id),
+            "name": "Weather",
+            "timestamp": metadata.timestamp.isoformat(),
+            "trace_id": "a" * 32,
+            "turns": 1,
+            "tokens": 120,
+            "duration": 3.0,
+            "live": True,
+        }
+    ]
+
+
+async def test_a_quiet_session_is_not_live() -> None:
+    config = Config()
+    await stored_session(config, transcript(datetime.now(UTC) - timedelta(minutes=5)))
+
+    [row] = await data.sessions(config)
+
+    assert row["live"] is False
+
+
+@pytest.mark.parametrize(
+    ("search", "found"),
+    [
+        pytest.param("weath", True, id="name"),
+        pytest.param("wet", True, id="message-text"),
+        pytest.param("COOL", True, id="case-insensitive"),
+        pytest.param("ricky", False, id="system-prompt-is-not-searched"),
+        pytest.param("missing", False, id="missing"),
+    ],
+)
+async def test_sessions_are_filtered_by_name_and_message_text(search: str, found: bool) -> None:
+    config = Config()
+    metadata = await stored_session(config, transcript(datetime.now(UTC)))
+
+    rows = await data.sessions(config, search)
+
+    assert [row["id"] for row in rows] == ([str(metadata.id)] if found else [])
+
+
+async def test_turns_are_counted_once_per_trace() -> None:
+    config = Config()
+    note = Message(role="user", content=[Text(content="The user interrupted you here.")])
+    await stored_session(
+        config,
+        [
+            MessageEntry(message=USER, trace_id="a" * 32),
+            MessageEntry(message=ASSISTANT, trace_id="a" * 32),
+            MessageEntry(message=note, trace_id="a" * 32),
+            MessageEntry(message=USER, trace_id="b" * 32),
+        ],
+    )
+
+    [row] = await data.sessions(config)
+
+    assert row["turns"] == 2
+
+
+async def test_a_session_detail_contains_the_transcript() -> None:
+    config = Config()
+    entries = transcript(datetime.now(UTC))
+    metadata = await stored_session(config, entries)
+
+    detail = await data.session_detail(config, str(metadata.id))
+
+    assert detail == {
+        "id": str(metadata.id),
+        "name": "Weather",
+        "timestamp": metadata.timestamp.isoformat(),
+        "trace_id": "a" * 32,
+        "entries": [
+            {
+                "id": str(entries[1].id),
+                "timestamp": entries[1].timestamp.isoformat(),
+                "role": "user",
+                "model": None,
+                "trace_id": None,
+                "tool_call_id": None,
+                "blocks": [{"content": "What is the weather?", "type": "text"}],
+                "text": "What is the weather?",
+                "usage": None,
+            },
+            {
+                "id": str(entries[2].id),
+                "timestamp": entries[2].timestamp.isoformat(),
+                "role": "assistant",
+                "model": "model-a",
+                "trace_id": None,
+                "tool_call_id": None,
+                "blocks": [{"content": "Cool and wet.", "type": "text"}],
+                "text": "Cool and wet.",
+                "usage": {
+                    "prompt_tokens": 100,
+                    "cache_write_tokens": 10,
+                    "cache_read_tokens": 60,
+                    "completion_tokens": 20,
+                    "cost": 0.01,
+                    "model": "model-a",
+                },
+            },
+        ],
+        "system_prompt": "You are Ricky.",
+        "usage": {
+            "input": 100,
+            "output": 20,
+            "cache_read": 60,
+            "cache_write": 10,
+            "cost": 0.01,
+            "total": 120,
+        },
+        "turns": [],
+    }
+
+
+async def test_a_broken_session_file_is_left_out_of_the_list() -> None:
+    config = Config()
+    kept = await stored_session(config, transcript(datetime.now(UTC)))
+    broken = await stored_session(config, transcript(datetime.now(UTC)))
+    store = JsonlSessionStore(config.session_store.root)
+    store.session_path(broken.id).write_text("{not json\n", encoding="utf-8")
+
+    rows = await data.sessions(config)
+
+    assert [row["id"] for row in rows] == [str(kept.id)]
+
+
+async def test_a_session_detail_lists_the_turns_of_its_traces_once() -> None:
+    config = Config()
+    start = datetime.now(UTC)
+    metadata = await stored_session(
+        config,
+        [
+            MessageEntry(message=USER, timestamp=start, trace_id="b" * 32),
+            MessageEntry(message=ASSISTANT, timestamp=start, trace_id="b" * 32),
+        ],
+    )
+    store = SpanStore(telemetry_path())
+    store.write(
+        [
+            Span("b" * 32, "1" * 16, "turn", 1_000, 2_000, attributes={"ricky.turn.request": "hi"}),
+            Span("c" * 32, "2" * 16, "turn", 3_000, 4_000),
+        ]
+    )
+    store.close()
+
+    detail = await data.session_detail(config, str(metadata.id))
+
+    assert detail is not None
+    assert detail["turns"] == [
+        {
+            "trace_id": "b" * 32,
+            "request": "hi",
+            "started": 1_000,
+            "status": "unset",
+            "response_ms": None,
+            "stages": [],
+            "timeline": None,
+            "model": None,
+            "ttft_ms": None,
+            "tokens_per_second": None,
+            "tokens": None,
+            "speech_seconds": None,
+        }
+    ]
+
+
+async def test_an_unknown_session_is_not_found() -> None:
+    assert await data.session_detail(Config(), "00000000-0000-0000-0000-000000000000") is None
+
+
+def test_memory_reads_the_pinned_file_and_notes() -> None:
+    config = Config()
+    root = Path(config.memory.root)
+    (root / "notes").mkdir(parents=True)
+    (root / "pinned.md").write_text("Always be kind.", encoding="utf-8")
+    (root / "notes" / "pixel.md").write_text("The dog is Pixel.", encoding="utf-8")
+
+    result = data.memory(config)
+
+    assert result == {
+        "pinned": "Always be kind.",
+        "pinned_modified": (root / "pinned.md").stat().st_mtime,
+        "notes_path": str(root / "notes"),
+        "notes": [
+            {
+                "topic": "pixel",
+                "content": "The dog is Pixel.",
+                "modified": (root / "notes" / "pixel.md").stat().st_mtime,
+            }
+        ],
+    }
+
+
+def test_an_empty_memory_has_no_pinned_text_and_no_notes() -> None:
+    config = Config()
+
+    result = data.memory(config)
+
+    assert result == {
+        "pinned": "",
+        "pinned_modified": None,
+        "notes_path": str(Path(config.memory.root) / "notes"),
+        "notes": [],
+    }
+
+
+def test_an_unreadable_note_is_marked() -> None:
+    config = Config()
+    notes = Path(config.memory.root) / "notes"
+    notes.mkdir(parents=True)
+    (notes / "binary.md").write_bytes(b"\xff\xfe")
+
+    result = data.memory(config)
+
+    assert result["notes"] == [
+        {
+            "topic": "binary",
+            "content": "<unreadable>",
+            "modified": (notes / "binary.md").stat().st_mtime,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "settings", "shown"),
+    [
+        pytest.param(
+            "dashboard.token", {"dashboard": {"token": "secret-token"}}, "<set>", id="set"
+        ),
+        pytest.param("api.key", {}, "<empty>", id="empty"),
+    ],
+)
+def test_settings_mask_secrets(path: str, settings: dict[str, object], shown: str) -> None:
+    config = Config.model_validate(settings)
+
+    options = {option["path"]: option for option in data.settings(config)}
+
+    assert options[path]["value"] == shown
+
+
+@pytest.mark.parametrize(
+    ("path", "settings", "shown"),
+    [
+        pytest.param("log_level", {}, {"type": "choice", "value": "info"}, id="choice"),
+        pytest.param(
+            "timezone",
+            {"timezone": "Europe/Warsaw"},
+            {"type": "timezone", "value": "Europe/Warsaw"},
+            id="timezone",
+        ),
+        pytest.param(
+            "wake.phrases",
+            {"wake": {"phrases": ["hey ricky"]}},
+            {"type": "list", "value": ["hey ricky"]},
+            id="list",
+        ),
+        pytest.param(
+            "dashboard.cert",
+            {"dashboard": {"cert": "/etc/ricky.crt", "key": "/etc/ricky.key"}},
+            {"type": "path?", "value": "/etc/ricky.crt"},
+            id="optional-path",
+        ),
+        pytest.param("dashboard.cert", {}, {"type": "path?", "value": None}, id="unset-path"),
+        pytest.param("dashboard.port", {}, {"type": "int", "value": 8080}, id="int"),
+        pytest.param("dashboard.enabled", {}, {"type": "bool", "value": True}, id="bool"),
+        pytest.param("voice.speech_speed", {}, {"type": "float", "value": 1.0}, id="float"),
+    ],
+)
+def test_settings_label_types_and_show_json_values(
+    path: str, settings: dict[str, object], shown: dict[str, object]
+) -> None:
+    config = Config.model_validate(settings)
+
+    options = {option["path"]: option for option in data.settings(config)}
+
+    assert {"type": options[path]["type"], "value": options[path]["value"]} == shown

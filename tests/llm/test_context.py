@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from opentelemetry import trace
 
 from ricky.llm.context import AgentContext, UrlAllowlist
 from ricky.llm.prompt import SYSTEM_PROMPT, FileSection, StaticSection
@@ -284,6 +285,37 @@ async def test_nothing_is_stored_before_the_first_message(tmp_path: Path) -> Non
     assert await store.list_sessions() == []
 
 
+async def test_the_stored_session_records_the_current_trace_id(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], storage=store)
+
+    with trace.get_tracer(__name__).start_as_current_span("turn") as span:
+        await context.add_message(USER_MESSAGE)
+    [metadata] = await store.list_sessions()
+
+    assert metadata.trace_id == f"{span.get_span_context().trace_id:032x}"
+
+
+async def test_every_stored_message_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), storage=store)
+    tracer = trace.get_tracer(__name__)
+
+    with tracer.start_as_current_span("turn") as first:
+        await context.add_message(USER_MESSAGE)
+    with tracer.start_as_current_span("turn") as second:
+        await context.add_message(ASSISTANT_MESSAGE)
+    await context.add_message(ASSISTANT_MESSAGE)
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [entry.trace_id for entry in session.entries] == [
+        f"{first.get_span_context().trace_id:032x}",
+        f"{second.get_span_context().trace_id:032x}",
+        None,
+    ]
+
+
 async def test_the_stored_session_is_named_after_the_first_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), storage=store)
@@ -320,6 +352,22 @@ async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
     session = await store.get_session(metadata.id)
 
     assert [entry.message for entry in session.entries] == [USER_MESSAGE, ASSISTANT_MESSAGE]
+
+
+async def test_the_system_prompt_is_stored_before_the_first_message(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], storage=store)
+
+    await context.add_message(USER_MESSAGE)
+    await context.add_message(ASSISTANT_MESSAGE)
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [entry.message for entry in session.entries] == [
+        SYSTEM_MESSAGE,
+        USER_MESSAGE,
+        ASSISTANT_MESSAGE,
+    ]
 
 
 async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
@@ -365,4 +413,4 @@ async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
-    assert [entry.message for entry in session.entries] == [USER_MESSAGE]
+    assert [entry.message for entry in session.entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
