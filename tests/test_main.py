@@ -361,7 +361,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "speech_speed": 1.0,
             "preroll_seconds": 0.6,
             "silence_seconds": 1.0,
-            "barge_in_seconds": 1.0,
+            "barge_in_seconds": 0.3,
             "max_utterance_seconds": 30.0,
         },
         "telemetry": {

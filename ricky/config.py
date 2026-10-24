@@ -337,10 +337,11 @@ class VoiceConfig(_Model):
         description="Seconds of silence that end an utterance.",
     )
     barge_in_seconds: float = Field(
-        default=1.0,
+        default=0.3,
         ge=0,
         description=(
-            "Seconds of continuous speech needed to interrupt the assistant while it responds."
+            "Seconds of speech in the current utterance needed to interrupt the assistant "
+            "while it responds; pauses shorter than silence_seconds do not reset it."
         ),
     )
     max_utterance_seconds: float = Field(
