@@ -364,6 +364,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "barge_in_seconds": 1.0,
             "max_utterance_seconds": 30.0,
         },
+        "alerts": {"enabled": True},
         "telemetry": {
             "service_name": "ricky",
             "local_storage": True,

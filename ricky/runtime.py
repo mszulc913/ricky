@@ -1,7 +1,9 @@
 import asyncio
-from collections.abc import AsyncIterable, Awaitable, Callable
-from contextlib import AsyncExitStack, suppress
+import signal
+from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
+from contextlib import AsyncExitStack, contextmanager, suppress
 
+from ricky.alerts import Alerts
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import ConfigStore, check_config
 from ricky.integrations.web.fetch import PageFetcher
@@ -37,6 +39,7 @@ async def serve(
         stack.enter_context(telemetry(config_store.current.telemetry))
         motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
+        alerts = Alerts(audio_device, config_store.alerts)
 
         assistant = build_assistant(
             config_store=config_store,
@@ -46,25 +49,52 @@ async def serve(
             search=_build_search(config_store),
             voice_io=await _build_voice_io(stack, config_store, audio_device),
             lines=None if lines is None else lines(),
+            alerts=alerts,
         )
-        await _run(assistant, stopped)
+        alerts.online()
+        stop_event = asyncio.Event()
+        stack.enter_context(_stop_signals(stop_event))
+        await _run(assistant, stop_event, stopped)
+        # an exception above skips the farewell: only a planned stop says goodbye
+        alerts.offline()
+        if audio_device is not None:
+            await audio_device.wait_until_drained()
 
 
-async def _run(assistant: Assistant, stopped: Callable[[], Awaitable[None]] | None) -> None:
+async def _run(
+    assistant: Assistant, stop_event: asyncio.Event, stopped: Callable[[], Awaitable[None]] | None
+) -> None:
     runner = asyncio.create_task(assistant.run())
-    if stopped is None:
-        await runner
-        return
+    watchers = [asyncio.ensure_future(stop_event.wait())]
+    if stopped is not None:
+        watchers.append(asyncio.ensure_future(stopped()))
+    await asyncio.wait({runner, *watchers}, return_when=asyncio.FIRST_COMPLETED)
 
-    watcher = asyncio.ensure_future(stopped())
-    await asyncio.wait((runner, watcher), return_when=asyncio.FIRST_COMPLETED)
-
-    watcher.cancel()
+    for watcher in watchers:
+        watcher.cancel()
     runner.cancel()
-    with suppress(asyncio.CancelledError):
-        await watcher
+    for watcher in watchers:
+        with suppress(asyncio.CancelledError):
+            await watcher
     with suppress(asyncio.CancelledError):
         await runner
+
+
+@contextmanager
+def _stop_signals(stop_event: asyncio.Event) -> Iterator[None]:
+    loop = asyncio.get_running_loop()
+    installed: list[signal.Signals] = []
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(signum, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            continue
+        installed.append(signum)
+    try:
+        yield
+    finally:
+        for signum in installed:
+            loop.remove_signal_handler(signum)
 
 
 async def _build_voice_io(

@@ -18,7 +18,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
 from ricky.robot import Activity
-from tests.fakes import FakeCompletion, FakeMotionDevice
+from tests.fakes import FakeCompletion, FakeMotionDevice, FakeNotifier
 from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
 
 TIMEOUT = 0.05
@@ -102,6 +102,7 @@ class Harness:
     context: AgentContext
     renderer: FakeRenderer
     motion: FakeMotionDevice
+    notifier: FakeNotifier
     config_store: ConfigStore
 
 
@@ -117,6 +118,7 @@ def build(
     context = AgentContext(sections=(), storage=storage)
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
+    notifier = FakeNotifier()
     config_store = build_config_store(
         conversation=ConversationConfig(timeout=timeout, turn_grace=grace)
     )
@@ -126,8 +128,9 @@ def build(
         renderer,
         motion,
         config=config_store.conversation,
+        alerts=notifier,
     )
-    return Harness(conversation, agent, context, renderer, motion, config_store)
+    return Harness(conversation, agent, context, renderer, motion, notifier, config_store)
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -465,6 +468,7 @@ async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
     await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
     assert harness.motion.awake
+    assert harness.notifier.sounded == ["error"]
 
     harness.renderer.failure = None
     harness.conversation.submit("again")
@@ -499,6 +503,17 @@ async def test_a_refused_request_is_logged_as_its_message_alone(failure: Excepti
             "error": "OpenRouterCompletion request failed: status 400",
         }
     ]
+
+    await harness.conversation.aclose()
+
+
+async def test_a_successful_turn_sounds_nothing() -> None:
+    harness = build([[TextDelta(content="hi")]])
+
+    harness.conversation.submit("hello")
+    await harness.conversation.wait_until_responded()
+
+    assert harness.notifier.sounded == []
 
     await harness.conversation.aclose()
 
@@ -633,7 +648,12 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
     agent = Agent(completion, context, [], max_iterations=1, tool_timeout=60.0)
     renderer = StallingRenderer()
     conversation = Conversation(
-        agent, context, renderer, FakeMotionDevice(), config=build_config_store().conversation
+        agent,
+        context,
+        renderer,
+        FakeMotionDevice(),
+        config=build_config_store().conversation,
+        alerts=FakeNotifier(),
     )
 
     conversation.submit("hello")
