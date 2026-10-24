@@ -28,7 +28,7 @@ from ricky.llm.tools import (
     WebFetch,
     WebSearch,
 )
-from ricky.memory import Notes, PinnedMemory
+from ricky.memory import Memory, Notes
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -75,13 +75,13 @@ def build_assistant(
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
     config = config_store.current
-    pinned_memory = PinnedMemory(config.memory.root)
+    memory = Memory(config.memory.root)
     notes = Notes(config.memory.root, config_store.timezone)
     context = AgentContext(
         sections=[
             StaticSection(SYSTEM_PROMPT),
             FileSection(config.persona.path),
-            pinned_memory,
+            memory,
             notes,
         ],
         storage=JsonlSessionStore(config.session_store.root),
@@ -96,7 +96,7 @@ def build_assistant(
             CurrentTime(config_store.timezone),
             ShowSettings(config_store),
             ChangeSetting(config_store),
-            *pinned_memory.tools,
+            *memory.tools,
             *notes.tools,
             Sleep(),
         ],
