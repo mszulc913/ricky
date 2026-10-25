@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -28,6 +29,16 @@ Always respond in English, no matter what.
 """
 
 
+_EMOTION_TAGS_SECTION = """\
+<emotion>
+You can change how your voice sounds with emotion tags. Put a tag directly before the \
+words it applies to, with no space between the tag and the words; the voice model reads \
+it as direction and does not speak it aloud. For example: `{example}` Use only these \
+tags: {tags}. Use a tag only where the emotion fits. You can use more than one tag in one \
+turn, but not more than one per sentence.
+</emotion>"""
+
+
 class PromptSection(Protocol):
     async def render(self) -> str: ...
 
@@ -38,6 +49,17 @@ class StaticSection:
 
     async def render(self) -> str:
         return self._text
+
+
+class EmotionTagsSection:
+    def __init__(self, tags: Sequence[str]) -> None:
+        self._tags = tags
+
+    async def render(self) -> str:
+        if not self._tags:
+            return ""
+        example = f"{self._tags[0]}Good morning."
+        return _EMOTION_TAGS_SECTION.format(tags=", ".join(self._tags), example=example)
 
 
 class FileSection:

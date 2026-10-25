@@ -146,6 +146,7 @@ def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
                 config.api.key,
                 tts.openrouter.voice,
                 tts.openrouter.model,
+                tts.openrouter.response_format,
                 audio.playback_rate,
                 base_url=config.api.url,
             )

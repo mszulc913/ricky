@@ -66,6 +66,14 @@ def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(cleaned))
 
 
+def _split_tags(raw: str | Sequence[str]) -> tuple[str, ...]:
+    tags = raw.split(",") if isinstance(raw, str) else raw
+    try:
+        return tuple(tag.strip() for tag in tags if tag.strip())
+    except (AttributeError, TypeError) as e:
+        raise ValueError(f"invalid tag list: {raw!r}") from e
+
+
 def _xdg_root(env_var: str, default: str) -> Path:
     return Path(os.environ.get(env_var) or Path.home() / default)
 
@@ -108,6 +116,7 @@ def _autodetect(raw: object) -> object:
 
 
 PhraseList = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
+TagList = Annotated[tuple[str, ...], BeforeValidator(_split_tags)]
 Timezone = Annotated[ZoneInfo, BeforeValidator(_autodetect)]
 
 
@@ -203,8 +212,11 @@ class PiperTtsConfig(_Model):
     voice: Annotated[
         str, Required(voice_only=True, when=("tts.provider", "piper")), ModelVisible()
     ] = Field(
-        default="en_US-ryan-low",
-        description="Piper voice: a rhasspy/piper-voices name or a path to a local .onnx file.",
+        default="",
+        description=(
+            "Piper voice: a rhasspy/piper-voices name such as en_US-lessac-low, "
+            "or a path to a local .onnx file."
+        ),
     )
     threads: Annotated[int, ModelVisible()] = Field(
         default=2,
@@ -221,12 +233,21 @@ class OpenRouterTtsConfig(_Model):
     model: Annotated[
         str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
     ] = Field(
-        default="mistralai/voxtral-mini-tts-2603",
-        description="Text-to-speech model identifier.",
+        default="",
+        description="Text-to-speech model identifier, for example mistralai/voxtral-mini-tts-3-0.",
     )
-    voice: Annotated[str, ModelVisible()] = Field(
-        default="en_paul_neutral",
-        description="Voice used by the text-to-speech model.",
+    voice: Annotated[
+        str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
+    ] = Field(
+        default="",
+        description="Voice used by the text-to-speech model, for example en_paul_neutral.",
+    )
+    response_format: Annotated[Literal["pcm", "mp3"], ModelVisible()] = Field(
+        default="pcm",
+        description=(
+            "Audio format requested from the provider: pcm is uncompressed and keeps full "
+            "quality, mp3 is smaller. Some models accept only one of them."
+        ),
     )
 
 
@@ -259,11 +280,20 @@ class TtsConfig(_Model):
         ),
     )
     sentence_pause_seconds: Annotated[float, ModelVisible(editable=True)] = Field(
-        default=0.4,
+        default=0.0,
         ge=0,
         le=2.0,
         allow_inf_nan=False,
         description="Seconds of silence between spoken sentences; speed does not change it.",
+    )
+    emotion_tags: TagList = Field(
+        default=(),
+        description=(
+            "Emotion tags the voice model may use inline, written exactly as it expects "
+            "them, given as a JSON list or a comma-separated string. Ricky lists them in "
+            "the system prompt of an OpenRouter voice session; empty tells the model "
+            "nothing about tags."
+        ),
     )
 
     @model_validator(mode="before")

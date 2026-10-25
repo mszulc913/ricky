@@ -22,7 +22,6 @@ from tests.helpers import (
 
 FIRST = "The first sentence is here."
 SECOND = "And the second one follows."
-PAUSE_SAMPLES = round(TtsConfig().sentence_pause_seconds * SAMPLE_RATE)
 
 
 class FailingTextToSpeech(FakeTextToSpeech):
@@ -81,6 +80,23 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
     assert np.array_equal(audio.played, [np.full(len(FIRST), amplitude, dtype=np.float32)])
 
 
+async def test_the_volume_gain_stays_constant_across_a_turn() -> None:
+    tts = FakeTextToSpeech(samples_per_char=1, amplitudes=(0.5, 0.1))
+    audio = FakeAudioDevice()
+    config_store = build_config_store(tts=TtsConfig(volume_boost=4.0))
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
+
+    await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+
+    assert np.array_equal(
+        audio.played,
+        [
+            np.full(len(FIRST), 1.0, dtype=np.float32),
+            np.full(len(SECOND), 0.2, dtype=np.float32),
+        ],
+    )
+
+
 async def test_an_applied_edit_reaches_a_running_renderer() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
     config_store = build_config_store(tts=TtsConfig(volume_boost=1.0))
@@ -101,7 +117,7 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
     await speech_renderer(tts, audio).render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
     assert tts.synthesized == [FIRST, SECOND]
-    assert [len(pcm) for pcm in audio.played] == [len(FIRST), PAUSE_SAMPLES + len(SECOND)]
+    assert [len(pcm) for pcm in audio.played] == [len(FIRST), len(SECOND)]
 
 
 @pytest.mark.parametrize(

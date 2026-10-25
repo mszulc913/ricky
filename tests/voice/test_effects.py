@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from ricky.robot import PCM, Audio, AudioFrame, Doa
-from ricky.voice.effects import apply_effects
+from ricky.voice.effects import apply_effects, volume_gain
 
 SAMPLE_RATE = 16_000
 LOW_HZ = 440.0
@@ -34,7 +34,7 @@ def test_the_speed_changes_the_duration_but_keeps_each_pitch_in_place(
 ) -> None:
     speech = Audio(pcm=rising_tones(sample_rate), sample_rate=sample_rate)
 
-    shaped = apply_effects(speech, speed=speed, volume_boost=1.0)
+    shaped = apply_effects(speech, speed=speed, gain=1.0)
 
     half = len(shaped.pcm) // 2
     margin = round(BOUNDARY_MARGIN_SECONDS * sample_rate)
@@ -54,7 +54,7 @@ def test_the_speed_changes_the_duration_but_keeps_each_pitch_in_place(
 def test_the_stretched_duration_scales_a_short_input(speed: float, samples: int) -> None:
     speech = Audio(pcm=np.full(samples, 0.1, dtype=np.float32), sample_rate=SAMPLE_RATE)
 
-    shaped = apply_effects(speech, speed=speed, volume_boost=1.0)
+    shaped = apply_effects(speech, speed=speed, gain=1.0)
 
     assert shaped.sample_rate == SAMPLE_RATE
     assert len(shaped.pcm) == round(samples / speed)
@@ -65,7 +65,7 @@ def test_the_stretched_duration_scales_a_short_input(speed: float, samples: int)
 def test_a_steady_level_stays_steady_when_stretched(speed: float) -> None:
     speech = Audio(pcm=np.full(SAMPLE_RATE, 0.1, dtype=np.float32), sample_rate=SAMPLE_RATE)
 
-    shaped = apply_effects(speech, speed=speed, volume_boost=1.0)
+    shaped = apply_effects(speech, speed=speed, gain=1.0)
 
     assert shaped.sample_rate == SAMPLE_RATE
     assert shaped.pcm == pytest.approx(np.full(round(SAMPLE_RATE / speed), 0.1), abs=1e-6)
@@ -75,7 +75,7 @@ def test_no_effects_leave_the_speech_unchanged() -> None:
     doa = Doa(angle=1.2, head_yaw=0.0, measured_at=0.0)
     speech = AudioFrame(pcm=rising_tones(SAMPLE_RATE), sample_rate=SAMPLE_RATE, doa=doa)
 
-    shaped = apply_effects(speech, speed=1.0, volume_boost=1.0)
+    shaped = apply_effects(speech, speed=1.0, gain=1.0)
 
     assert type(shaped) is AudioFrame
     assert shaped.sample_rate == SAMPLE_RATE
@@ -94,15 +94,23 @@ def test_no_effects_leave_the_speech_unchanged() -> None:
 def test_the_volume_boost_never_clips(boost: float, gain: float) -> None:
     speech = Audio(pcm=rising_tones(SAMPLE_RATE), sample_rate=SAMPLE_RATE)
 
-    shaped = apply_effects(speech, speed=1.0, volume_boost=boost)
+    assert volume_gain(speech.pcm, boost) == gain
+
+
+def test_the_gain_scales_and_limits_the_samples_to_full_scale() -> None:
+    speech = Audio(pcm=np.full(SAMPLE_RATE, 0.5, dtype=np.float32), sample_rate=SAMPLE_RATE)
+
+    shaped = apply_effects(speech, speed=1.0, gain=4.0)
 
     assert shaped.pcm.dtype == np.float32
-    assert shaped.pcm == pytest.approx(speech.pcm * gain, abs=1e-6)
+    assert np.array_equal(shaped.pcm, np.ones(SAMPLE_RATE, dtype=np.float32))
 
 
 def test_a_boosted_silence_stays_silent() -> None:
     silence = Audio(pcm=np.zeros(SAMPLE_RATE, dtype=np.float32), sample_rate=SAMPLE_RATE)
 
-    shaped = apply_effects(silence, speed=1.0, volume_boost=2.0)
+    gain = volume_gain(silence.pcm, 2.0)
+    shaped = apply_effects(silence, speed=1.0, gain=gain)
 
+    assert gain == 2.0
     assert np.array_equal(shaped.pcm, silence.pcm)

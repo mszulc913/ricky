@@ -18,7 +18,7 @@ from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
-from ricky.llm.prompt import SYSTEM_PROMPT, FileSection, StaticSection
+from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import (
     ChangeSetting,
@@ -79,9 +79,15 @@ def build_assistant(
     config = config_store.current
     memory = Memory(config.memory.root)
     notes = Notes(config.memory.root, config_store.timezone)
+    emotion_tags = (
+        config.tts.emotion_tags
+        if voice_io is not None and config.tts.provider == "openrouter"
+        else ()
+    )
     context = AgentContext(
         sections=[
             StaticSection(SYSTEM_PROMPT),
+            EmotionTagsSection(emotion_tags),
             FileSection(config.persona.path),
             memory,
             notes,

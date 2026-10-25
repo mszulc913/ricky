@@ -36,7 +36,7 @@ settings to match. It copies the files again on each deploy.
 
 Piper runs on the CPU of the robot. `tts.piper.threads` sets how many cores it can
 use, so that wake word detection and listening do not lag. On Reachy Mini with Ricky
-running, 2 threads are the fastest. Then the default voice needs about 0.5 s to make
+running, 2 threads are the fastest. Then `en_US-ryan-low` needs about 0.5 s to make
 1 s of speech, and `en_US-ryan-medium` needs about 0.7 s.
 
 Each Piper voice has its own license on its model card.

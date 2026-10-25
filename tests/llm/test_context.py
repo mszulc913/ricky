@@ -5,7 +5,7 @@ import pytest
 from opentelemetry import trace
 
 from ricky.llm.context import AgentContext, UrlAllowlist
-from ricky.llm.prompt import SYSTEM_PROMPT, FileSection, StaticSection
+from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.types import Message, Role, Text, Usage
 
@@ -21,6 +21,14 @@ USER_MESSAGE_WITH_URL = Message(
 )
 ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="hi")])
 SYSTEM_MESSAGE = Message(role="system", content=[Text(content=SYSTEM_PROMPT)])
+EMOTION_SECTION = """\
+<emotion>
+You can change how your voice sounds with emotion tags. Put a tag directly before the \
+words it applies to, with no space between the tag and the words; the voice model reads \
+it as direction and does not speak it aloud. For example: `[emotion=calm]Good morning.` Use \
+only these tags: [emotion=calm], [emotion=happy]. Use a tag only where the emotion fits. \
+You can use more than one tag in one turn, but not more than one per sentence.
+</emotion>"""
 
 
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
@@ -51,6 +59,30 @@ async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> N
         ),
         USER_MESSAGE,
     )
+
+
+async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
+    context = AgentContext(
+        sections=[
+            StaticSection(SYSTEM_PROMPT),
+            EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")),
+        ]
+    )
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (
+        Message(role="system", content=[Text(content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}")]),
+        USER_MESSAGE,
+    )
+
+
+async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())])
+
+    await context.add_message(USER_MESSAGE)
+
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
 
 
 async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:

@@ -1,15 +1,24 @@
+import math
 from abc import ABC, abstractmethod
 from typing import Self
 
 import numpy as np
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
+from scipy.signal import resample_poly
 
 from ricky.retry import RetryPolicy
 from ricky.robot import PCM, Audio
 from ricky.tracing import REQUEST_MODEL, TEXT_TO_SPEECH, fail_span
 
 tracer = trace.get_tracer(__name__)
+
+
+def resample(pcm: PCM, source_rate: int, target_rate: int) -> PCM:
+    if source_rate == target_rate:
+        return pcm
+    divisor = math.gcd(source_rate, target_rate)
+    return resample_poly(pcm, target_rate // divisor, source_rate // divisor).astype(np.float32)
 
 
 class TextToSpeechError(Exception): ...

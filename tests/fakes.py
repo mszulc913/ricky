@@ -162,15 +162,22 @@ class FakeSpeechToText(SpeechToText):
 
 
 class FakeTextToSpeech(TextToSpeech):
-    def __init__(self, samples_per_char: int = 4, amplitude: float = 0.1) -> None:
+    def __init__(
+        self,
+        samples_per_char: int = 4,
+        amplitude: float = 0.1,
+        amplitudes: Sequence[float] | None = None,
+    ) -> None:
         super().__init__(model="fake", provider="fake", voice="fake", sample_rate=SAMPLE_RATE)
         self._samples_per_char = samples_per_char
         self._amplitude = amplitude
+        self._amplitudes = deque(amplitudes or ())
         self.synthesized: list[str] = []
 
     async def _attempt(self, text: str) -> PCM:
         self.synthesized.append(text)
-        return np.full(len(text) * self._samples_per_char, self._amplitude, dtype=np.float32)
+        amplitude = self._amplitudes.popleft() if self._amplitudes else self._amplitude
+        return np.full(len(text) * self._samples_per_char, amplitude, dtype=np.float32)
 
 
 class FakeVoiceActivityDetector(VAD):

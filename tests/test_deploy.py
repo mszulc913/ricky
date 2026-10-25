@@ -112,7 +112,7 @@ def deployable_config(**overrides: Any) -> Config:
             "api": {"url": "https://api.example/v1", "key": "sekret"},
             "llm": {"model": "test-model"},
             "stt": {"model": "stt-model"},
-            "tts": {"openrouter": {"model": "tts-model"}},
+            "tts": {"openrouter": {"model": "tts-model", "voice": "tts-voice"}},
             **overrides,
         }
     )
@@ -142,7 +142,8 @@ def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> 
 
     assert str(error.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
-        f"llm.model, stt.model in {settings_path()}"
+        "llm.model, stt.model, tts.openrouter.model, tts.openrouter.voice "
+        f"in {settings_path()}"
     )
 
 
@@ -363,7 +364,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
         "api": {"url": "https://api.example/v1", "key": "sekret"},
         "llm": {"model": "test-model"},
         "stt": {"model": "stt-model"},
-        "tts": {"openrouter": {"model": "tts-model"}},
+        "tts": {"openrouter": {"model": "tts-model", "voice": "tts-voice"}},
     }
 
 
@@ -471,7 +472,7 @@ def test_deploy_ships_no_piper_voice_for_another_provider(
     host = FakeRobotHost()
     model = write_piper_voice(tmp_path / "voices", "ricky")
     tts = {
-        "openrouter": {"model": "tts-model"},
+        "openrouter": {"model": "tts-model", "voice": "tts-voice"},
         "piper": {"voice": str(model)},
     }
 
