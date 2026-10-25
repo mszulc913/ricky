@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_RETENTION_DAYS = 14
+RETENTION_DAYS = 14
 _PRUNE_INTERVAL_SECONDS = 24 * 60 * 60
 
 _COLUMNS = (
@@ -103,7 +103,7 @@ class SpanStore:
         now = time.time()
         if now - self._last_prune < _PRUNE_INTERVAL_SECONDS:
             return
-        cutoff_ns = int((now - _RETENTION_DAYS * 24 * 60 * 60) * 1_000_000_000)
+        cutoff_ns = int((now - RETENTION_DAYS * 24 * 60 * 60) * 1_000_000_000)
         connection.execute("DELETE FROM spans WHERE start_ns < ?", (cutoff_ns,))
         self._last_prune = now
 

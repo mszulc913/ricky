@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { period: "1h", session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
 let configSections = new Map();
 
 const icons = {
@@ -61,6 +61,12 @@ function date(value) {
   const today = new Date();
   if (when.toDateString() === today.toDateString()) return `today ${time(value)}`;
   return when.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function moment(value) {
+  if (!value) return "n/a";
+  const day = date(value);
+  return day.startsWith("today") ? day : `${day} ${time(value)}`;
 }
 
 let pendingRequests = 0;
@@ -143,28 +149,16 @@ function figure(text) {
   return `<strong>${esc(parts.join(" "))}<span class="unit">${esc(unit)}</span></strong>`;
 }
 
-const rangeLabels = {
-  "15m": ["−15m", "−7m", "now"],
-  "1h": ["−60m", "−30m", "now"],
-  "24h": ["−24h", "−12h", "now"],
-  "7d": ["−7d", "−3d", "now"],
-};
-
-function rangeStart(period) {
-  return (rangeLabels[period] || rangeLabels["1h"])[0];
-}
-
 let gradientId = 0;
 
-function plotFrame(content, max, series, options = {}) {
-  const tips = options.tips || [];
-  const ys = options.ys || [];
-  const labels = options.yLabels || [num(max), num(max / 2), "0"];
-  const xs = options.xLabels || rangeLabels[state.period] || rangeLabels["1h"];
+function plotFrame(content, points, options = {}) {
+  const low = options.min ?? 0;
+  const labels = options.yLabels || [num(options.max), num((options.max + low) / 2), num(low)];
+  const xs = options.xLabels || ["", "", ""];
   const height = options.height || 120;
-  return `<div class="plot" data-tips="${esc(encodeURIComponent(JSON.stringify(tips)))}" data-ys="${esc(encodeURIComponent(JSON.stringify(ys)))}">
+  return `<div class="plot" data-points="${esc(encodeURIComponent(JSON.stringify(points)))}">
     <div class="plot-body">
-      <div class="plot-yaxis" aria-hidden="true">${labels.map((label) => `<span>${esc(label)}</span>`).join("")}</div>
+      <div class="plot-yaxis" style="height:${height}px" aria-hidden="true">${labels.map((label) => `<span>${esc(label)}</span>`).join("")}</div>
       <div class="plot-main">
         <svg class="plot-svg" viewBox="0 0 300 100" preserveAspectRatio="none" style="height:${height}px">
           <line x1="0" y1="0" x2="300" y2="0" stroke="rgba(235,219,178,0.07)" stroke-dasharray="2 4" vector-effect="non-scaling-stroke"/>
@@ -182,66 +176,116 @@ function plotFrame(content, max, series, options = {}) {
 }
 
 function chart(series, valueKey, color, options = {}) {
-  if (!series || series.length < 2) {
-    return `<div class="empty">Not enough data in this range.</div>`;
+  const values = (series || []).map((point) => {
+    const value = point[valueKey];
+    return value === null || value === undefined ? null : Number(value);
+  });
+  if (!values.some((value) => value !== null)) {
+    return `<div class="empty">${esc(options.empty || "No data yet.")}</div>`;
   }
-  const p50 = series.map((point) => Number(point[valueKey] || 0));
-  const p95 = series.map((point) => Number(point.p95 ?? point[valueKey] ?? 0));
-  const hasP95 = series.some((point) => point.p95 !== undefined);
-  const max = options.max || niceMax([...p50, ...p95]);
+  const present = values.filter((value) => value !== null);
+  const max = options.max ?? niceMax(present);
   const min = options.min ?? 0;
   const span = max - min || 1;
-  const last = series.length - 1;
-  const points = (values) =>
-    values.map((value, index) => [
-      index / last * 300,
-      100 - ((Math.min(Math.max(value, min), max) - min) / span) * 100,
-    ]);
-  const line = (values) =>
-    points(values)
-      .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
-      .join(" ");
-  const area = `0,100 ${line(p50)} 300,100`;
-  const id = `grad-${(gradientId += 1)}`;
-  const format = (value) => (valueKey === "hit" ? percent(value) : ms(value));
-  const tips = series.map((point, index) =>
-    `${time(point.start / 1e6)} / p50 ${format(p50[index])}${hasP95 ? ` / p95 ${format(p95[index])}` : ""}`,
-  );
-  const p95line = hasP95
-    ? `<polyline points="${line(p95)}" fill="none" stroke="#fb4934" stroke-width="1.2" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" opacity="0.85"/>`
-    : "";
-  const content = `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity="0.3"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
-    <polygon points="${area}" fill="url(#${id})" stroke="none"/>
-    ${p95line}
-    <polyline points="${line(p50)}" fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
-  return plotFrame(content, max, series, {
-    ...options,
-    tips,
-    ys: points(p50).map(([, y]) => y),
+  const count = values.length;
+  const format = options.format || ms;
+  const timeAxis = options.time;
+  const position = (point, index) =>
+    timeAxis
+      ? ((Number(point.at) - timeAxis.start) / (timeAxis.end - timeAxis.start)) * 300
+      : count === 1
+        ? 150
+        : (index / (count - 1)) * 300;
+  const height = (value) => 100 - ((Math.min(Math.max(value, min), max) - min) / span) * 100;
+  const gapWidth = timeAxis && options.maxGap
+    ? (options.maxGap / (timeAxis.end - timeAxis.start)) * 300
+    : Infinity;
+  const runs = [];
+  let run = null;
+  let previous = null;
+  values.forEach((value, index) => {
+    if (value === null) {
+      run = null;
+      previous = null;
+      return;
+    }
+    const x = position(series[index], index);
+    if (run !== null && x - previous <= gapWidth) {
+      run.push([x, height(value)]);
+    } else {
+      run = [[x, height(value)]];
+      runs.push(run);
+    }
+    previous = x;
   });
+  const line = (points) => points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const id = `grad-${(gradientId += 1)}`;
+  const areas = runs
+    .filter((points) => points.length > 1)
+    .map((points) => `<polygon points="${points[0][0].toFixed(1)},100 ${line(points)} ${points[points.length - 1][0].toFixed(1)},100" fill="url(#${id})" stroke="none"/>`);
+  const lines = runs
+    .filter((points) => points.length > 1)
+    .map((points) => `<polyline points="${line(points)}" fill="none" stroke="${color}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`);
+  const dots = values.length <= 60
+    ? runs
+        .flat()
+        .map(([x, y]) => `<line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${color}" stroke-width="5" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`)
+        .join("")
+    : "";
+  const points = values.map((value, index) => ({
+    x: Number(position(series[index], index).toFixed(1)),
+    y: value === null ? null : Number(height(value).toFixed(1)),
+    tip: options.tip ? options.tip(series[index], value, index) : format(value),
+  }));
+  const content = `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity="0.3"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    ${areas.join("")}
+    ${lines.join("")}
+    ${dots}`;
+  return plotFrame(content, points, { ...options, max });
+}
+
+function turnTicks(turns) {
+  if (!turns.length) return [];
+  return turns.length === 1 ? ["turn 1"] : ["turn 1", `turn ${turns.length}`];
+}
+
+function trendTicks(sessions) {
+  if (!sessions.length) return [];
+  const indexes = [0, Math.floor((sessions.length - 1) / 2), sessions.length - 1];
+  const picked = indexes.map((index) => sessions[index]);
+  const sameDay =
+    date(picked[0].started / 1e6) === date(picked[picked.length - 1].started / 1e6);
+  return [...new Set(picked.map((session) => (sameDay ? time(session.started / 1e6) : date(session.started / 1e6))))];
 }
 
 function stat(label, value, note = "") {
   return `<div class="cell"><div class="label">${esc(label)}</div><div class="value">${value}</div>${note ? `<div class="muted">${esc(note)}</div>` : ""}</div>`;
 }
 
+const TREND_SESSIONS = 25;
+const MAX_POINTS = 80;
+
 async function vitals() {
-  const data = await get(`/api/vitals?period=${state.period}`);
+  const data = await get("/api/vitals");
   const root = document.getElementById("vitals");
   if (!data.telemetry_available) {
     root.innerHTML = `<div class="panel"><div class="empty">Local telemetry is off. Set <span class="mono">telemetry.local_storage</span> to true.</div></div>`;
     return;
   }
-  const last = data.last;
+  const session = data.session;
+  const turns = session?.turns || [];
+  const last = turns.length ? turns[turns.length - 1] : null;
   const latency = data.latency || [];
-  const tokens = data.tokens || {};
-  const series = data.stage_series || {};
+  const tokens = session?.tokens || {};
+  const sessions = data.sessions || [];
+  const shown = state.trendAll ? sessions : sessions.slice(-TREND_SESSIONS);
+  const trendSessions = downsample(shown);
   const responseP50 = data.response?.p50;
-  const value = (stage) => (last?.stages || []).find((item) => item.stage === stage)?.ms || 0;
-  const stt = value("speech_to_text");
-  const chat = value("chat");
-  const tools = value("execute_tool");
-  const tts = value("text_to_speech");
+  const stageOf = (turn, stage) => (turn?.stages || []).find((item) => item.stage === stage)?.ms ?? null;
+  const stt = stageOf(last, "speech_to_text") ?? 0;
+  const chat = stageOf(last, "chat") ?? 0;
+  const tools = stageOf(last, "execute_tool") ?? 0;
+  const tts = stageOf(last, "text_to_speech") ?? 0;
   const audio = last?.speech_seconds;
   const think = chat + tools;
   const loop = [
@@ -254,11 +298,8 @@ async function vitals() {
     llm: "#fabd2f",
     tts: "#d3869b",
     tools: "#a89984",
+    response: "#8ec07c",
     other: "rgba(235,219,178,0.12)",
-    input: "#fabd2f",
-    cacheRead: "#83a598",
-    cacheWrite: "#d3869b",
-    output: "#fb4934",
   };
   const timeline = last?.timeline;
   const other = timeline?.other || 0;
@@ -277,25 +318,43 @@ async function vitals() {
     color: colors.other,
     percent: totalMs ? Math.round((other / totalMs) * 100) : 0,
   });
-  const basis = "last turn";
   const audioP50 = data.audio?.p50;
-  const total = (tokens.input || 0) + (tokens.output || 0);
-  const cacheSeries = (data.token_series || [])
-    .filter((point) => point.input > 0)
-    .map((point) => ({
-      ...point,
-      hit: Math.min(Math.max((point.cache_read / point.input) * 100, 0), 100),
-    }));
-  const tokenSeries = (data.token_series || []).map((point) => ({
-    ...point,
-    total: (point.input || 0) + (point.output || 0),
-  }));
+  const total = tokens.total ?? (tokens.input || 0) + (tokens.output || 0);
   const stageMeta = {
     speech_to_text: { label: "Speech-to-text", color: colors.stt, p50: "Transcription", speed: "Real-time factor" },
     chat: { label: "LLM", color: colors.llm, p50: "Completion", speed: "Output speed" },
     text_to_speech: { label: "Text-to-speech", color: colors.tts, p50: "Synthesis", speed: "Real-time factor" },
     execute_tool: { label: "Tools", color: colors.tools, p50: "Duration", speed: "Calls" },
   };
+  const turnSeries = (read) => turns.map((turn) => ({ at: turn.started / 1e6, value: read(turn) }));
+  const trendSeries = (read) =>
+    trendSessions.map((item) => ({ at: item.started / 1e6, value: read(item) }));
+  const turnChart = (stage) =>
+    chart(turnSeries((turn) => stageOf(turn, stage)), "value", stageMeta[stage].color, {
+      height: 120,
+      xLabels: turnTicks(turns),
+      empty: "No data in this session.",
+      tip: (point, amount, index) => `turn ${index + 1} / ${ms(amount)}`,
+    });
+  const trendChart = (color, points) =>
+    chart(points, "value", color, {
+      height: 110,
+      xLabels: trendTicks(trendSessions),
+      empty: "No data in these sessions.",
+      tip: (point, amount) => `${moment(point.at)} / ${ms(amount)}`,
+    });
+  const tokenRows = [...shown].reverse().map(
+    (item) => `<tr>
+      <td class="mono">${esc(moment(item.started / 1e6))}</td>
+      <td class="mono">${num(item.turns)}</td>
+      <td class="mono">${compact(item.tokens.input)}</td>
+      <td class="mono">${compact(item.tokens.cache_read)}</td>
+      <td class="mono">${compact(item.tokens.cache_write)}</td>
+      <td class="mono">${compact(item.tokens.output)}</td>
+      <td class="mono">${percent(item.tokens.cache_hit_percent)}</td>
+      <td class="mono">$${Number(item.tokens.cost || 0).toFixed(4)}</td>
+    </tr>`,
+  );
   root.innerHTML = `
     <section class="panel">
       <div class="panel-title"><h2>last turn</h2><span>${last ? `stage times / ${time(last.started / 1e6)}` : "no turns yet"}</span></div>
@@ -316,16 +375,17 @@ async function vitals() {
     </section>
 
     <section class="panel">
+      <div class="panel-title"><h2>this session</h2><span>${session ? `${moment(session.started / 1e6)} / ${num(turns.length)} ${turns.length === 1 ? "turn" : "turns"}` : "no session yet"}</span></div>
       <div class="vitals-stats">
         <div class="vital-stat">
           <span class="vital-label">Response time, p50</span>
           ${figure(ms(responseP50))}
-          ${sparkline(series.turn, "ms", colors.llm)}
+          ${sparkline(turnSeries((turn) => turn.response_ms), "value", colors.response)}
           <span class="vital-note">end of speech → audio ready</span>
         </div>
         <div class="vital-stat">
           <span class="vital-label">Turns</span>
-          ${figure(num(data.turns))}
+          ${figure(num(turns.length))}
           <span class="vital-note">utterances answered</span>
         </div>
         <div class="vital-stat">
@@ -341,14 +401,14 @@ async function vitals() {
         <div class="vital-stat">
           <span class="vital-label">Tokens</span>
           ${figure(compact(total))}
-          ${sparkline(tokenSeries, "total", colors.llm)}
+          ${sparkline(turnSeries((turn) => (turn.tokens?.input || 0) + (turn.tokens?.output || 0)), "value", colors.llm)}
           <span class="vital-note">input + output</span>
         </div>
       </div>
     </section>
 
     <section class="panel">
-      <div class="panel-title"><h2>where a turn's time goes</h2><span>${basis} / end of speech → audio ready</span></div>
+      <div class="panel-title"><h2>where a turn's time goes</h2><span>last turn / end of speech → audio ready</span></div>
       <div class="breakdown">
         <div class="breakdown-total">${figure(`${num(totalMs)} ms`)}</div>
         ${timelineMarkup(timeline)}
@@ -359,9 +419,7 @@ async function vitals() {
     </section>
 
     <section class="panel">
-      <div class="panel-title"><h2>each stage over time</h2>
-        <span class="panel-legend"><span><i></i>p50</span><span><i class="dashed"></i>p95</span></span>
-      </div>
+      <div class="panel-title"><h2>this session, turn by turn</h2><span>one point per turn</span></div>
       <div class="stage-grid">
         ${Object.keys(stageMeta)
           .map((stage) => {
@@ -383,7 +441,7 @@ async function vitals() {
                 <div><span>p95</span><span class="stage-value red">${figure(ms(summary?.p95))}</span></div>
                 <div><span>${esc(meta.speed)}</span><span class="stage-value">${figure(speedValue)}</span>${sub ? `<small>${esc(sub)}</small>` : ""}</div>
               </div>
-              ${chart(series[stage] || [], "p50", meta.color, { height: 120 })}
+              ${turnChart(stage)}
             </article>`;
           })
           .join("")}
@@ -391,33 +449,41 @@ async function vitals() {
     </section>
 
     <section class="panel">
-      <div class="panel-title"><h2>tokens &amp; prompt cache</h2><span>${esc(rangeStart(state.period))} → now</span></div>
-      <div class="token-grid">
-        <article class="token-chart">
-          <div class="chart-head">
-            <div><h3>Token usage</h3><span>per interval, stacked</span></div>
-            <span class="chart-figure">${compact(total)}</span>
-          </div>
-          ${stackedTokens(data.token_series || [])}
-          <div class="token-legend">
-            ${tokenLegendItem("Input, uncached", colors.input, tokens.input - tokens.cache_read - tokens.cache_write)}
-            ${tokenLegendItem("Cache read", colors.cacheRead, tokens.cache_read)}
-            ${tokenLegendItem("Cache write", colors.cacheWrite, tokens.cache_write)}
-            ${tokenLegendItem("Output", colors.output, tokens.output)}
-          </div>
-        </article>
-        <article class="token-chart">
-          <div class="chart-head">
-            <div><h3>Prompt cache hit rate</h3><span>cache read / all input tokens</span></div>
-            <span class="chart-figure">${figure(`${Math.round(tokens.cache_hit_percent || 0)}%`)}</span>
-          </div>
-          ${chart(cacheSeries, "hit", colors.stt, { max: 100, yLabels: ["100%", "50%", "0%"], height: 150 })}
+      <div class="panel-title"><h2>session trend</h2>
+        <span>${num(shown.length)} of ${num(sessions.length)} sessions / p50 per session</span>
+        <div class="range compact" role="group" aria-label="Sessions">
+          <button type="button" data-trend="recent" aria-pressed="${String(!state.trendAll)}">last ${TREND_SESSIONS}</button>
+          <button type="button" data-trend="all" aria-pressed="${String(state.trendAll)}">all 14 d</button>
+        </div>
+      </div>
+      <div class="stage-grid">
+        ${Object.keys(stageMeta)
+          .map((stage) => `<article class="stage-chart">
+            <div class="stage-chart-head"><i style="background:${stageMeta[stage].color}"></i><h3>${esc(stageMeta[stage].label)}</h3></div>
+            ${trendChart(stageMeta[stage].color, trendSeries((item) => item.stages?.[stage] ?? null))}
+          </article>`)
+          .join("")}
+        <article class="stage-chart">
+          <div class="stage-chart-head"><i style="background:${colors.response}"></i><h3>Response time</h3></div>
+          ${trendChart(colors.response, trendSeries((item) => item.response_ms ?? null))}
         </article>
       </div>
     </section>
+
+    <section class="panel">
+      <div class="panel-title"><h2>tokens &amp; prompt cache</h2></div>
+      <table><thead><tr><th>session</th><th>turns</th><th>input</th><th>cache read</th><th>cache write</th><th>output</th><th>cache hit</th><th>cost</th></tr></thead>
+        <tbody>${tokenRows.join("") || '<tr><td colspan="8" class="empty">No sessions yet.</td></tr>'}</tbody>
+      </table>
+    </section>
   `;
+  root.querySelectorAll("button[data-trend]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.trendAll = button.dataset.trend === "all";
+      vitals();
+    });
+  });
   bindPlotTips();
-  bindTokenTips();
   bindTimeline();
 }
 
@@ -489,10 +555,6 @@ function timelineDividers(spans, total) {
     .join("");
 }
 
-function tokenLegendItem(label, color, value) {
-  return `<div class="token-legend-item"><span class="legend-label"><i style="background:${color}"></i>${esc(label)}</span><span class="legend-value">${compact(Math.max(value || 0, 0))}</span></div>`;
-}
-
 function bindTimeline() {
   document.querySelectorAll(".timeline").forEach((timeline) => {
     if (timeline.dataset.bound) return;
@@ -545,26 +607,27 @@ function bindPlotTips() {
     const cross = plot.querySelector(".plot-cross");
     const dot = plot.querySelector(".plot-cross-dot");
     if (!svg || !tip) return;
-    const tips = JSON.parse(decodeURIComponent(plot.dataset.tips || "%5B%5D"));
-    const ys = JSON.parse(decodeURIComponent(plot.dataset.ys || "%5B%5D"));
-    if (!tips.length) return;
+    const points = JSON.parse(
+      decodeURIComponent(plot.dataset.points || "%5B%5D"),
+    ).filter((point) => point.y !== null);
+    if (!points.length) return;
     svg.addEventListener("mousemove", (event) => {
       const box = svg.getBoundingClientRect();
-      const ratio = Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1);
-      const index = Math.round(ratio * (tips.length - 1));
-      const x = (index / Math.max(tips.length - 1, 1)) * 300;
-      const y = Number(ys[index] ?? 0);
-      cross.setAttribute("x1", x);
-      cross.setAttribute("x2", x);
+      const cursor = Math.min(Math.max((event.clientX - box.left) / box.width, 0), 1) * 300;
+      const nearest = points.reduce((best, point) =>
+        Math.abs(point.x - cursor) < Math.abs(best.x - cursor) ? point : best,
+      );
+      cross.setAttribute("x1", nearest.x);
+      cross.setAttribute("x2", nearest.x);
       cross.style.display = "";
-      dot.setAttribute("cx", x);
-      dot.setAttribute("cy", y);
+      dot.setAttribute("cx", nearest.x);
+      dot.setAttribute("cy", nearest.y);
       dot.style.display = "";
-      tip.textContent = tips[index];
+      tip.textContent = nearest.tip;
       tip.hidden = false;
       const scale = box.width / 300;
-      tip.style.left = `${x * scale}px`;
-      tip.style.top = `${(y / 100) * box.height}px`;
+      tip.style.left = `${nearest.x * scale}px`;
+      tip.style.top = `${(nearest.y / 100) * box.height}px`;
     });
     svg.addEventListener("mouseleave", () => {
       tip.hidden = true;
@@ -574,41 +637,14 @@ function bindPlotTips() {
   });
 }
 
-function bindTokenTips() {
-  document.querySelectorAll(".token-bars").forEach((bars) => {
-    if (bars.dataset.bound) return;
-    bars.dataset.bound = "1";
-    const tip = bars.querySelector(".plot-tip");
-    bars.querySelectorAll(".token-segment").forEach((segment) => {
-      segment.addEventListener("mouseenter", () => {
-        const bar = segment.closest(".token-bar");
-        if (!bar) return;
-        bars.classList.add("has-hover");
-        segment.classList.add("is-hot");
-        if (!tip) return;
-        tip.textContent = bar.dataset.tip || "";
-        tip.hidden = false;
-        const box = bars.getBoundingClientRect();
-        const barBox = bar.getBoundingClientRect();
-        const half = tip.offsetWidth / 2;
-        const center = barBox.left - box.left + barBox.width / 2;
-        tip.style.left = `${Math.min(Math.max(center, half + 4), box.width - half - 4)}px`;
-        tip.style.top = "50%";
-      });
-      segment.addEventListener("mouseleave", () => {
-        bars.classList.remove("has-hover");
-        segment.classList.remove("is-hot");
-        if (tip) tip.hidden = true;
-      });
-    });
-  });
-}
-
 function sparkline(series, key, color) {
-  if (!series || series.length < 2) return "";
+  const values = (series || [])
+    .map((point) => point[key])
+    .filter((value) => value !== null && value !== undefined)
+    .map(Number);
+  if (values.length < 2) return "";
   const width = 100;
   const height = 30;
-  const values = series.map((point) => Number(point[key] || 0));
   const max = Math.max(...values, 1);
   const min = Math.min(...values, 0);
   const span = max - min || 1;
@@ -620,47 +656,6 @@ function sparkline(series, key, color) {
   const id = `spark-${(gradientId += 1)}`;
   return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity="0.3"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><polygon points="${area}" fill="url(#${id})"/><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.3" vector-effect="non-scaling-stroke"/></svg>`;
 }
-
-function stackedTokens(series) {
-  if (!series || series.length < 2) return '<div class="empty">Not enough token data in this range.</div>';
-  const rows = series.map((point) => {
-    const cacheRead = Math.max(point.cache_read || 0, 0);
-    const cacheWrite = Math.max(point.cache_write || 0, 0);
-    const uncached = Math.max((point.input || 0) - cacheRead - cacheWrite, 0);
-    const output = Math.max(point.output || 0, 0);
-    return { point, cacheRead, cacheWrite, uncached, output, total: cacheRead + cacheWrite + uncached + output };
-  });
-  const max = Math.max(...rows.map((row) => row.total), 1);
-  const bars = rows
-    .map((row) => {
-      const line = (label, value) => `${label.padEnd(11)}${compact(value).padStart(6)}`;
-      const tip = [
-        time(row.point.start / 1e6),
-        line("input", row.uncached),
-        line("cache read", row.cacheRead),
-        line("cache write", row.cacheWrite),
-        line("output", row.output),
-      ].join("\n");
-      return `<div class="token-bar" data-tip="${esc(tip)}"><div class="token-stack" style="height:${(row.total / max) * 100}%">
-        <span class="token-segment" data-part="input" style="flex:${row.uncached};background:${colorsForTokens.input}"></span>
-        <span class="token-segment" data-part="cache-read" style="flex:${row.cacheRead};background:${colorsForTokens.cacheRead}"></span>
-        <span class="token-segment" data-part="cache-write" style="flex:${row.cacheWrite};background:${colorsForTokens.cacheWrite}"></span>
-        <span class="token-segment" data-part="output" style="flex:${row.output};background:${colorsForTokens.output}"></span>
-      </div></div>`;
-    })
-    .join("");
-  return `<div class="token-bars-wrap">
-    <div class="token-bars" role="img" aria-label="Stacked token usage per interval">${bars}<div class="plot-tip token-tip" hidden></div></div>
-    <div class="plot-xaxis" aria-hidden="true">${(rangeLabels[state.period] || rangeLabels["1h"]).map((label) => `<span>${label}</span>`).join("")}</div>
-  </div>`;
-}
-
-const colorsForTokens = {
-  input: "#fabd2f",
-  cacheRead: "#83a598",
-  cacheWrite: "#d3869b",
-  output: "#fb4934",
-};
 
 async function conversations() {
   const data = await get(`/api/conversations?q=${encodeURIComponent(state.search)}`);
@@ -938,6 +933,7 @@ async function system() {
     <table><thead><tr><th>interface</th><th>address</th><th>mac</th></tr></thead><tbody>
       ${health.interfaces.map((item) => `<tr><td>${esc(item.name)}</td><td class="mono">${esc(item.address)}</td><td class="mono">${esc(item.mac || "n/a")}</td></tr>`).join("") || '<tr><td colspan="3" class="empty">No interfaces.</td></tr>'}
     </tbody></table>`;
+  renderHistory(data.history || {});
   const reachy = health.reachy;
   const previousLogs = document.getElementById("logs");
   const previousScroll = previousLogs?.scrollTop || 0;
@@ -968,6 +964,66 @@ async function system() {
     if (!response.ok) alert(await response.text());
     setTimeout(system, 1500);
   });
+}
+
+function temperatureRange(samples) {
+  const readings = samples
+    .map((sample) => sample.temperature_c)
+    .filter((value) => value !== null && value !== undefined);
+  if (!readings.length) return { format: (value) => `${Number(value).toFixed(1)} °C` };
+  return {
+    min: Math.floor(Math.min(...readings)) - 2,
+    max: Math.ceil(Math.max(...readings)) + 2,
+    format: (value) => `${Number(value).toFixed(1)} °C`,
+  };
+}
+
+function downsample(series, limit = MAX_POINTS) {
+  if (series.length <= limit) return series;
+  const step = Math.ceil(series.length / limit);
+  return series.filter((_, index) => index % step === 0 || index === series.length - 1);
+}
+
+function renderHistory(history) {
+  const interval = history.interval || 30;
+  const windowSeconds = history.window || 24 * 60 * 60;
+  const raw = (history.samples || []).map((sample) => ({ ...sample, at: sample.at * 1000 }));
+  const samples = downsample(raw);
+  const maxGap = interval * 2000 * Math.max(1, Math.ceil(raw.length / MAX_POINTS));
+  const memory = samples.map((sample) => ({
+    at: sample.at,
+    used_percent: sample.memory_total ? (sample.memory_used / sample.memory_total) * 100 : null,
+  }));
+  const end = (history.until ?? Date.now() / 1000) * 1000;
+  const axis = { start: end - windowSeconds * 1000, end };
+  const xLabels = [`${windowSeconds / 3600} h ago`, `${windowSeconds / 7200} h ago`, "now"];
+  const card = (label, color, series, key, options) => {
+    const latest = series.length ? series[series.length - 1][key] : null;
+    const shown = latest === null || latest === undefined ? null : latest;
+    const format = options.format || ms;
+    return `<article class="stage-chart">
+      <div class="stage-chart-head"><i style="background:${color}"></i><h3>${esc(label)}</h3><span>now ${shown === null ? "n/a" : format(shown)}</span></div>
+      ${chart(series, key, color, {
+        height: 110,
+        time: axis,
+        maxGap,
+        xLabels,
+        format,
+        min: options.min,
+        max: options.max,
+        yLabels: options.yLabels,
+        empty: "No samples yet.",
+        tip: (point, value) => `${time(point.at)} / ${format(value)}`,
+      })}
+    </article>`;
+  };
+  document.getElementById("system-history").innerHTML = `
+    <div class="stage-grid">
+      ${card("CPU", "#fabd2f", samples, "cpu_percent", { max: 100, format: percent, yLabels: ["100%", "50%", "0%"] })}
+      ${card("Memory", "#83a598", memory, "used_percent", { max: 100, format: percent, yLabels: ["100%", "50%", "0%"] })}
+      ${card("Temperature", "#d3869b", samples, "temperature_c", temperatureRange(samples))}
+    </div>`;
+  bindPlotTips();
 }
 
 function parseLogLine(line) {
@@ -1156,14 +1212,6 @@ if (render) {
   setInterval(status, 10000);
   status();
 }
-
-document.querySelectorAll(".range button[data-period]").forEach((button) => {
-  button.addEventListener("click", () => {
-    state.period = button.dataset.period;
-    document.querySelectorAll(".range button[data-period]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-    if (page === "vitals") render();
-  });
-});
 
 const search = document.getElementById("session-search");
 search?.addEventListener("input", (event) => {

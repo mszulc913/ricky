@@ -17,6 +17,7 @@ UTTERANCE_DURATION = "ricky.utterance.duration"
 UTTERANCE_END_NS = "ricky.utterance.end_ns"
 LLM_COST = "ricky.llm.cost"
 
+CONVERSATION_ID = "gen_ai.conversation.id"
 REQUEST_MODEL = "gen_ai.request.model"
 TIME_TO_FIRST_CHUNK = "gen_ai.response.time_to_first_chunk"
 INPUT_TOKENS = "gen_ai.usage.input_tokens"

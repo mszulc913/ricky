@@ -25,6 +25,7 @@ logger = get_logger()
 _COOKIE = "ricky_session"
 _STATIC = Path(__file__).parent / "static"
 _CONFIG_STORE = web.AppKey("config_store", ConfigStore)
+_METRICS = web.AppKey("metrics", system.MetricsHistory)
 _REDIRECT = web.AppKey("redirect", web.AppRunner)
 
 
@@ -54,6 +55,9 @@ def run_dashboard(config_store: ConfigStore) -> None:
 def create_app(config_store: ConfigStore) -> web.Application:
     app = web.Application(middlewares=[_security_headers, _errors, _auth])
     app[_CONFIG_STORE] = config_store
+    app[_METRICS] = system.MetricsHistory()
+    app.on_startup.append(_start_metrics)
+    app.on_cleanup.append(_stop_metrics)
     app.router.add_static("/static", _STATIC)
     app.router.add_get("/", _root)
     for page in pages.PAGES:
@@ -174,9 +178,8 @@ async def _status(_request: web.Request) -> web.Response:
     )
 
 
-async def _vitals(request: web.Request) -> web.Response:
-    period = request.query.get("period", "1h")
-    result = await asyncio.to_thread(queries.overview, period, time.time_ns())
+async def _vitals(_request: web.Request) -> web.Response:
+    result = await asyncio.to_thread(queries.overview, time.time_ns())
     return web.json_response(result)
 
 
@@ -217,12 +220,15 @@ async def _config(request: web.Request) -> web.Response:
 
 async def _system(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
+    metrics = request.app[_METRICS]
     health, state, logs = await asyncio.gather(
-        asyncio.to_thread(system.health, config),
+        asyncio.to_thread(system.health, config, metrics.latest()),
         asyncio.to_thread(system.system_state),
         asyncio.to_thread(system.journal),
     )
-    return web.json_response({"health": health, "system": state, "logs": logs})
+    return web.json_response(
+        {"health": health, "history": metrics.report(), "system": state, "logs": logs}
+    )
 
 
 async def _restart(request: web.Request) -> web.Response:
@@ -251,6 +257,14 @@ def _set_session_cookie(response: web.StreamResponse, token: str) -> None:
         samesite="Strict",
         path="/",
     )
+
+
+async def _start_metrics(app: web.Application) -> None:
+    app[_METRICS].start()
+
+
+async def _stop_metrics(app: web.Application) -> None:
+    await app[_METRICS].stop()
 
 
 def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:

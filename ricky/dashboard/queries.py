@@ -6,16 +6,10 @@ from ricky import tracing
 from ricky.config import telemetry_path
 from ricky.dashboard.usage import usage_totals
 from ricky.llm.types import Usage
-from ricky.span_store import Span, open_span_reader
+from ricky.span_store import RETENTION_DAYS, Span, open_span_reader
 
-_PERIOD_SECONDS = {
-    "15m": 15 * 60,
-    "1h": 60 * 60,
-    "24h": 24 * 60 * 60,
-    "7d": 7 * 24 * 60 * 60,
-}
-
-_BUCKETS = 24
+_DAY_NS = 24 * 60 * 60 * 1_000_000_000
+_IDLE_GAP_NS = 15 * 60 * 1_000_000_000
 
 _STAGES = (
     "turn",
@@ -34,33 +28,35 @@ _TIMELINE_PRIORITY = {
 }
 
 
-def overview(period: str, now_ns: int) -> dict[str, object]:
-    since = _period_start_ns(period, now_ns)
+def overview(now_ns: int) -> dict[str, object]:
     with open_span_reader(telemetry_path()) as reader:
         if reader is None:
-            return {"telemetry_available": False, "period": period, "latency": [], "tokens": {}}
-        spans = reader.since(since)
-        last_turn = reader.latest(tracing.TURN)
-        last_trace = [] if last_turn is None else reader.in_traces([last_turn.trace_id])
+            return _empty_overview()
+        spans = reader.since(now_ns - RETENTION_DAYS * _DAY_NS)
     traces = _traces(spans)
-    turns = [
-        _turn_summary(span, traces[span.trace_id]) for span in spans if span.name == tracing.TURN
-    ]
-    chats = [span for span in spans if _stage(span.name) == tracing.CHAT]
+    sessions = _sessions(spans)
+    current = _current_session(sessions)
+    current_spans = _session_spans(current, traces)
+    current_turns = [_turn_summary(turn, traces[turn.trace_id]) for turn in current]
+    session = None
+    if current:
+        started, ended = _session_bounds(current_spans)
+        session = {
+            "id": _session_id(current),
+            "started": started,
+            "ended": ended,
+            "turns": current_turns,
+            "tokens": _tokens(_chats(current_spans)),
+        }
     return {
         "telemetry_available": True,
-        "period": period,
-        "latency": _latency(spans),
-        "recent": _recent(spans, now_ns),
-        "tokens": _tokens(chats),
-        "token_series": _token_series(chats, since, now_ns),
-        "stage_series": _stage_series(spans, since, now_ns),
-        "last": None if last_turn is None else _turn_summary(last_turn, last_trace),
-        "turns": len(turns),
-        "response": _summary(_numbers(turns, "response_ms")),
-        "ttft": _summary(_numbers(turns, "ttft_ms")),
-        "speed": _summary(_numbers(turns, "tokens_per_second")),
-        "audio": _summary(_numbers(turns, "speech_seconds")),
+        "session": session,
+        "sessions": [_session_point(turns, traces) for turns in sessions],
+        "latency": _latency(current_spans),
+        "response": _summary(_numbers(current_turns, "response_ms")),
+        "ttft": _summary(_numbers(current_turns, "ttft_ms")),
+        "speed": _summary(_numbers(current_turns, "tokens_per_second")),
+        "audio": _summary(_numbers(current_turns, "speech_seconds")),
     }
 
 
@@ -75,8 +71,91 @@ def session_turns(trace_ids: Sequence[str]) -> list[dict[str, object]]:
     ]
 
 
-def _period_start_ns(period: str, now_ns: int) -> int:
-    return now_ns - _PERIOD_SECONDS.get(period, _PERIOD_SECONDS["1h"]) * 1_000_000_000
+def _empty_overview() -> dict[str, object]:
+    return {
+        "telemetry_available": False,
+        "session": None,
+        "sessions": [],
+        "latency": [],
+        "response": _summary([]),
+        "ttft": _summary([]),
+        "speed": _summary([]),
+        "audio": _summary([]),
+    }
+
+
+def _sessions(spans: list[Span]) -> list[list[Span]]:
+    turns = sorted(
+        (span for span in spans if span.name == tracing.TURN), key=lambda span: span.start_ns
+    )
+    sessions: list[list[Span]] = []
+    by_id: dict[str, list[Span]] = {}
+    previous_end: int | None = None
+    for turn in turns:
+        session_id = turn.attributes.get(tracing.CONVERSATION_ID)
+        key = None if session_id is None else str(session_id)
+        session = by_id.get(key) if key is not None else None
+        if session is None:
+            joined = (
+                key is None
+                and previous_end is not None
+                and turn.start_ns - previous_end <= _IDLE_GAP_NS
+            )
+            session = sessions[-1] if joined else []
+            if not joined:
+                sessions.append(session)
+            if key is not None:
+                by_id[key] = session
+        session.append(turn)
+        previous_end = max(previous_end or 0, turn.end_ns or turn.start_ns)
+    return sessions
+
+
+def _session_id(turns: list[Span]) -> str | None:
+    session_id = turns[0].attributes.get(tracing.CONVERSATION_ID)
+    return None if session_id is None else str(session_id)
+
+
+def _current_session(sessions: list[list[Span]]) -> list[Span]:
+    return max(sessions, key=lambda turns: turns[-1].start_ns, default=[])
+
+
+def _chats(spans: list[Span]) -> list[Span]:
+    return [span for span in spans if _stage(span.name) == tracing.CHAT]
+
+
+def _session_bounds(spans: list[Span]) -> tuple[int, int]:
+    return (
+        min(span.start_ns for span in spans),
+        max(span.end_ns or span.start_ns for span in spans),
+    )
+
+
+def _session_spans(turns: list[Span], traces: dict[str, list[Span]]) -> list[Span]:
+    return [span for turn in turns for span in traces[turn.trace_id]]
+
+
+def _session_point(turns: list[Span], traces: dict[str, list[Span]]) -> dict[str, object]:
+    spans = _session_spans(turns, traces)
+    started, ended = _session_bounds(spans)
+    responses = [
+        response
+        for turn in turns
+        if (response := _turn_response_ms(traces[turn.trace_id])) is not None
+    ]
+    return {
+        "id": _session_id(turns),
+        "started": started,
+        "ended": ended,
+        "turns": len(turns),
+        "response_ms": _percentile(responses, 0.5),
+        "stages": {
+            str(row["stage"]): row["p50"]
+            for row in _latency(spans)
+            if row["stage"] in _TIMELINE_PRIORITY
+        },
+        "tokens": _tokens(_chats(spans)),
+    }
 
 
 def _traces(spans: list[Span]) -> dict[str, list[Span]]:
@@ -110,59 +189,20 @@ def _latency(spans: list[Span]) -> list[dict[str, object]]:
     ]
 
 
-def _recent(spans: list[Span], now_ns: int) -> list[dict[str, object]]:
-    turns = [span for span in spans if span.name == tracing.TURN][-12:]
-    return [
-        {
-            "trace_id": turn.trace_id,
-            "started": turn.start_ns,
-            "duration": turn.duration_ms,
-            "status": turn.status,
-            "request": turn.attributes.get(tracing.TURN_REQUEST),
-            "age_seconds": round((now_ns - turn.start_ns) / 1_000_000_000),
-        }
-        for turn in reversed(turns)
-    ]
-
-
-def _stage_series(
-    spans: list[Span], since_ns: int, now_ns: int
-) -> dict[str, list[dict[str, float | int | None]]]:
-    bucket = max((now_ns - since_ns) // _BUCKETS, 1)
-    groups: dict[str, dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
-    for span in spans:
-        stage = _stage(span.name)
-        if stage is None or span.duration_ms is None:
-            continue
-        groups[stage][(span.start_ns - since_ns) // bucket].append(span.duration_ms)
-    return {
-        stage: [
-            {
-                "start": since_ns + slot * bucket,
-                "p50": _percentile(values, 0.5),
-                "p95": _percentile(values, 0.95),
-            }
-            for slot, values in sorted(slots.items())
-        ]
-        for stage, slots in groups.items()
-    }
-
-
 def _tokens(chats: list[Span]) -> dict[str, object]:
     totals = usage_totals(_usage(chat) for chat in chats)
     cache_hit = round(100 * totals["cache_read"] / totals["input"], 1) if totals["input"] else 0.0
     return {**totals, "cache_hit_percent": cache_hit}
 
 
-def _token_series(chats: list[Span], since_ns: int, now_ns: int) -> list[dict[str, object]]:
-    bucket = max((now_ns - since_ns) // _BUCKETS, 1)
-    slots: dict[int, list[Usage]] = defaultdict(list)
-    for chat in chats:
-        slots[(chat.start_ns - since_ns) // bucket].append(_usage(chat))
-    return [
-        {"start": since_ns + slot * bucket, **usage_totals(usages)}
-        for slot, usages in sorted(slots.items())
-    ]
+def _turn_response_ms(trace: list[Span]) -> float | None:
+    utterance = next((span for span in trace if span.name == tracing.UTTERANCE), None)
+    first_tts = _first(
+        span
+        for span in trace
+        if _stage(span.name) == tracing.TEXT_TO_SPEECH and span.end_ns is not None
+    )
+    return _response_ms(_speech_end_ns(utterance), first_tts)
 
 
 def _turn_summary(turn: Span, trace: list[Span]) -> dict[str, object]:

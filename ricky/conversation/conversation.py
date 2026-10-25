@@ -17,7 +17,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
-from ricky.tracing import TURN, TURN_REQUEST, fail_span, untraced_context
+from ricky.tracing import CONVERSATION_ID, TURN, TURN_REQUEST, fail_span, untraced_context
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -161,7 +161,7 @@ class Conversation:
 
             span.set_attribute("ricky.turn.ended_session", turn.ended_session)
             if (session_id := self._context.session_id) is not None:
-                span.set_attribute("gen_ai.conversation.id", str(session_id))
+                span.set_attribute(CONVERSATION_ID, str(session_id))
             if turn.ended_session:
                 await self._close_session()
             else:

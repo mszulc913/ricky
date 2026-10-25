@@ -1,3 +1,4 @@
+import json
 import shutil
 import socket
 import subprocess
@@ -6,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 from aiohttp import ClientSession, web
-from aiohttp.test_utils import TestClient, TestServer, unused_port
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request, unused_port
 from structlog.testing import capture_logs
 
 from ricky.config import Config, ConfigStore, open_config_store, settings_path
@@ -232,11 +233,67 @@ async def test_the_login_and_static_files_need_no_session(client: TestClient, pa
 
 
 async def test_the_vitals_report_missing_telemetry(client: TestClient) -> None:
-    response = await client.get("/api/vitals?period=15m", headers=signed_in())
+    response = await client.get("/api/vitals", headers=signed_in())
 
+    empty = {"count": 0, "p50": None, "p95": None, "p99": None}
     assert (response.status, await response.json()) == (
         200,
-        {"telemetry_available": False, "period": "15m", "latency": [], "tokens": {}},
+        {
+            "telemetry_available": False,
+            "session": None,
+            "sessions": [],
+            "latency": [],
+            "response": empty,
+            "ttft": empty,
+            "speed": empty,
+            "audio": empty,
+        },
+    )
+
+
+async def test_the_system_report_includes_the_metrics_history(
+    store: ConfigStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(system, "_ram", lambda: {"used": 512, "total": 1024})
+    monkeypatch.setattr(system, "_temperature", lambda: 41.5)
+    monkeypatch.setattr(system._CpuSampler, "read", lambda _self: 12.5)
+    app = create_app(store)
+    metrics = system.MetricsHistory()
+    app[dashboard_app._METRICS] = metrics
+    metrics.record(at=1000.0)
+    monkeypatch.setattr(
+        system,
+        "health",
+        lambda _config, sample: {"cpu": None if sample is None else sample.cpu_percent},
+    )
+    monkeypatch.setattr(system, "system_state", lambda: {"assistant_service": None})
+    monkeypatch.setattr(system, "journal", lambda: {"available": False, "lines": []})
+
+    request = make_mocked_request("GET", "/api/system", app=app)
+    response = await dashboard_app._system(request)
+
+    assert isinstance(response.body, bytes)
+    assert (response.status, json.loads(response.body)) == (
+        200,
+        {
+            "health": {"cpu": 12.5},
+            "history": {
+                "interval": 30,
+                "window": 24 * 60 * 60,
+                "until": 1000.0,
+                "samples": [
+                    {
+                        "at": 1000.0,
+                        "cpu_percent": 12.5,
+                        "memory_used": 512,
+                        "memory_total": 1024,
+                        "temperature_c": 41.5,
+                    }
+                ],
+            },
+            "system": {"assistant_service": None},
+            "logs": {"available": False, "lines": []},
+        },
     )
 
 

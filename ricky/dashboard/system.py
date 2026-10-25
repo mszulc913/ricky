@@ -1,16 +1,24 @@
+import asyncio
 import os
 import shutil
 import subprocess
 import time
+from collections import deque
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.network import host_addresses, interfaces
+from ricky.logging import get_logger
 from ricky.service import RICKY_SERVICE
 
+logger = get_logger()
+
 _REACHY_SERVICE = "reachy-mini-daemon.service"
+_SAMPLE_SECONDS = 30
+_WINDOW_SECONDS = 24 * 60 * 60
 _PROC = Path("/proc")
 _MEMINFO = _PROC / "meminfo"
 _STAT = _PROC / "stat"
@@ -64,17 +72,83 @@ class _ProcessSampler:
         return round(100 * (ticks - previous[0]) / clock / elapsed, 1)
 
 
-_CPU = _CpuSampler()
 _PROCESS = _ProcessSampler()
 
 
-def health(config: Config) -> dict[str, object]:
-    try:
-        cpu_percent = _CPU.read()
-    except (OSError, ValueError):
-        cpu_percent = None
+@dataclass(frozen=True)
+class _Sample:
+    at: float
+    cpu_percent: float | None
+    memory_used: int
+    memory_total: int
+    temperature_c: float | None
+
+
+class MetricsHistory:
+    def __init__(self, interval: float = _SAMPLE_SECONDS, window: float = _WINDOW_SECONDS) -> None:
+        self._interval = interval
+        self._window = window
+        self._samples: deque[_Sample] = deque()
+        self._cpu = _CpuSampler()
+        self._task: asyncio.Task[None] | None = None
+
+    def record(self, at: float | None = None) -> None:
+        now = time.time() if at is None else at
+        memory = _ram()
+        try:
+            cpu_percent = self._cpu.read()
+        except (OSError, ValueError):
+            cpu_percent = None
+        self._samples.append(
+            _Sample(now, cpu_percent, memory["used"], memory["total"], _temperature())
+        )
+        while self._samples and now - self._samples[0].at > self._window:
+            self._samples.popleft()
+
+    def latest(self) -> _Sample | None:
+        return self._samples[-1] if self._samples else None
+
+    def report(self) -> dict[str, object]:
+        return {
+            "interval": self._interval,
+            "window": self._window,
+            "until": round(self._samples[-1].at if self._samples else time.time(), 1),
+            "samples": [
+                {
+                    "at": round(sample.at, 1),
+                    "cpu_percent": sample.cpu_percent,
+                    "memory_used": sample.memory_used,
+                    "memory_total": sample.memory_total,
+                    "temperature_c": sample.temperature_c,
+                }
+                for sample in self._samples
+            ],
+        }
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run())
+
+    async def stop(self) -> None:
+        if self._task is None:
+            return
+        self._task.cancel()
+        with suppress(asyncio.CancelledError):
+            await self._task
+        self._task = None
+
+    async def _run(self) -> None:
+        while True:
+            try:
+                self.record()
+            except Exception:
+                logger.exception("metrics sample failed")
+            await asyncio.sleep(self._interval)
+
+
+def health(config: Config, sample: _Sample | None) -> dict[str, object]:
     return {
-        "cpu_percent": cpu_percent,
+        "cpu_percent": None if sample is None else sample.cpu_percent,
         "load": [round(value, 2) for value in os.getloadavg()],
         "memory": _ram(),
         "disk": {
