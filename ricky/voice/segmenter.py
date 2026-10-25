@@ -2,7 +2,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from ricky.config import ConfigView, VoiceConfig
+from ricky.config import ConfigView, SttConfig
 from ricky.robot import AudioFrame
 
 
@@ -26,7 +26,7 @@ class Utterance:
 
 
 class Segmenter:
-    def __init__(self, config: ConfigView[VoiceConfig]) -> None:
+    def __init__(self, config: ConfigView[SttConfig]) -> None:
         self._config = config
         self._preroll = _Preroll()
         self._heard: list[HeardFrame] | None = None

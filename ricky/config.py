@@ -151,6 +151,52 @@ class SttConfig(_Model):
         default="",
         description="Speech-to-text model identifier.",
     )
+    vad_threshold: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Voice-activity probability above which an audio frame starts speech.",
+    )
+    vad_release_threshold: float = Field(
+        default=0.35,
+        ge=0,
+        le=1,
+        description=(
+            "Voice-activity probability below which ongoing speech ends; "
+            "keeps soft syllables from splitting an utterance."
+        ),
+    )
+    preroll_seconds: float = Field(
+        default=0.6,
+        ge=0,
+        description=(
+            "Seconds of audio kept before detected speech so the start of an utterance is not lost."
+        ),
+    )
+    silence_seconds: float = Field(
+        default=1.0,
+        ge=0,
+        description="Seconds of silence that end an utterance.",
+    )
+    barge_in_seconds: float = Field(
+        default=0.3,
+        ge=0,
+        description=(
+            "Seconds of speech in the current utterance needed to interrupt the assistant "
+            "while it responds; pauses shorter than silence_seconds do not reset it."
+        ),
+    )
+    max_utterance_seconds: float = Field(
+        default=30.0,
+        gt=0,
+        description="Maximum length of one utterance in seconds.",
+    )
+
+    @model_validator(mode="after")
+    def _release_below_threshold(self) -> Self:
+        if self.vad_release_threshold > self.vad_threshold:
+            raise ValueError("vad_release_threshold must not exceed vad_threshold")
+        return self
 
 
 class PiperTtsConfig(_Model):
@@ -194,6 +240,23 @@ class TtsConfig(_Model):
     )
     openrouter: OpenRouterTtsConfig = Field(
         default_factory=OpenRouterTtsConfig, description="Paid OpenRouter settings."
+    )
+    volume_boost: Annotated[float, ModelVisible(editable=True)] = Field(
+        default=1.0,
+        ge=0,
+        le=4.0,
+        allow_inf_nan=False,
+        description="Gain for synthesized speech, limited so it never clips; 1.0 leaves it as is.",
+    )
+    speed: Annotated[float, ModelVisible(editable=True)] = Field(
+        default=1.0,
+        ge=0.5,
+        le=2.0,
+        allow_inf_nan=False,
+        description=(
+            "Speed multiplier for synthesized speech that keeps its pitch; "
+            "1.0 leaves it unchanged, 2.0 speaks twice as fast."
+        ),
     )
 
     @model_validator(mode="before")
@@ -336,72 +399,6 @@ class WakeConfig(_Model):
     )
 
 
-class VoiceConfig(_Model):
-    vad_threshold: float = Field(
-        default=0.5,
-        ge=0,
-        le=1,
-        description="Voice-activity probability above which an audio frame starts speech.",
-    )
-    vad_release_threshold: float = Field(
-        default=0.35,
-        ge=0,
-        le=1,
-        description=(
-            "Voice-activity probability below which ongoing speech ends; "
-            "keeps soft syllables from splitting an utterance."
-        ),
-    )
-    speech_volume_boost: Annotated[float, ModelVisible(editable=True)] = Field(
-        default=2.0,
-        ge=0,
-        le=4.0,
-        allow_inf_nan=False,
-        description="Gain for synthesized speech, limited so it never clips; 1.0 leaves it as is.",
-    )
-    speech_speed: Annotated[float, ModelVisible(editable=True)] = Field(
-        default=1.0,
-        ge=0.5,
-        le=2.0,
-        allow_inf_nan=False,
-        description=(
-            "Speed multiplier for synthesized speech that keeps its pitch; "
-            "1.0 leaves it unchanged, 2.0 speaks twice as fast."
-        ),
-    )
-    preroll_seconds: float = Field(
-        default=0.6,
-        ge=0,
-        description=(
-            "Seconds of audio kept before detected speech so the start of an utterance is not lost."
-        ),
-    )
-    silence_seconds: float = Field(
-        default=1.0,
-        ge=0,
-        description="Seconds of silence that end an utterance.",
-    )
-    barge_in_seconds: float = Field(
-        default=0.3,
-        ge=0,
-        description=(
-            "Seconds of speech in the current utterance needed to interrupt the assistant "
-            "while it responds; pauses shorter than silence_seconds do not reset it."
-        ),
-    )
-    max_utterance_seconds: float = Field(
-        default=30.0,
-        gt=0,
-        description="Maximum length of one utterance in seconds.",
-    )
-
-    @model_validator(mode="after")
-    def _release_below_threshold(self) -> Self:
-        if self.vad_release_threshold > self.vad_threshold:
-            raise ValueError("vad_release_threshold must not exceed vad_threshold")
-        return self
-
-
 class AlertsConfig(_Model):
     enabled: bool = Field(
         default=True,
@@ -512,7 +509,9 @@ class Config(_Model):
     )
     api: ApiConfig = Field(default_factory=ApiConfig, description="API connection settings.")
     llm: LlmConfig = Field(default_factory=LlmConfig, description="Chat model settings.")
-    stt: SttConfig = Field(default_factory=SttConfig, description="Speech-to-text settings.")
+    stt: SttConfig = Field(
+        default_factory=SttConfig, description="Speech input and transcription settings."
+    )
     tts: TtsConfig = Field(default_factory=TtsConfig, description="Text-to-speech settings.")
     audio: AudioConfig = Field(
         default_factory=AudioConfig, description="Microphone and speaker selection."
@@ -531,9 +530,6 @@ class Config(_Model):
         default_factory=MemoryConfig, description="Memory the assistant keeps across conversations."
     )
     wake: WakeConfig = Field(default_factory=WakeConfig, description="Wake word detection.")
-    voice: VoiceConfig = Field(
-        default_factory=VoiceConfig, description="Audio capture and speech behaviour."
-    )
     alerts: AlertsConfig = Field(
         default_factory=AlertsConfig, description="Startup, stop and error sounds."
     )
@@ -723,10 +719,6 @@ class ConfigStore:
     @property
     def session_store(self) -> ConfigView[SessionStoreConfig]:
         return _View(lambda: self._current.session_store)
-
-    @property
-    def voice(self) -> ConfigView[VoiceConfig]:
-        return _View(lambda: self._current.voice)
 
     @property
     def alerts(self) -> ConfigView[AlertsConfig]:

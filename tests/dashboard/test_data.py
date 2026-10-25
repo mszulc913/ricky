@@ -315,7 +315,7 @@ def test_settings_mask_secrets(path: str, settings: dict[str, object], shown: st
         pytest.param("dashboard.cert", {}, {"type": "path?", "value": None}, id="unset-path"),
         pytest.param("dashboard.port", {}, {"type": "int", "value": 8080}, id="int"),
         pytest.param("dashboard.enabled", {}, {"type": "bool", "value": True}, id="bool"),
-        pytest.param("voice.speech_speed", {}, {"type": "float", "value": 1.0}, id="float"),
+        pytest.param("tts.speed", {}, {"type": "float", "value": 1.0}, id="float"),
     ],
 )
 def test_settings_label_types_and_show_json_values(

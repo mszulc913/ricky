@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.config import VoiceConfig
+from ricky.config import SttConfig
 from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
 from ricky.wake_record.console import TerminalConsole
@@ -24,10 +24,10 @@ def voiced_frame(value: float) -> AudioFrame:
 
 
 class VoiceSettings:
-    def __init__(self, config: VoiceConfig | None = None) -> None:
-        self._config = config or VoiceConfig()
+    def __init__(self, config: SttConfig | None = None) -> None:
+        self._config = config or SttConfig()
 
-    def read(self) -> VoiceConfig:
+    def read(self) -> SttConfig:
         return self._config
 
 
@@ -99,7 +99,7 @@ async def test_the_recorder_reports_the_voice_it_hears_with_a_level() -> None:
         [silence_frame()] * 2 + [voiced_frame(0.5)] * 10 + [silence_frame()] * 30
     )
     recorder = UtteranceRecorder(
-        audio, FakeVoiceActivityDetector, VoiceSettings(VoiceConfig(silence_seconds=0.8))
+        audio, FakeVoiceActivityDetector, VoiceSettings(SttConfig(silence_seconds=0.8))
     )
     view = FakeRecordingView()
 

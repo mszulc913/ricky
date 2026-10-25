@@ -5,7 +5,7 @@ from contextlib import aclosing
 
 from opentelemetry import trace
 
-from ricky.config import ConfigView, VoiceConfig
+from ricky.config import ConfigView, TtsConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, ToolCall, TurnEvent
 from ricky.robot import Activity, AudioDevice, MotionDevice
@@ -28,7 +28,7 @@ class SpeechRenderer(Renderer):
         self,
         tts: TextToSpeech,
         audio: AudioDevice,
-        config: ConfigView[VoiceConfig],
+        config: ConfigView[TtsConfig],
         motion: MotionDevice,
     ) -> None:
         self._tts = tts
@@ -58,8 +58,8 @@ class SpeechRenderer(Renderer):
             shaped = await asyncio.to_thread(
                 apply_effects,
                 speech,
-                speed=config.speech_speed,
-                volume_boost=config.speech_volume_boost,
+                speed=config.speed,
+                volume_boost=config.volume_boost,
             )
             self._audio.play(shaped)
 

@@ -293,21 +293,21 @@ def test_a_bad_wake_engine_is_rejected() -> None:
         _ = open_config_store().current
 
 
-def test_the_speech_volume_boost_comes_from_the_settings_file() -> None:
-    write_settings({"voice": {"speech_volume_boost": 2.5}})
+def test_the_volume_boost_comes_from_the_settings_file() -> None:
+    write_settings({"tts": {"volume_boost": 2.5}})
 
     config = open_config_store().current
 
-    assert config.voice.speech_volume_boost == 2.5
+    assert config.tts.volume_boost == 2.5
 
 
 @pytest.mark.parametrize("speed", [0.5, 1.5, 2.0])
-def test_the_speech_speed_comes_from_the_settings_file(speed: float) -> None:
-    write_settings({"voice": {"speech_speed": speed}})
+def test_the_speed_comes_from_the_settings_file(speed: float) -> None:
+    write_settings({"tts": {"speed": speed}})
 
     config = open_config_store().current
 
-    assert config.voice.speech_speed == speed
+    assert config.tts.speed == speed
 
 
 def test_the_timezone_is_autodetected_from_the_tz_environment_variable(
@@ -365,17 +365,17 @@ def test_a_config_cannot_be_mutated_in_place() -> None:
     config = open_config_store().current
 
     with pytest.raises(ValidationError):
-        config.voice.speech_volume_boost = 2.0  # ty: ignore[invalid-assignment]
+        config.tts.volume_boost = 2.0  # ty: ignore[invalid-assignment]
 
 
 def test_applying_an_edit_replaces_the_current_config() -> None:
     config_store = open_config_store()
     before = config_store.current
 
-    config_store.apply({"voice.speech_volume_boost": 2.5})
+    config_store.apply({"tts.volume_boost": 2.5})
 
-    assert before.voice.speech_volume_boost == 2.0
-    assert config_store.current.voice.speech_volume_boost == 2.5
+    assert before.tts.volume_boost == 1.0
+    assert config_store.current.tts.volume_boost == 2.5
 
 
 def test_reloading_picks_up_a_change_another_process_saved() -> None:
@@ -392,12 +392,12 @@ def test_an_edit_keeps_a_change_another_process_saved() -> None:
     stale = open_config_store()
     open_config_store().apply({"dashboard.token": "saved-elsewhere"})
 
-    stale.apply({"voice.speech_volume_boost": 2.5})
+    stale.apply({"tts.volume_boost": 2.5})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
     assert settings == {
         "dashboard": {"token": "saved-elsewhere"},
-        "voice": {"speech_volume_boost": 2.5},
+        "tts": {"volume_boost": 2.5},
     }
     assert stale.current.dashboard.token == "saved-elsewhere"
 
@@ -408,7 +408,7 @@ def test_an_edit_over_a_broken_settings_file_is_refused() -> None:
     settings_path().write_text("{", encoding="utf-8")
 
     with pytest.raises(ConfigError, match="is not valid JSON"):
-        config_store.apply({"voice.speech_volume_boost": 2.5})
+        config_store.apply({"tts.volume_boost": 2.5})
 
     assert settings_path().read_text(encoding="utf-8") == "{"
 
@@ -474,19 +474,19 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"conversation.turn_grace": -1},
         {"conversation.turn_grace": 601},
         {"conversation.turn_grace": "inf"},
-        {"voice.vad_threshold": 1.5},
-        {"voice.vad_release_threshold": -0.1},
-        {"voice.vad_release_threshold": 0.6},
+        {"stt.vad_threshold": 1.5},
+        {"stt.vad_release_threshold": -0.1},
+        {"stt.vad_release_threshold": 0.6},
         {"wake.threshold": -0.1},
         {"wake.threshold": 1.5},
-        {"voice.speech_volume_boost": -1},
-        {"voice.speech_volume_boost": 4.1},
-        {"voice.speech_volume_boost": "inf"},
-        {"voice.speech_volume_boost": "nan"},
-        {"voice.speech_speed": 0.4},
-        {"voice.speech_speed": 2.1},
-        {"voice.speech_speed": "nan"},
-        {"voice.max_utterance_seconds": 0},
+        {"tts.volume_boost": -1},
+        {"tts.volume_boost": 4.1},
+        {"tts.volume_boost": "inf"},
+        {"tts.volume_boost": "nan"},
+        {"tts.speed": 0.4},
+        {"tts.speed": 2.1},
+        {"tts.speed": "nan"},
+        {"stt.max_utterance_seconds": 0},
     ],
 )
 def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
@@ -501,19 +501,19 @@ def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
 
 def test_a_view_tracks_the_applied_config() -> None:
     config_store = open_config_store()
-    voice = config_store.voice
+    tts = config_store.tts
 
-    config_store.apply({"voice.speech_volume_boost": 3.0})
+    config_store.apply({"tts.volume_boost": 3.0})
 
-    assert voice.read().speech_volume_boost == 3.0
+    assert tts.read().volume_boost == 3.0
 
 
 def test_an_applied_edit_survives_a_reload() -> None:
     config_store = open_config_store()
 
-    config_store.apply({"voice.speech_volume_boost": 2.5})
+    config_store.apply({"tts.volume_boost": 2.5})
 
-    assert open_config_store().current.voice.speech_volume_boost == 2.5
+    assert open_config_store().current.tts.volume_boost == 2.5
 
 
 def test_an_applied_top_level_edit_survives_a_reload() -> None:
@@ -610,11 +610,19 @@ def test_config_options_lists_every_setting() -> None:
         "llm.max_iterations",
         "llm.tool_timeout",
         "stt.model",
+        "stt.vad_threshold",
+        "stt.vad_release_threshold",
+        "stt.preroll_seconds",
+        "stt.silence_seconds",
+        "stt.barge_in_seconds",
+        "stt.max_utterance_seconds",
         "tts.provider",
         "tts.piper.voice",
         "tts.piper.threads",
         "tts.openrouter.model",
         "tts.openrouter.voice",
+        "tts.volume_boost",
+        "tts.speed",
         "audio.input_device",
         "audio.output_device",
         "web.exa_api_key",
@@ -631,14 +639,6 @@ def test_config_options_lists_every_setting() -> None:
         "wake.min_remainder_len",
         "wake.model",
         "wake.threshold",
-        "voice.vad_threshold",
-        "voice.vad_release_threshold",
-        "voice.speech_volume_boost",
-        "voice.speech_speed",
-        "voice.preroll_seconds",
-        "voice.silence_seconds",
-        "voice.barge_in_seconds",
-        "voice.max_utterance_seconds",
         "alerts.enabled",
         "telemetry.service_name",
         "telemetry.local_storage",
@@ -714,6 +714,8 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "tts.piper.threads",
         "tts.openrouter.model",
         "tts.openrouter.voice",
+        "tts.volume_boost",
+        "tts.speed",
         "audio.input_device",
         "audio.output_device",
         "web.search_provider",
@@ -722,8 +724,6 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "conversation.timeout",
         "conversation.turn_grace",
         "wake.phrases",
-        "voice.speech_volume_boost",
-        "voice.speech_speed",
     ]
 
 
@@ -732,10 +732,10 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
 
     assert paths == [
         "timezone",
+        "tts.volume_boost",
+        "tts.speed",
         "conversation.timeout",
         "conversation.turn_grace",
-        "voice.speech_volume_boost",
-        "voice.speech_speed",
     ]
 
 

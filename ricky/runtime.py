@@ -177,6 +177,6 @@ def _build_fetch(config_store: ConfigStore) -> PageFetcher:
 
 def _build_vad(config_store: ConfigStore) -> VAD:
     return SileroVAD(
-        threshold=config_store.current.voice.vad_threshold,
-        release_threshold=config_store.current.voice.vad_release_threshold,
+        threshold=config_store.current.stt.vad_threshold,
+        release_threshold=config_store.current.stt.vad_release_threshold,
     )

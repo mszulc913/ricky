@@ -4,7 +4,7 @@ from collections.abc import AsyncIterable, Iterable, Sequence
 from dataclasses import dataclass
 
 from ricky.alerts import Notifier
-from ricky.config import ConfigStore, ConfigView, VoiceConfig
+from ricky.config import ConfigStore, ConfigView, TtsConfig
 from ricky.conversation import Conversation
 from ricky.conversation.render import (
     BroadcastRenderer,
@@ -108,7 +108,7 @@ def build_assistant(
     conversation = Conversation(
         agent,
         context,
-        _build_renderer(motion, voice_io, config_store.voice, alerts),
+        _build_renderer(motion, voice_io, config_store.tts, alerts),
         motion,
         config=config_store.conversation,
         alerts=alerts,
@@ -121,7 +121,7 @@ def build_assistant(
 def _build_renderer(
     motion: MotionDevice,
     voice_io: VoiceIO | None,
-    config: ConfigView[VoiceConfig],
+    config: ConfigView[TtsConfig],
     alerts: Notifier,
 ) -> Renderer:
     speech = []
@@ -147,7 +147,7 @@ def _build_inputs(
                 motion,
                 conversation,
                 wake_detector=voice_io.wake_detector,
-                config=config_store.voice,
+                config=config_store.stt,
             )
         )
     if lines is not None:
