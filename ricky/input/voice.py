@@ -42,7 +42,6 @@ class VoiceInput(Input):
         self._segmenter = Segmenter(config)
         self._recording: _Recording | None = None
         self._was_listening_for_wake = False
-        self._continuous_speech_duration = 0.0
         self._last_doa: Doa | None = None
 
     async def run(self) -> None:
@@ -50,9 +49,6 @@ class VoiceInput(Input):
             while True:
                 frame = await self._audio.read_frame()
                 is_speech = await self._vad.is_speech(frame)
-                self._continuous_speech_duration = (
-                    (self._continuous_speech_duration + frame.duration) if is_speech else 0.0
-                )
 
                 if is_speech and frame.doa is not None and frame.doa != self._last_doa:
                     self._motion.track_speaker(frame.doa)
@@ -116,16 +112,15 @@ class VoiceInput(Input):
 
     def _on_speech_start(self) -> None:
         barge_in = self._conversation.state is ConversationState.RESPONDING
-        if barge_in and self._continuous_speech_duration < self._config.read().barge_in_seconds:
-            logger.debug("barge-in too short", duration=self._continuous_speech_duration)
+        if barge_in and self._segmenter.speech_duration < self._config.read().barge_in_seconds:
+            logger.debug("barge-in too short", speech_duration=self._segmenter.speech_duration)
             return
 
         logger.debug("recording started")
-        self._segmenter.start()
         self._recording = _Recording()
         with self._recording.use_span():
             if barge_in:
-                logger.info("barge-in", speech_length=self._continuous_speech_duration)
+                logger.info("barge-in", speech_duration=self._segmenter.speech_duration)
                 self._conversation.interrupt()
 
 

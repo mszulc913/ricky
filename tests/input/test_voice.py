@@ -46,6 +46,7 @@ MAX_UTTERANCE_FRAMES = 20
 # it sits half a frame above the frames it holds; the rest are thresholds, so they sit
 # half a frame below the frame that has to trip them.
 PREROLL = (PREROLL_FRAMES + 0.5) * FRAME_SECONDS
+SINGLE_FRAME_PREROLL = (1 + 0.5) * FRAME_SECONDS
 SILENCE = (SILENCE_FRAMES - 0.5) * FRAME_SECONDS
 BARGE_IN = (BARGE_IN_FRAMES - 0.5) * FRAME_SECONDS
 MAX_UTTERANCE = (MAX_UTTERANCE_FRAMES - 0.5) * FRAME_SECONDS
@@ -67,6 +68,8 @@ def build(
     transcripts: Sequence[str | Exception] = (),
     state: ConversationState = ConversationState.IDLE,
     max_utterance: float = MAX_UTTERANCE,
+    preroll: float = PREROLL,
+    barge_in: float = BARGE_IN,
     audio: FakeAudioDevice | None = None,
     stt: FakeSpeechToText | None = None,
     conversation: FakeConversation | None = None,
@@ -79,9 +82,9 @@ def build(
     motion = FakeMotionDevice() if motion is None else motion
     config_store = build_config_store(
         voice=VoiceConfig(
-            preroll_seconds=PREROLL,
+            preroll_seconds=preroll,
             silence_seconds=SILENCE,
-            barge_in_seconds=BARGE_IN,
+            barge_in_seconds=barge_in,
             max_utterance_seconds=max_utterance,
         ),
     )
@@ -296,32 +299,70 @@ async def test_sustained_speech_interrupts_a_response() -> None:
     assert harness.stt.transcribed == [BARGE_IN_FRAMES + 1 + SILENCE_FRAMES]
 
 
-async def test_a_barge_in_recording_opens_with_its_own_preroll() -> None:
-    frames = [speech_frame()] * 2 + [silence_frame()] * 2 + [speech_frame()] * 4
+async def test_a_barge_in_recording_starts_at_the_first_spoken_frame() -> None:
+    speech = [speech_frame()] * (BARGE_IN_FRAMES + 2)
     harness = build(
-        frames=frames,
+        frames=[silence_frame()] * 2 + speech,
         transcripts=["stop talking"],
         state=ConversationState.RESPONDING,
+        preroll=SINGLE_FRAME_PREROLL,
     )
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.stt.transcribed == [PREROLL_FRAMES + 1 + SILENCE_FRAMES]
+    assert harness.stt.transcribed == [len(speech) + SILENCE_FRAMES]
     assert harness.conversation.interactions == Interactions(
-        submitted=("stop talking",), keep_alives=1, interrupts=1
+        submitted=("stop talking",), keep_alives=2, interrupts=1
     )
 
 
-async def test_a_brief_noise_does_not_interrupt_a_response() -> None:
-    burst = BARGE_IN_FRAMES - 1
-    frames = [speech_frame()] * burst + [silence_frame()] * 2 + [speech_frame()] * burst
+@pytest.mark.parametrize(
+    ("pause", "interactions", "transcribed"),
+    [
+        pytest.param(
+            SILENCE_FRAMES - 1,
+            Interactions(submitted=("stop talking",), keep_alives=1, interrupts=1),
+            [2 * (BARGE_IN_FRAMES - 1) + SILENCE_FRAMES - 1 + SILENCE_FRAMES],
+            id="shorter than the silence",
+        ),
+        pytest.param(SILENCE_FRAMES + 1, Interactions(), [], id="longer than the silence"),
+    ],
+)
+async def test_a_barge_in_counts_speech_across_a_pause_shorter_than_the_silence(
+    pause: int, interactions: Interactions, transcribed: list[int]
+) -> None:
+    burst = [speech_frame()] * (BARGE_IN_FRAMES - 1)
+    frames = burst + [silence_frame()] * pause + burst
     harness = build(
         frames=frames,
         transcripts=["stop talking"],
         state=ConversationState.RESPONDING,
     )
 
-    # long enough that a recording opened by either burst would have closed by now
+    await run_until(harness.voice, lambda: harness.audio.served > len(frames) + SILENCE_FRAMES)
+
+    assert harness.conversation.interactions == interactions
+    assert harness.stt.transcribed == transcribed
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        pytest.param([speech_frame()] * (BARGE_IN_FRAMES - 1), id="brief burst"),
+        pytest.param(
+            [speech_frame()] + [silence_frame()] * BARGE_IN_FRAMES + [speech_frame()],
+            id="sparse speech frames",
+        ),
+    ],
+)
+async def test_too_little_speech_does_not_interrupt_a_response(frames: list[AudioFrame]) -> None:
+    harness = build(
+        frames=frames,
+        transcripts=["stop talking"],
+        state=ConversationState.RESPONDING,
+    )
+
+    # long enough that a recording opened by the speech would have closed by now
     await run_until(harness.voice, lambda: harness.audio.served > len(frames) + SILENCE_FRAMES)
 
     assert harness.conversation.interactions == Interactions()

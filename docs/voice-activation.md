@@ -57,10 +57,14 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
 
 ## Interrupting and ending
 
-`VoiceInput` treats sustained speech as a barge-in only while `RESPONDING`, and only
-after `voice.barge_in_seconds` (default 1.0) of continuous speech. It then calls `Conversation.interrupt()`,
-which cancels the response and returns to `LISTENING`; the recording that follows is
-submitted as a fresh turn.
+`VoiceInput` treats speech as a barge-in only while `RESPONDING`. It waits until the
+utterance holds `voice.barge_in_seconds` (default 0.3) of speech; a pause shorter than
+`voice.silence_seconds` does not reset that count. It then calls `Conversation.interrupt()`,
+which cancels the response and returns to `LISTENING`. The recording keeps the whole
+utterance, including its preroll, and is submitted as a fresh turn.
+
+Ricky does not cancel the speaker echo itself. On the robot, the Reachy SDK enables
+WebRTC echo cancellation in its capture pipeline. The host audio device has none.
 
 The session closes when `conversation.timeout` passes with no speech (default 120
 seconds); `wake()`, `submit()` and `keep_alive()` all restart that clock. A turn still running at the deadline gets `conversation.turn_grace` more seconds

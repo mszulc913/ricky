@@ -31,6 +31,7 @@ class Segmenter:
         self._preroll = _Preroll()
         self._heard: list[HeardFrame] | None = None
         self._duration = 0.0
+        self._speech_duration = 0.0
         self._silence = 0.0
 
     @property
@@ -41,16 +42,22 @@ class Segmenter:
     def duration(self) -> float:
         return self._duration if self._heard is not None else 0.0
 
+    @property
+    def speech_duration(self) -> float:
+        return self._speech_duration if self._heard is not None else 0.0
+
     def hear(self, frame: AudioFrame, is_speech: bool) -> Utterance | None:
         config = self._config.read()
         heard = HeardFrame(frame, is_speech)
         self._preroll.append(heard, seconds=config.preroll_seconds)
         if self._heard is None:
             if is_speech:
-                self.start()
+                self._start()
             return None
         self._heard.append(heard)
         self._duration += frame.duration
+        if is_speech:
+            self._speech_duration += frame.duration
         self._silence = 0.0 if is_speech else self._silence + frame.duration
         cut_off = self._duration >= config.max_utterance_seconds
         if not cut_off and self._silence < config.silence_seconds:
@@ -59,14 +66,17 @@ class Segmenter:
         self._heard = None
         return utterance
 
-    def start(self) -> None:
-        self._heard = self._preroll.snapshot()
-        self._duration = sum(heard.frame.duration for heard in self._heard)
-        self._silence = 0.0
-
     def reset(self) -> None:
         self._preroll.clear()
         self._heard = None
+
+    def _start(self) -> None:
+        self._heard = self._preroll.snapshot()
+        self._duration = sum(heard.frame.duration for heard in self._heard)
+        self._speech_duration = sum(
+            heard.frame.duration for heard in self._heard if heard.is_speech
+        )
+        self._silence = 0.0
 
 
 class _Preroll:
