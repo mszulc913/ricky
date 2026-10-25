@@ -623,6 +623,7 @@ def test_config_options_lists_every_setting() -> None:
         "tts.openrouter.voice",
         "tts.volume_boost",
         "tts.speed",
+        "tts.sentence_pause_seconds",
         "audio.input_device",
         "audio.output_device",
         "web.exa_api_key",
@@ -716,6 +717,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "tts.openrouter.voice",
         "tts.volume_boost",
         "tts.speed",
+        "tts.sentence_pause_seconds",
         "audio.input_device",
         "audio.output_device",
         "web.search_provider",
@@ -734,6 +736,7 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
         "timezone",
         "tts.volume_boost",
         "tts.speed",
+        "tts.sentence_pause_seconds",
         "conversation.timeout",
         "conversation.turn_grace",
     ]

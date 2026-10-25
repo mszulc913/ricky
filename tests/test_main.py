@@ -350,6 +350,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "openrouter": {"model": "mistralai/voxtral-mini-tts-2603", "voice": "en_paul_neutral"},
             "volume_boost": 1.0,
             "speed": 1.0,
+            "sentence_pause_seconds": 0.4,
         },
         "audio": {"input_device": "", "output_device": ""},
         "web": {
