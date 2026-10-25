@@ -160,6 +160,14 @@ class SttConfig(_Model):
         default="",
         description="Speech-to-text model identifier.",
     )
+    language: Annotated[str, ModelVisible()] = Field(
+        default="en",
+        pattern=r"^([a-z]{2})?$",
+        description=(
+            "ISO-639-1 code of the language spoken, for example en; "
+            "empty lets the speech-to-text model guess it."
+        ),
+    )
     vad_threshold: float = Field(
         default=0.4,
         ge=0,
@@ -279,12 +287,22 @@ class TtsConfig(_Model):
             "1.0 leaves it unchanged, 2.0 speaks twice as fast."
         ),
     )
+    chunking: Annotated[Literal["sentence", "message"], ModelVisible(editable=True)] = Field(
+        default="message",
+        description=(
+            "How a reply is cut into text-to-speech requests: message sends all text up to "
+            "a tool call or the end of the reply at once, which sounds natural but starts "
+            "later; sentence sends each sentence as soon as it is complete."
+        ),
+    )
     sentence_pause_seconds: Annotated[float, ModelVisible(editable=True)] = Field(
         default=0.0,
         ge=0,
         le=2.0,
         allow_inf_nan=False,
-        description="Seconds of silence between spoken sentences; speed does not change it.",
+        description=(
+            "Seconds of silence between spoken chunks of a reply; speed does not change it."
+        ),
     )
     emotion_tags: TagList = Field(
         default=(),

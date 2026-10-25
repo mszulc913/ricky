@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import AsyncGenerator
 
 import numpy as np
 import pytest
@@ -25,15 +26,15 @@ SECOND = "And the second one follows."
 
 
 class FailingTextToSpeech(FakeTextToSpeech):
-    async def _attempt(self, text: str) -> PCM:  # noqa: ARG002
+    def _attempt(self, text: str) -> AsyncGenerator[PCM]:  # noqa: ARG002
         raise RuntimeError("tts is down")
 
 
 class SecondSentenceFailingTextToSpeech(FakeTextToSpeech):
-    async def _attempt(self, text: str) -> PCM:
+    def _attempt(self, text: str) -> AsyncGenerator[PCM]:
         if text == SECOND:
             raise RuntimeError("tts is down")
-        return await super()._attempt(text)
+        return super()._attempt(text)
 
 
 class PlaybackActivityRecorder(FakeMotionDevice):
@@ -50,7 +51,7 @@ class PlaybackActivityRecorder(FakeMotionDevice):
 
 
 def speech_renderer(tts: FakeTextToSpeech, audio: FakeAudioDevice) -> SpeechRenderer:
-    config_store = build_config_store()
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence"))
     return SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
 
@@ -72,7 +73,7 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 ) -> None:
     tts = FakeTextToSpeech(samples_per_char=1, amplitude=synthesized)
     audio = FakeAudioDevice()
-    config_store = build_config_store(tts=TtsConfig(volume_boost=boost))
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence", volume_boost=boost))
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
@@ -83,7 +84,7 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 async def test_the_volume_gain_stays_constant_across_a_turn() -> None:
     tts = FakeTextToSpeech(samples_per_char=1, amplitudes=(0.5, 0.1))
     audio = FakeAudioDevice()
-    config_store = build_config_store(tts=TtsConfig(volume_boost=4.0))
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence", volume_boost=4.0))
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
@@ -99,16 +100,16 @@ async def test_the_volume_gain_stays_constant_across_a_turn() -> None:
 
 async def test_an_applied_edit_reaches_a_running_renderer() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
-    config_store = build_config_store(tts=TtsConfig(volume_boost=1.0))
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence", volume_boost=1.0))
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
     config_store.apply({"tts.volume_boost": 2.0, "tts.speed": 2.0})
     await renderer.render(stream([TextDelta(content=FIRST)]))
 
-    before, after = audio.played
+    before, *after = audio.played
     assert np.array_equal(before, np.full(len(FIRST) * 512, 0.1, dtype=np.float32))
-    assert after == pytest.approx(np.full(len(FIRST) * 512 // 2, 0.2), abs=1e-6)
+    assert np.concatenate(after) == pytest.approx(np.full(len(FIRST) * 512 // 2, 0.2), abs=1e-6)
 
 
 async def test_speaks_each_sentence_as_it_completes() -> None:
@@ -118,6 +119,60 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
 
     assert tts.synthesized == [FIRST, SECOND]
     assert [len(pcm) for pcm in audio.played] == [len(FIRST), len(SECOND)]
+
+
+async def test_message_chunking_speaks_all_text_up_to_a_tool_call_in_one_request() -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
+    config_store = build_config_store(tts=TtsConfig(chunking="message"))
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
+    events = [
+        TextDelta(content=f"{FIRST} "),
+        TextDelta(content=SECOND),
+        ToolCall(name="move", id="1", arguments="{}"),
+        TextDelta(content=FIRST),
+    ]
+
+    await renderer.render(stream(events))
+
+    assert tts.synthesized == [f"{FIRST} {SECOND}", FIRST]
+    assert [len(pcm) for pcm in audio.played] == [len(FIRST) + 1 + len(SECOND), len(FIRST)]
+
+
+async def test_streamed_audio_is_played_chunk_by_chunk_with_one_pause_per_request() -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=512, chunks=2), FakeAudioDevice()
+    config = TtsConfig(chunking="message", sentence_pause_seconds=0.25)
+    config_store = build_config_store(tts=config)
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
+    events = [
+        TextDelta(content=FIRST),
+        ToolCall(name="move", id="1", arguments="{}"),
+        TextDelta(content=SECOND),
+    ]
+
+    await renderer.render(stream(events))
+
+    pause = np.zeros(round(0.25 * SAMPLE_RATE), dtype=np.float32)
+    first_half = np.full(len(FIRST) * 256, 0.1, dtype=np.float32)
+    second_half = np.full(len(SECOND) * 256, 0.1, dtype=np.float32)
+    assert len(audio.played) == 4
+    assert np.array_equal(audio.played[0], first_half)
+    assert np.array_equal(audio.played[1], first_half)
+    assert np.array_equal(audio.played[2], np.concatenate([pause, second_half]))
+    assert np.array_equal(audio.played[3], second_half)
+
+
+async def test_the_volume_gain_only_falls_within_a_streamed_request() -> None:
+    tts = FakeTextToSpeech(samples_per_char=1, amplitudes=(0.1, 0.5, 0.1), chunks=3)
+    audio = FakeAudioDevice()
+    config_store = build_config_store(tts=TtsConfig(chunking="message", volume_boost=4.0))
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
+
+    await renderer.render(stream([TextDelta(content="x" * 30)]))
+
+    assert len(audio.played) == 3
+    assert audio.played[0] == pytest.approx(np.full(10, 0.4))
+    assert audio.played[1] == pytest.approx(np.full(10, 1.0))
+    assert audio.played[2] == pytest.approx(np.full(10, 0.2))
 
 
 @pytest.mark.parametrize(
@@ -130,24 +185,26 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
 )
 async def test_a_pause_of_silence_separates_sentences(speed: float, pause_seconds: float) -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
-    config = TtsConfig(speed=speed, sentence_pause_seconds=pause_seconds)
+    config = TtsConfig(chunking="sentence", speed=speed, sentence_pause_seconds=pause_seconds)
     config_store = build_config_store(tts=config)
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
-    first, second = audio.played
+    played = np.concatenate(audio.played)
+    first = round(len(FIRST) * 512 / speed)
     pause = round(pause_seconds * SAMPLE_RATE)
-    assert len(first) == round(len(FIRST) * 512 / speed)
-    assert len(second) == pause + round(len(SECOND) * 512 / speed)
-    assert np.array_equal(second[:pause], np.zeros(pause, dtype=np.float32))
-    assert np.all(second[pause:] != 0)
+    assert len(played) == first + pause + round(len(SECOND) * 512 / speed)
+    assert np.all(played[:first] != 0)
+    assert np.array_equal(played[first : first + pause], np.zeros(pause, dtype=np.float32))
+    assert np.all(played[first + pause :] != 0)
 
 
 async def test_speaking_starts_with_the_first_played_sentence_and_ends_with_the_turn() -> None:
     audio = FakeAudioDevice()
     motion = PlaybackActivityRecorder(audio)
-    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().tts, motion)
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence"))
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, config_store.tts, motion)
 
     await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
@@ -173,7 +230,8 @@ async def test_a_failed_synthesis_stops_speaking_only_once_it_started(
 ) -> None:
     audio = FakeAudioDevice()
     motion = PlaybackActivityRecorder(audio)
-    renderer = SpeechRenderer(tts, audio, build_config_store().tts, motion)
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence"))
+    renderer = SpeechRenderer(tts, audio, config_store.tts, motion)
 
     with pytest.raises(RuntimeError, match="tts is down"):
         await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
@@ -184,7 +242,8 @@ async def test_a_failed_synthesis_stops_speaking_only_once_it_started(
 async def test_cancellation_stops_speaking() -> None:
     audio = FakeAudioDevice()
     motion = PlaybackActivityRecorder(audio)
-    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().tts, motion)
+    config_store = build_config_store(tts=TtsConfig(chunking="sentence"))
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, config_store.tts, motion)
     gate = asyncio.Event()
     events = [TextDelta(content=f"{FIRST} ")]
 

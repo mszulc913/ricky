@@ -65,7 +65,7 @@ async def test_synthesis_resamples_the_engine_output_to_the_speaker_rate() -> No
     samples = np.full(PIPER_RATE // 10, 0.5, dtype=np.float32)
     engine = FakeEngine(samples)
 
-    audio = await piper(engine).synthesize("hello there")
+    [audio] = [chunk async for chunk in piper(engine).stream("hello there")]
 
     assert audio.sample_rate == SPEAKER_RATE
     assert len(audio.pcm) == SPEAKER_RATE // 10
@@ -77,7 +77,7 @@ async def test_synthesis_keeps_samples_that_already_match_the_speaker_rate() -> 
     samples = np.array([0.1, -0.2, 0.3], dtype=np.float32)
     engine = FakeEngine(samples, sample_rate=SPEAKER_RATE)
 
-    audio = await piper(engine).synthesize("hello there")
+    [audio] = [chunk async for chunk in piper(engine).stream("hello there")]
 
     assert np.array_equal(audio.pcm, samples)
 
@@ -86,14 +86,14 @@ async def test_a_synthesis_failure_is_reported_as_a_text_to_speech_error() -> No
     engine = FakeEngine(error=RuntimeError("the model crashed"))
 
     with pytest.raises(TextToSpeechError, match="the model crashed"):
-        await piper(engine).synthesize("hello there")
+        [chunk async for chunk in piper(engine).stream("hello there")]
 
 
 async def test_synthesis_needs_a_loaded_engine() -> None:
     tts = PiperTextToSpeech(PiperTtsConfig(voice=VOICE), SPEAKER_RATE)
 
     with pytest.raises(TextToSpeechError, match="not loaded"):
-        await tts.synthesize("hello there")
+        [chunk async for chunk in tts.stream("hello there")]
 
 
 async def test_entering_keeps_an_injected_engine() -> None:
@@ -103,7 +103,7 @@ async def test_entering_keeps_an_injected_engine() -> None:
     entered = await tts.__aenter__()
 
     assert entered is tts
-    await tts.synthesize("hello there")
+    [chunk async for chunk in tts.stream("hello there")]
     assert engine.calls == ["hello there"]
 
 

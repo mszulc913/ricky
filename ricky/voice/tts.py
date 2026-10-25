@@ -1,11 +1,11 @@
-import math
 from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Self
 
-import numpy as np
+import soxr
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
-from scipy.signal import resample_poly
 
 from ricky.retry import RetryPolicy
 from ricky.robot import PCM, Audio
@@ -17,8 +17,21 @@ tracer = trace.get_tracer(__name__)
 def resample(pcm: PCM, source_rate: int, target_rate: int) -> PCM:
     if source_rate == target_rate:
         return pcm
-    divisor = math.gcd(source_rate, target_rate)
-    return resample_poly(pcm, target_rate // divisor, source_rate // divisor).astype(np.float32)
+    return soxr.resample(pcm, source_rate, target_rate)
+
+
+class StreamResampler:
+    def __init__(self, source_rate: int, target_rate: int) -> None:
+        self._stream = (
+            None
+            if source_rate == target_rate
+            else soxr.ResampleStream(source_rate, target_rate, num_channels=1, dtype="float32")
+        )
+
+    def feed(self, pcm: PCM, *, last: bool = False) -> PCM:
+        if self._stream is None:
+            return pcm
+        return self._stream.resample_chunk(pcm, last=last)
 
 
 class TextToSpeechError(Exception): ...
@@ -49,28 +62,30 @@ class TextToSpeech(ABC):
             backoff=backoff,
         )
 
-    async def synthesize(self, text: str) -> Audio:
+    async def stream(self, text: str) -> AsyncGenerator[Audio]:
         if not text.strip():
-            return Audio(pcm=np.zeros(0, dtype=np.float32), sample_rate=self._sample_rate)
+            return
         attributes = {
             "gen_ai.operation.name": TEXT_TO_SPEECH,
             "gen_ai.provider.name": self._provider,
             REQUEST_MODEL: self._model,
             "ricky.tts.voice": self._voice,
         }
-        with tracer.start_as_current_span(
-            f"{TEXT_TO_SPEECH} {self._model}",
-            kind=SpanKind.CLIENT,
-            attributes=attributes,
+        with trace.use_span(
+            tracer.start_span(
+                f"{TEXT_TO_SPEECH} {self._model}", kind=SpanKind.CLIENT, attributes=attributes
+            ),
+            end_on_exit=True,
             record_exception=False,
             set_status_on_exception=False,
         ) as span:
             try:
-                pcm = await self._retry.run(self._attempt, text)
+                async with aclosing(self._retry.stream(lambda: self._attempt(text))) as chunks:
+                    async for pcm in chunks:
+                        yield Audio(pcm=pcm, sample_rate=self._sample_rate)
             except TextToSpeechError as e:
                 fail_span(span, e)
                 raise
-        return Audio(pcm=pcm, sample_rate=self._sample_rate)
 
     async def __aenter__(self) -> Self:
         return self
@@ -82,4 +97,4 @@ class TextToSpeech(ABC):
         pass
 
     @abstractmethod
-    async def _attempt(self, text: str) -> PCM: ...
+    def _attempt(self, text: str) -> AsyncGenerator[PCM]: ...

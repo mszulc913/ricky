@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import threading
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Protocol, Self
 
@@ -47,7 +48,7 @@ class PiperTextToSpeech(TextToSpeech):
             self._engine = await asyncio.to_thread(_load_engine, model, self._config.threads)
         return self
 
-    async def _attempt(self, text: str) -> PCM:
+    async def _attempt(self, text: str) -> AsyncGenerator[PCM]:
         engine = self._engine
         if engine is None:
             raise TextToSpeechError("the piper voice is not loaded")
@@ -55,7 +56,7 @@ class PiperTextToSpeech(TextToSpeech):
             pcm = await asyncio.to_thread(engine.synth, text)
         except Exception as e:
             raise TextToSpeechError(f"piper synthesis failed: {e}") from e
-        return resample(np.asarray(pcm, dtype=np.float32), engine.sample_rate, self._sample_rate)
+        yield resample(np.asarray(pcm, dtype=np.float32), engine.sample_rate, self._sample_rate)
 
 
 def fetch_voice_model(config: PiperTtsConfig, cache: Path) -> Path:

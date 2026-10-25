@@ -23,6 +23,7 @@ class OpenRouterSpeechToText(SpeechToText):
         api_key: str,
         model: str,
         *,
+        language: str = "",
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -32,6 +33,7 @@ class OpenRouterSpeechToText(SpeechToText):
         super().__init__(
             model=model, provider="openrouter", max_retries=max_retries, backoff=backoff
         )
+        self._language = language
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -44,7 +46,7 @@ class OpenRouterSpeechToText(SpeechToText):
         )
 
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
-        payload = _build_payload(self._model, _encode_audio(frames))
+        payload = _build_payload(self._model, self._language, _encode_audio(frames))
         try:
             async with self._session.post("audio/transcriptions", json=payload) as response:
                 if response.status != 200:
@@ -84,11 +86,14 @@ class _WireTranscription(BaseModel):
     usage: _WireUsage | None = None
 
 
-def _build_payload(model: str, audio_b64: str) -> dict[str, JsonValue]:
-    return {
+def _build_payload(model: str, language: str, audio_b64: str) -> dict[str, JsonValue]:
+    payload: dict[str, JsonValue] = {
         "model": model,
         "input_audio": {"data": audio_b64, "format": "wav"},
     }
+    if language:
+        payload["language"] = language
+    return payload
 
 
 def _encode_audio(frames: Sequence[AudioFrame]) -> str:

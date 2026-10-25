@@ -167,17 +167,20 @@ class FakeTextToSpeech(TextToSpeech):
         samples_per_char: int = 4,
         amplitude: float = 0.1,
         amplitudes: Sequence[float] | None = None,
+        chunks: int = 1,
     ) -> None:
         super().__init__(model="fake", provider="fake", voice="fake", sample_rate=SAMPLE_RATE)
         self._samples_per_char = samples_per_char
         self._amplitude = amplitude
         self._amplitudes = deque(amplitudes or ())
+        self._chunks = chunks
         self.synthesized: list[str] = []
 
-    async def _attempt(self, text: str) -> PCM:
+    async def _attempt(self, text: str) -> AsyncGenerator[PCM]:
         self.synthesized.append(text)
-        amplitude = self._amplitudes.popleft() if self._amplitudes else self._amplitude
-        return np.full(len(text) * self._samples_per_char, amplitude, dtype=np.float32)
+        for chunk in np.array_split(np.zeros(len(text) * self._samples_per_char), self._chunks):
+            amplitude = self._amplitudes.popleft() if self._amplitudes else self._amplitude
+            yield np.full(len(chunk), amplitude, dtype=np.float32)
 
 
 class FakeVoiceActivityDetector(VAD):

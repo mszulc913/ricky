@@ -100,11 +100,13 @@ class Harness:
         self,
         frames: Sequence[AudioFrame],
         *,
+        language: str = "",
         max_retries: int = 0,
     ) -> str:
         stt = OpenRouterSpeechToText(
             "test-key",
             "test-model",
+            language=language,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
             backoff=0.0,
@@ -162,6 +164,22 @@ async def test_audio_is_sent_as_mono_16khz_16bit_wav(harness: Harness) -> None:
     audio = decode_sent_audio(recorded)
     assert (audio.channels, audio.sample_width, audio.rate) == (1, 2, SAMPLE_RATE)
     assert audio.samples.tolist() == [0, HALF_SCALE, -HALF_SCALE, 32767, -32767]
+
+
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        pytest.param("en", {"language": "en"}, id="hint-is-sent"),
+        pytest.param("", {}, id="empty-lets-the-model-guess"),
+    ],
+)
+async def test_the_language_hint_is_sent_only_when_set(
+    harness: Harness, language: str, expected: dict[str, str]
+) -> None:
+    await harness.transcribe([frame(0.0, 0.5)], language=language)
+
+    payload = harness.requests[0].payload
+    assert {key: payload[key] for key in payload.keys() - {"model", "input_audio"}} == expected
 
 
 async def test_frames_are_concatenated_in_order(harness: Harness) -> None:

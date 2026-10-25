@@ -337,6 +337,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "llm": {"model": "", "max_iterations": 10, "tool_timeout": 30.0},
         "stt": {
             "model": "",
+            "language": "en",
             "vad_threshold": 0.4,
             "vad_release_threshold": 0.35,
             "preroll_seconds": 0.6,
@@ -350,6 +351,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "openrouter": {"model": "", "voice": "", "response_format": "pcm"},
             "volume_boost": 1.0,
             "speed": 1.0,
+            "chunking": "message",
             "sentence_pause_seconds": 0.0,
             "emotion_tags": [],
         },

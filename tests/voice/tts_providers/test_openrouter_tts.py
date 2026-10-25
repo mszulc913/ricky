@@ -11,7 +11,7 @@ from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
 from ricky.robot import Audio
-from ricky.voice.tts import TextToSpeechError
+from ricky.voice.tts import TextToSpeechError, resample
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from tests.helpers import RecordedTelemetry, spans_named
 
@@ -86,14 +86,14 @@ class Harness:
         self.requests: list[Recorded] = []
         self._server = server
 
-    async def synthesize(
+    async def stream(
         self,
         text: str = "hello there",
         *,
         sample_rate: int = SAMPLE_RATE,
         response_format: Literal["pcm", "mp3"] = "pcm",
         max_retries: int = 0,
-    ) -> Audio:
+    ) -> list[Audio]:
         tts = OpenRouterTextToSpeech(
             "test-key",
             "test-voice",
@@ -105,9 +105,23 @@ class Harness:
             backoff=0.0,
         )
         try:
-            return await tts.synthesize(text)
+            return [chunk async for chunk in tts.stream(text)]
         finally:
             await tts.aclose()
+
+    async def synthesize(
+        self,
+        text: str = "hello there",
+        *,
+        sample_rate: int = SAMPLE_RATE,
+        response_format: Literal["pcm", "mp3"] = "pcm",
+        max_retries: int = 0,
+    ) -> Audio:
+        chunks = await self.stream(
+            text, sample_rate=sample_rate, response_format=response_format, max_retries=max_retries
+        )
+        assert {chunk.sample_rate for chunk in chunks} == {sample_rate}
+        return Audio(pcm=np.concatenate([chunk.pcm for chunk in chunks]), sample_rate=sample_rate)
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests.append(Recorded(await request.json(), dict(request.headers)))
@@ -138,6 +152,26 @@ async def test_pcm_is_resampled_from_the_content_type_rate(harness: Harness, cha
     assert speech.pcm.dtype == np.dtype(np.float32)
     assert speech.duration == pytest.approx(1.0, abs=0.01)
     assert 0 < float(np.abs(speech.pcm).max()) <= 1.0
+
+
+async def test_pcm_streams_in_half_second_blocks(harness: Harness) -> None:
+    harness.replies = [pcm(rate=SAMPLE_RATE, seconds=1.2)]
+
+    chunks = await harness.stream()
+
+    assert [len(chunk.pcm) for chunk in chunks] == [8_000, 8_000, 3_200]
+
+
+async def test_streamed_pcm_resamples_exactly_like_the_whole_reply(harness: Harness) -> None:
+    harness.replies = [pcm(seconds=1.2)]
+    frames = np.arange(round(PCM_RATE * 1.2))
+    tone = (np.sin(2 * np.pi * 440.0 * frames / PCM_RATE) * 16_000).astype("<i2")
+
+    chunks = await harness.stream()
+
+    whole = resample(tone.astype(np.float32) / 32768.0, PCM_RATE, SAMPLE_RATE)
+    assert len(chunks) > 1
+    assert np.array_equal(np.concatenate([chunk.pcm for chunk in chunks]), whole)
 
 
 @pytest.mark.parametrize(
@@ -207,13 +241,10 @@ async def test_a_synthesis_is_traced(harness: Harness, otel: RecordedTelemetry) 
         ),
     ],
 )
-async def test_blank_text_returns_empty_speech_without_a_request(
-    harness: Harness, text: str
-) -> None:
-    speech = await harness.synthesize(text)
+async def test_blank_text_streams_nothing_without_a_request(harness: Harness, text: str) -> None:
+    chunks = await harness.stream(text)
 
-    assert speech.sample_rate == SAMPLE_RATE
-    assert len(speech.pcm) == 0
+    assert chunks == []
     assert harness.requests == []
 
 
