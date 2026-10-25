@@ -14,7 +14,7 @@ import numpy as np
 import soundfile
 from reachy_mini import ReachyMini
 
-from ricky.config import ConfigStore, ConfigView, VoiceConfig
+from ricky.config import ConfigStore, ConfigView, SttConfig
 from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
@@ -65,10 +65,10 @@ async def record_wake_clips(
                 audio,
                 partial(
                     SileroVAD,
-                    threshold=config_store.current.voice.vad_threshold,
-                    release_threshold=config_store.current.voice.vad_release_threshold,
+                    threshold=config_store.current.stt.vad_threshold,
+                    release_threshold=config_store.current.stt.vad_release_threshold,
                 ),
-                config_store.voice,
+                config_store.stt,
             )
             tally = await _record_session(recorder, out, console, max_take_seconds=max_take_seconds)
     finally:
@@ -79,7 +79,7 @@ async def record_wake_clips(
 
 class UtteranceRecorder:
     def __init__(
-        self, audio: AudioDevice, vad: Callable[[], VAD], config: ConfigView[VoiceConfig]
+        self, audio: AudioDevice, vad: Callable[[], VAD], config: ConfigView[SttConfig]
     ) -> None:
         self._audio = audio
         self._make_vad = vad

@@ -8,7 +8,7 @@ from unittest.mock import ANY
 import pytest
 from opentelemetry.trace import SpanKind, StatusCode
 
-from ricky.config import VoiceConfig
+from ricky.config import SttConfig
 from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
 from ricky.robot import AudioFrame, Doa
@@ -81,7 +81,7 @@ def build(
     conversation = FakeConversation(state) if conversation is None else conversation
     motion = FakeMotionDevice() if motion is None else motion
     config_store = build_config_store(
-        voice=VoiceConfig(
+        stt=SttConfig(
             preroll_seconds=preroll,
             silence_seconds=SILENCE,
             barge_in_seconds=barge_in,
@@ -97,7 +97,7 @@ def build(
         motion,
         conversation,
         wake_detector=wake_detector,
-        config=config_store.voice,
+        config=config_store.stt,
     )
     return Harness(voice, audio, stt, conversation, motion)
 
@@ -407,7 +407,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
     conversation = FakeConversation()
     motion = FakeMotionDevice()
     config_store = build_config_store(
-        voice=VoiceConfig(
+        stt=SttConfig(
             preroll_seconds=PREROLL,
             silence_seconds=SILENCE,
             barge_in_seconds=BARGE_IN,
@@ -421,13 +421,13 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         motion,
         conversation,
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
-        config=config_store.voice,
+        config=config_store.stt,
     )
     task = asyncio.create_task(voice.run())
     try:
         await until(audio.paused.is_set)
 
-        config_store.apply({"voice.max_utterance_seconds": 4.5 * FRAME_SECONDS})
+        config_store.apply({"stt.max_utterance_seconds": 4.5 * FRAME_SECONDS})
         audio.resume()
         await until(lambda: len(stt.transcribed) == 1)
     finally:

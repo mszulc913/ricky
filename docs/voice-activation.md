@@ -8,10 +8,10 @@ VAD whether the frame is speech, and acts on the conversation state. `Conversati
 
 `SileroVAD` (`ricky/voice/vad.py`) runs the Silero VAD v6.2.3 model, which its first
 start downloads into `~/.cache/ricky`. It scores each frame and uses two thresholds. Speech
-starts when the score reaches `voice.vad_threshold` (default 0.5) and ends only when it
-drops below `voice.vad_release_threshold` (default 0.35). Soft syllables in the middle
+starts when the score reaches `stt.vad_threshold` (default 0.5) and ends only when it
+drops below `stt.vad_release_threshold` (default 0.35). Soft syllables in the middle
 of a sentence score between the two, so they do not split the utterance. An utterance
-ends after `voice.silence_seconds` (default 1.0) of frames that are not speech.
+ends after `stt.silence_seconds` (default 1.0) of frames that are not speech.
 
 ## Conversation states
 
@@ -61,8 +61,8 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
 ## Interrupting and ending
 
 `VoiceInput` treats speech as a barge-in only while `RESPONDING`. It waits until the
-utterance holds `voice.barge_in_seconds` (default 0.3) of speech; a pause shorter than
-`voice.silence_seconds` does not reset that count. It then calls `Conversation.interrupt()`,
+utterance holds `stt.barge_in_seconds` (default 0.3) of speech; a pause shorter than
+`stt.silence_seconds` does not reset that count. It then calls `Conversation.interrupt()`,
 which cancels the response and returns to `LISTENING`. The recording keeps the whole
 utterance, including its preroll, and is submitted as a fresh turn.
 

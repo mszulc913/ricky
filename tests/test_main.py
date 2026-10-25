@@ -275,7 +275,8 @@ def test_the_config_command_lists_options_with_defaults_and_descriptions(
     assert "\ntop-level\n" in out
     assert "\napi\n" in out
     assert "\nwake\n" in out
-    assert "\nvoice\n" in out
+    assert "\nstt\n" in out
+    assert "\ntts\n" in out
     assert "url str" in rows
     assert "    Base URL of the OpenAI-compatible API" in out
     assert "The RICKY_API_URL environment variable takes precedence over the settings file." in out
@@ -334,11 +335,21 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "log_level": "info",
         "api": {"url": "", "key": ""},
         "llm": {"model": "", "max_iterations": 10, "tool_timeout": 30.0},
-        "stt": {"model": ""},
+        "stt": {
+            "model": "",
+            "vad_threshold": 0.5,
+            "vad_release_threshold": 0.35,
+            "preroll_seconds": 0.6,
+            "silence_seconds": 1.0,
+            "barge_in_seconds": 0.3,
+            "max_utterance_seconds": 30.0,
+        },
         "tts": {
             "provider": "openrouter",
             "piper": {"voice": "en_US-ryan-low", "threads": 2},
             "openrouter": {"model": "mistralai/voxtral-mini-tts-2603", "voice": "en_paul_neutral"},
+            "volume_boost": 1.0,
+            "speed": 1.0,
         },
         "audio": {"input_device": "", "output_device": ""},
         "web": {
@@ -357,16 +368,6 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "min_remainder_len": 2,
             "model": None,
             "threshold": 0.55,
-        },
-        "voice": {
-            "vad_threshold": 0.5,
-            "vad_release_threshold": 0.35,
-            "speech_volume_boost": 2.0,
-            "speech_speed": 1.0,
-            "preroll_seconds": 0.6,
-            "silence_seconds": 1.0,
-            "barge_in_seconds": 0.3,
-            "max_utterance_seconds": 30.0,
         },
         "alerts": {"enabled": True},
         "telemetry": {

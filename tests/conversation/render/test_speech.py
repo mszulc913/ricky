@@ -5,7 +5,7 @@ import pytest
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
-from ricky.config import VoiceConfig
+from ricky.config import TtsConfig
 from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from ricky.llm.types import TextDelta, ToolCall
 from ricky.robot import PCM, Activity
@@ -50,7 +50,7 @@ class PlaybackActivityRecorder(FakeMotionDevice):
 
 def speech_renderer(tts: FakeTextToSpeech, audio: FakeAudioDevice) -> SpeechRenderer:
     config_store = build_config_store()
-    return SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
+    return SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
 
 def sentences(text: str) -> list[str]:
@@ -71,8 +71,8 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 ) -> None:
     tts = FakeTextToSpeech(samples_per_char=1, amplitude=synthesized)
     audio = FakeAudioDevice()
-    config_store = build_config_store(voice=VoiceConfig(speech_volume_boost=boost))
-    renderer = SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
+    config_store = build_config_store(tts=TtsConfig(volume_boost=boost))
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
 
@@ -81,11 +81,11 @@ async def test_the_volume_boost_scales_and_clips_the_spoken_pcm(
 
 async def test_an_applied_edit_reaches_a_running_renderer() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
-    config_store = build_config_store(voice=VoiceConfig(speech_volume_boost=1.0))
-    renderer = SpeechRenderer(tts, audio, config_store.voice, FakeMotionDevice())
+    config_store = build_config_store(tts=TtsConfig(volume_boost=1.0))
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(stream([TextDelta(content=FIRST)]))
-    config_store.apply({"voice.speech_volume_boost": 2.0, "voice.speech_speed": 2.0})
+    config_store.apply({"tts.volume_boost": 2.0, "tts.speed": 2.0})
     await renderer.render(stream([TextDelta(content=FIRST)]))
 
     before, after = audio.played
@@ -105,7 +105,7 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
 async def test_speaking_starts_with_the_first_played_sentence_and_ends_with_the_turn() -> None:
     audio = FakeAudioDevice()
     motion = PlaybackActivityRecorder(audio)
-    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().voice, motion)
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().tts, motion)
 
     await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
@@ -131,7 +131,7 @@ async def test_a_failed_synthesis_stops_speaking_only_once_it_started(
 ) -> None:
     audio = FakeAudioDevice()
     motion = PlaybackActivityRecorder(audio)
-    renderer = SpeechRenderer(tts, audio, build_config_store().voice, motion)
+    renderer = SpeechRenderer(tts, audio, build_config_store().tts, motion)
 
     with pytest.raises(RuntimeError, match="tts is down"):
         await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
@@ -142,7 +142,7 @@ async def test_a_failed_synthesis_stops_speaking_only_once_it_started(
 async def test_cancellation_stops_speaking() -> None:
     audio = FakeAudioDevice()
     motion = PlaybackActivityRecorder(audio)
-    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().voice, motion)
+    renderer = SpeechRenderer(FakeTextToSpeech(), audio, build_config_store().tts, motion)
     gate = asyncio.Event()
     events = [TextDelta(content=f"{FIRST} ")]
 

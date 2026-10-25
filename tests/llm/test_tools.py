@@ -283,6 +283,8 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
             ("tts.piper.threads",         2,                                        False),
             ("tts.openrouter.model",      "test/tts",                               False),
             ("tts.openrouter.voice",      "en_paul_neutral",                        False),
+            ("tts.volume_boost",         1.0,                                      True),
+            ("tts.speed",                1.0,                                      True),
             ("audio.input_device",        "",                                       False),
             ("audio.output_device",       "",                                       False),
             ("web.search_provider",       "ddgs",                                   False),
@@ -291,8 +293,6 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
             ("conversation.timeout",      120.0,                                    True),
             ("conversation.turn_grace",   60.0,                                     True),
             ("wake.phrases",              ["hej ricky", "hej riki", "hey ricky"],   False),
-            ("voice.speech_volume_boost", 2.0,                                      True),
-            ("voice.speech_speed",        1.0,                                      True),
         ]
     }
     # fmt: on
@@ -302,7 +302,7 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
 @pytest.mark.parametrize(
     ("key", "value", "applied", "settings"),
     [
-        ("voice.speech_speed", "1.5", 1.5, {"voice": {"speech_speed": 1.5}}),
+        ("tts.speed", "1.5", 1.5, {"tts": {"speed": 1.5}}),
         ("conversation.timeout", 30, 30.0, {"conversation": {"timeout": 30.0}}),
         ("timezone", "Asia/Tokyo", "Asia/Tokyo", {"timezone": "Asia/Tokyo"}),
     ],
@@ -346,8 +346,8 @@ def test_change_setting_rejects_settings_that_are_not_editable(key: str) -> None
     ("key", "value", "reason"),
     [
         ("conversation.timeout", -1, "Input should be greater than 0"),
-        ("voice.speech_speed", 5, "Input should be less than or equal to 2"),
-        ("voice.speech_volume_boost", "inf", "Input should be a finite number"),
+        ("tts.speed", 5, "Input should be less than or equal to 2"),
+        ("tts.volume_boost", "inf", "Input should be a finite number"),
         ("timezone", "Mars/Base", "invalid timezone: Mars/Base"),
     ],
 )
@@ -372,7 +372,7 @@ def test_change_setting_reports_a_failed_save_and_keeps_the_old_value() -> None:
     before = store.current
     tool = ChangeSetting(store)
 
-    result = asyncio.run(tool.run({"key": "voice.speech_speed", "value": 1.5}))
+    result = asyncio.run(tool.run({"key": "tts.speed", "value": 1.5}))
 
     partial = path.with_name(f"{path.name}.tmp")
     error = f"could not write {path}: [Errno 21] Is a directory: '{partial}' -> '{path}'"

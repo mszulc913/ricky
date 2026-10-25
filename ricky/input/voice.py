@@ -5,7 +5,7 @@ from contextlib import AbstractContextManager, contextmanager
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind
 
-from ricky.config import ConfigView, VoiceConfig
+from ricky.config import ConfigView, SttConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
@@ -30,7 +30,7 @@ class VoiceInput(Input):
         conversation: Conversation,
         *,
         wake_detector: WakeDetector,
-        config: ConfigView[VoiceConfig],
+        config: ConfigView[SttConfig],
     ) -> None:
         self._audio = audio
         self._vad = vad
