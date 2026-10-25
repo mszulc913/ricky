@@ -1,6 +1,5 @@
 import asyncio
 import json
-import math
 import tempfile
 import threading
 from pathlib import Path
@@ -11,11 +10,10 @@ import onnxruntime
 from piper import PiperVoice
 from piper.config import PiperConfig
 from piper.download_voices import download_voice
-from scipy.signal import resample_poly
 
 from ricky.config import PiperTtsConfig
 from ricky.robot import PCM
-from ricky.voice.tts import TextToSpeech, TextToSpeechError
+from ricky.voice.tts import TextToSpeech, TextToSpeechError, resample
 
 VOICE_CACHE = Path.home() / ".cache" / "ricky" / "piper"
 
@@ -79,13 +77,6 @@ def fetch_voice_model(config: PiperTtsConfig, cache: Path) -> Path:
     except (ValueError, OSError) as e:
         raise TextToSpeechError(f"could not download the piper voice {voice!r}: {e}") from e
     return model
-
-
-def resample(pcm: PCM, source_rate: int, target_rate: int) -> PCM:
-    if source_rate == target_rate:
-        return pcm
-    divisor = math.gcd(source_rate, target_rate)
-    return resample_poly(pcm, target_rate // divisor, source_rate // divisor).astype(np.float32)
 
 
 class _PiperEngine:

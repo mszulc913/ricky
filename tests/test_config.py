@@ -47,7 +47,8 @@ def test_an_unconfigured_setup_names_every_missing_setting() -> None:
 
     assert str(failure.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
-        f"llm.model, stt.model in {settings_path()}"
+        "llm.model, stt.model, tts.openrouter.model, tts.openrouter.voice "
+        f"in {settings_path()}"
     )
 
 
@@ -78,8 +79,12 @@ def test_a_spoken_session_needs_a_speech_to_text_model() -> None:
     [
         (TtsConfig(provider="piper", piper=PiperTtsConfig(voice="")), r"tts\.piper\.voice"),
         (
-            TtsConfig(openrouter=OpenRouterTtsConfig(model="")),
+            TtsConfig(openrouter=OpenRouterTtsConfig(model="", voice="test-voice")),
             r"tts\.openrouter\.model",
+        ),
+        (
+            TtsConfig(openrouter=OpenRouterTtsConfig(model="test/tts", voice="")),
+            r"tts\.openrouter\.voice",
         ),
     ],
 )
@@ -91,8 +96,15 @@ def test_a_spoken_session_needs_the_selected_provider_setting(tts: TtsConfig, mi
 @pytest.mark.parametrize(
     "tts",
     [
-        TtsConfig(provider="piper", openrouter=OpenRouterTtsConfig(model="")),
-        TtsConfig(piper=PiperTtsConfig(voice="")),
+        TtsConfig(
+            provider="piper",
+            piper=PiperTtsConfig(voice="test-voice"),
+            openrouter=OpenRouterTtsConfig(model="", voice=""),
+        ),
+        TtsConfig(
+            openrouter=OpenRouterTtsConfig(model="test/tts", voice="test-voice"),
+            piper=PiperTtsConfig(voice=""),
+        ),
     ],
 )
 def test_a_spoken_session_ignores_the_unselected_provider_setting(tts: TtsConfig) -> None:
@@ -105,6 +117,26 @@ def test_flat_text_to_speech_settings_are_rejected(key: str) -> None:
 
     with pytest.raises(ConfigError, match=rf"tts\.{key} is now tts\.openrouter\.{key}"):
         open_config_store()
+
+
+@pytest.mark.parametrize(
+    ("raw", "tags"),
+    [
+        (["[emotion=happy]", "[emotion=calm]"], ("[emotion=happy]", "[emotion=calm]")),
+        ("[emotion=happy], [emotion=calm]", ("[emotion=happy]", "[emotion=calm]")),
+        (["  [emotion=Happy] ", "[EMOTION=HAPPY]"], ("[emotion=Happy]", "[EMOTION=HAPPY]")),
+        (["<sigh>", "[laugh]"], ("<sigh>", "[laugh]")),
+        ([], ()),
+    ],
+)
+def test_emotion_tags_accept_a_list_or_a_comma_separated_string(
+    raw: list[str] | str, tags: tuple[str, ...]
+) -> None:
+    write_settings({"tts": {"emotion_tags": raw}})
+
+    config = open_config_store().current
+
+    assert config.tts.emotion_tags == tags
 
 
 def test_a_missing_settings_file_leaves_the_defaults() -> None:
@@ -650,9 +682,11 @@ def test_config_options_lists_every_setting() -> None:
         "tts.piper.threads",
         "tts.openrouter.model",
         "tts.openrouter.voice",
+        "tts.openrouter.response_format",
         "tts.volume_boost",
         "tts.speed",
         "tts.sentence_pause_seconds",
+        "tts.emotion_tags",
         "audio.input_device",
         "audio.output_device",
         "web.exa_api_key",
@@ -694,6 +728,8 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
     piper_voice = by_path["tts.piper.voice"]
     openrouter_model = by_path["tts.openrouter.model"]
     openrouter_voice = by_path["tts.openrouter.voice"]
+    openrouter_format = by_path["tts.openrouter.response_format"]
+    emotion_tags = by_path["tts.emotion_tags"]
 
     assert wake_phrases.annotation == tuple[str, ...]
     assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky")
@@ -702,9 +738,11 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
     assert max_results.annotation is int
     assert max_results.default == 5
     assert tts_provider.default == "openrouter"
-    assert piper_voice.default == "en_US-ryan-low"
-    assert openrouter_model.default == "mistralai/voxtral-mini-tts-2603"
-    assert openrouter_voice.default == "en_paul_neutral"
+    assert piper_voice.default == ""
+    assert openrouter_model.default == ""
+    assert openrouter_voice.default == ""
+    assert openrouter_format.default == "pcm"
+    assert emotion_tags.annotation == tuple[str, ...]
 
 
 def test_the_options_holding_credentials_are_marked_secret() -> None:
@@ -728,6 +766,7 @@ def test_the_options_a_session_needs_are_marked_required() -> None:
         "stt.model",
         "tts.piper.voice",
         "tts.openrouter.model",
+        "tts.openrouter.voice",
     ]
 
 
@@ -744,6 +783,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "tts.piper.threads",
         "tts.openrouter.model",
         "tts.openrouter.voice",
+        "tts.openrouter.response_format",
         "tts.volume_boost",
         "tts.speed",
         "tts.sentence_pause_seconds",
@@ -857,7 +897,7 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
         "api": {"url": "https://api.test/v1", "key": "test-key"},
         "llm": {"model": "test/model"},
         "stt": {"model": "test/stt"},
-        "tts": {"openrouter": {"model": "test/tts"}},
+        "tts": {"openrouter": {"model": "test/tts", "voice": "test-voice"}},
         "timezone": "Europe/Warsaw",
         "session_store": {"root": str(tmp_path / "custom")},
     }

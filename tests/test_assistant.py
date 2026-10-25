@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import AlertsConfig, ConfigError, open_config_store
+from ricky.config import AlertsConfig, ConfigError, TtsConfig, open_config_store
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.prompt import SYSTEM_PROMPT
@@ -50,6 +50,14 @@ Read one with `read_note` when the conversation needs it; \
 create or change one with `edit_note`. Do not say that you are reading or changing your notes.
 Used 0 of 50 notes.
 </notes>"""
+EMOTION_SECTION = """\
+<emotion>
+You can change how your voice sounds with emotion tags. Put a tag directly before the \
+words it applies to, with no space between the tag and the words; the voice model reads \
+it as direction and does not speak it aloud. For example: `[emotion=calm]Good morning.` Use \
+only these tags: [emotion=calm], [emotion=happy]. Use a tag only where the emotion fits. \
+You can use more than one tag in one turn, but not more than one per sentence.
+</emotion>"""
 SYSTEM_MESSAGE = Message(
     role="system",
     content=[Text(content=f"{SYSTEM_PROMPT}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}")],
@@ -76,13 +84,14 @@ def build(
     frames: Sequence[AudioFrame] = (),
     transcripts: Sequence[str | Exception] = (),
     lines: Sequence[str] | None = None,
+    tts: TtsConfig | None = None,
 ) -> SpokenHarness:
     audio = FakeAudioDevice(frames)
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
     stt = FakeSpeechToText(transcripts)
-    tts = FakeTextToSpeech()
-    config_store = build_config_store()
+    fake_tts = FakeTextToSpeech()
+    config_store = build_config_store(tts=tts if tts is not None else TtsConfig(emotion_tags=()))
     assistant = build_assistant(
         config_store=config_store,
         completion=completion,
@@ -93,7 +102,7 @@ def build(
         voice_io=VoiceIO(
             audio=audio,
             stt=stt,
-            tts=tts,
+            tts=fake_tts,
             vad=FakeVoiceActivityDetector(),
             wake_detector=TranscriptWakeDetector(
                 stt, WakePhrases(["hey ricky"], min_remainder_len=2)
@@ -101,7 +110,7 @@ def build(
         ),
         lines=None if lines is None else stream(lines),
     )
-    return SpokenHarness(assistant, completion, motion, audio, stt, tts)
+    return SpokenHarness(assistant, completion, motion, audio, stt, fake_tts)
 
 
 def build_typed(
@@ -110,11 +119,14 @@ def build_typed(
     lines: Sequence[str],
     search: FakeSearchEngine | None = None,
     fetch: FakePageFetcher | None = None,
+    tts: TtsConfig | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
     assistant = build_assistant(
-        config_store=build_config_store(),
+        config_store=build_config_store(
+            **({"tts": tts} if tts is not None else {"tts": TtsConfig(emotion_tags=())})
+        ),
         completion=completion,
         fetch=fetch or FakePageFetcher(),
         motion=motion,
@@ -280,6 +292,61 @@ async def test_a_typed_line_reaches_the_model() -> None:
 
     assert [request.messages for request in harness.completion.requests] == [
         (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+    ]
+
+
+async def test_the_emotion_tags_follow_the_system_prompt() -> None:
+    harness = build(
+        [[TextDelta(content="hi there.")]],
+        frames=[speech_frame()] * SPEECH_FRAMES,
+        transcripts=["hey ricky how are you"],
+        tts=TtsConfig(emotion_tags=("[emotion=calm]", "[emotion=happy]")),
+    )
+
+    await run(harness.assistant)
+
+    assert [request.messages for request in harness.completion.requests] == [
+        (
+            Message(
+                role="system",
+                content=[
+                    Text(
+                        content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}\n\n"
+                        f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}"
+                    )
+                ],
+            ),
+            Message(role="user", content=[Text(content="hey ricky how are you")]),
+        ),
+    ]
+
+
+async def test_a_typed_session_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
+    harness = build_typed(
+        [[TextDelta(content="hi there.")]],
+        lines=["how are you\n"],
+        tts=TtsConfig(emotion_tags=("[emotion=calm]",)),
+    )
+
+    await run(harness.assistant)
+
+    assert [request.messages for request in harness.completion.requests] == [
+        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+    ]
+
+
+async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
+    harness = build(
+        [[TextDelta(content="hi there.")]],
+        frames=[speech_frame()] * SPEECH_FRAMES,
+        transcripts=["hey ricky how are you"],
+        tts=TtsConfig(provider="piper", emotion_tags=("[emotion=calm]",)),
+    )
+
+    await run(harness.assistant)
+
+    assert [request.messages for request in harness.completion.requests] == [
+        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="hey ricky how are you")])),
     ]
 
 

@@ -25,7 +25,7 @@ DEPLOYABLE_SETTINGS = {
     "api": {"url": "https://api.example/v1", "key": "sekret"},
     "llm": {"model": "test-model"},
     "stt": {"model": "stt-model"},
-    "tts": {"openrouter": {"model": "tts-model"}},
+    "tts": {"openrouter": {"model": "tts-model", "voice": "tts-voice"}},
     "timezone": "Europe/Warsaw",
     "dashboard": {"token": "test-token"},
 }
@@ -346,11 +346,12 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         },
         "tts": {
             "provider": "openrouter",
-            "piper": {"voice": "en_US-ryan-low", "threads": 2},
-            "openrouter": {"model": "mistralai/voxtral-mini-tts-2603", "voice": "en_paul_neutral"},
+            "piper": {"voice": "", "threads": 2},
+            "openrouter": {"model": "", "voice": "", "response_format": "pcm"},
             "volume_boost": 1.0,
             "speed": 1.0,
-            "sentence_pause_seconds": 0.4,
+            "sentence_pause_seconds": 0.0,
+            "emotion_tags": [],
         },
         "audio": {"input_device": "", "output_device": ""},
         "web": {

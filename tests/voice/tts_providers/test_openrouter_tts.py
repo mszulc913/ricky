@@ -1,7 +1,7 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -21,6 +21,7 @@ SAMPLE_RATE = 16_000
 SENTENCE_MP3 = (Path(__file__).parent / "data" / "voxtral_sentence.mp3").read_bytes()
 NATIVE_SAMPLES = 70 * 576
 NATIVE_SAMPLE_RATE = 22_050
+PCM_RATE = 24_000
 
 
 def audio() -> Reply:
@@ -33,6 +34,19 @@ def audio() -> Reply:
 def status(code: int, text: str = "boom") -> Reply:
     async def reply(_request: web.Request) -> web.StreamResponse:
         return web.Response(status=code, text=text)
+
+    return reply
+
+
+def pcm(*, rate: int = PCM_RATE, channels: int = 1, seconds: float = 1.0) -> Reply:
+    frames = np.arange(round(rate * seconds))
+    tone = np.sin(2 * np.pi * 440.0 * frames / rate)
+    samples = np.repeat((tone * 16_000).astype("<i2"), channels)
+
+    async def reply(_request: web.Request) -> web.StreamResponse:
+        return web.Response(
+            body=samples.tobytes(), content_type=f"audio/pcm;rate={rate};channels={channels}"
+        )
 
     return reply
 
@@ -77,12 +91,14 @@ class Harness:
         text: str = "hello there",
         *,
         sample_rate: int = SAMPLE_RATE,
+        response_format: Literal["pcm", "mp3"] = "pcm",
         max_retries: int = 0,
     ) -> Audio:
         tts = OpenRouterTextToSpeech(
             "test-key",
             "test-voice",
             model="test-model",
+            response_format=response_format,
             base_url=str(self._server.make_url("/v1")),
             sample_rate=sample_rate,
             max_retries=max_retries,
@@ -112,6 +128,18 @@ async def harness() -> AsyncIterator[Harness]:
         yield instance
 
 
+@pytest.mark.parametrize("channels", [1, 2])
+async def test_pcm_is_resampled_from_the_content_type_rate(harness: Harness, channels: int) -> None:
+    harness.replies = [pcm(channels=channels)]
+
+    speech = await harness.synthesize()
+
+    assert speech.sample_rate == SAMPLE_RATE
+    assert speech.pcm.dtype == np.dtype(np.float32)
+    assert speech.duration == pytest.approx(1.0, abs=0.01)
+    assert 0 < float(np.abs(speech.pcm).max()) <= 1.0
+
+
 @pytest.mark.parametrize(
     "sample_rate",
     [
@@ -135,6 +163,12 @@ async def test_synthesize_resamples_to_target_rate(harness: Harness, sample_rate
     assert 0 < float(np.abs(speech.pcm).max()) <= 1.0
 
 
+async def test_request_can_ask_for_mp3(harness: Harness) -> None:
+    await harness.synthesize(response_format="mp3")
+
+    assert harness.requests[0].payload["response_format"] == "mp3"
+
+
 async def test_request_carries_input_model_voice_and_auth(harness: Harness) -> None:
     await harness.synthesize()
 
@@ -142,7 +176,7 @@ async def test_request_carries_input_model_voice_and_auth(harness: Harness) -> N
         "input": "hello there",
         "model": "test-model",
         "voice": "test-voice",
-        "response_format": "mp3",
+        "response_format": "pcm",
     }
     assert harness.requests[0].headers["Authorization"] == "Bearer test-key"
 

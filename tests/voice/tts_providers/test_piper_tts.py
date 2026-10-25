@@ -5,8 +5,8 @@ import pytest
 
 from ricky.config import PiperTtsConfig
 from ricky.robot import PCM
-from ricky.voice.tts import TextToSpeechError
-from ricky.voice.tts_providers.piper import PiperTextToSpeech, fetch_voice_model, resample
+from ricky.voice.tts import TextToSpeechError, resample
+from ricky.voice.tts_providers.piper import PiperTextToSpeech, fetch_voice_model
 
 SPEAKER_RATE = 16_000
 PIPER_RATE = 22_050

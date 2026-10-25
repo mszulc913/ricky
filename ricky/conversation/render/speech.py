@@ -12,7 +12,7 @@ from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, ToolCall, TurnEvent
 from ricky.robot import Activity, AudioDevice, MotionDevice
 from ricky.tracing import SPEAK_SENTENCE, SPEECH_DURATION, SPEECH_STARTED_NS
-from ricky.voice.effects import apply_effects
+from ricky.voice.effects import apply_effects, volume_gain
 from ricky.voice.tts import TextToSpeech
 
 tracer = trace.get_tracer(__name__)
@@ -43,8 +43,9 @@ class SpeechRenderer(Renderer):
             try:
                 async with aclosing(_sentences(events)) as sentences:
                     pause_before = False
+                    gain: float | None = None
                     async for sentence in sentences:
-                        await self._speak(sentence, pause_before=pause_before)
+                        gain = await self._speak(sentence, pause_before=pause_before, gain=gain)
                         speaking.on()
                         pause_before = True
                 await self._audio.wait_until_drained()
@@ -52,18 +53,20 @@ class SpeechRenderer(Renderer):
                 self._audio.stop()
                 raise
 
-    async def _speak(self, sentence: str, *, pause_before: bool) -> None:
+    async def _speak(self, sentence: str, *, pause_before: bool, gain: float | None) -> float:
         with tracer.start_as_current_span(
             SPEAK_SENTENCE, attributes={"ricky.speech.characters": len(sentence)}
         ) as span:
             await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
             speech = await self._tts.synthesize(sentence)
             config = self._config.read()
+            sentence_gain = volume_gain(speech.pcm, config.volume_boost)
+            gain = sentence_gain if gain is None else min(gain, sentence_gain)
             shaped = await asyncio.to_thread(
                 apply_effects,
                 speech,
                 speed=config.speed,
-                volume_boost=config.volume_boost,
+                gain=gain,
             )
             speech_duration = shaped.duration
             if pause_before:
@@ -73,6 +76,7 @@ class SpeechRenderer(Renderer):
                 shaped = replace(shaped, pcm=np.concatenate([pause, shaped.pcm]))
             span.set_attribute(SPEECH_DURATION, speech_duration)
             span.set_attribute(SPEECH_STARTED_NS, self._audio.play(shaped))
+            return gain
 
 
 async def _sentences(events: AsyncIterable[TurnEvent]) -> AsyncGenerator[str]:
