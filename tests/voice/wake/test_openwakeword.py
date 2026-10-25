@@ -6,6 +6,7 @@ import soundfile
 
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.onnx import ModelDownloadError
+from ricky.voice.segmenter import HeardFrame
 from ricky.voice.wake import openwakeword
 from ricky.voice.wake.detector import Wake
 from ricky.voice.wake.engines import HEY_RICKY_MODEL
@@ -21,6 +22,11 @@ FRAME_SAMPLES = 512
 MODEL_CHUNK_SAMPLES = 1280
 COMMON_FRAME_MULTIPLE = 20480
 WARMUP_SCORES = 5
+PREROLL_SECONDS = 1.5
+HANGOVER_SECONDS = 1.0
+FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
+PADDING_SECONDS = 1.0
+HEY_RICKY_SECONDS = 0.928
 
 
 @pytest.fixture
@@ -31,7 +37,7 @@ def detector(feature_models: FeatureModels) -> OpenWakeWordDetector:
 def spoken(name: str) -> PCM:
     clip, sample_rate = soundfile.read(WAKE_DATA / name, dtype="float32")
     assert sample_rate == SAMPLE_RATE
-    padding = np.zeros(SAMPLE_RATE, dtype=np.float32)
+    padding = np.zeros(int(PADDING_SECONDS * SAMPLE_RATE), dtype=np.float32)
     return np.concatenate([padding, clip, padding])
 
 
@@ -43,19 +49,48 @@ def frames(pcm: PCM, frame_samples: int = FRAME_SAMPLES) -> list[AudioFrame]:
     ]
 
 
+def as_speech(stream: list[AudioFrame]) -> list[HeardFrame]:
+    return [HeardFrame(frame, True) for frame in stream]
+
+
+def labelled(
+    stream: list[AudioFrame], *, speech_from: float, speech_until: float
+) -> list[HeardFrame]:
+    return [
+        HeardFrame(frame, speech_from <= index * FRAME_SECONDS < speech_until)
+        for index, frame in enumerate(stream)
+    ]
+
+
 def score_all(scorer: WakeScorer, stream: list[AudioFrame]) -> list[float]:
     return [score for frame in stream for score in scorer.score(frame)]
 
 
-async def heard(detector: OpenWakeWordDetector, stream: list[AudioFrame]) -> bool:
+async def heard(detector: OpenWakeWordDetector, stream: list[HeardFrame]) -> bool:
     verdicts = [await detector.detect(frame, None) for frame in stream]
     return Wake() in verdicts
+
+
+class CountingScorer(WakeScorer):
+    def __init__(self, features: FeatureModels) -> None:
+        self.resets = 0
+        super().__init__(HEY_RICKY_MODEL, features)
+        self.scored_seconds = 0.0
+        self.resets = 0
+
+    def reset(self) -> None:
+        super().reset()
+        self.resets += 1
+
+    def score(self, frame: AudioFrame) -> list[float]:
+        self.scored_seconds += frame.duration
+        return super().score(frame)
 
 
 async def test_the_wake_phrase_is_heard(detector: OpenWakeWordDetector) -> None:
     stream = frames(spoken("hey_ricky.wav"))
 
-    result = await heard(detector, stream)
+    result = await heard(detector, as_speech(stream))
 
     assert result
 
@@ -63,7 +98,7 @@ async def test_the_wake_phrase_is_heard(detector: OpenWakeWordDetector) -> None:
 async def test_other_speech_is_not_heard(detector: OpenWakeWordDetector) -> None:
     stream = frames(spoken("weather_question.wav"))
 
-    result = await heard(detector, stream)
+    result = await heard(detector, as_speech(stream))
 
     assert not result
 
@@ -71,7 +106,7 @@ async def test_other_speech_is_not_heard(detector: OpenWakeWordDetector) -> None
 async def test_silence_is_not_heard(detector: OpenWakeWordDetector) -> None:
     stream = frames(np.zeros(3 * SAMPLE_RATE, dtype=np.float32))
 
-    result = await heard(detector, stream)
+    result = await heard(detector, as_speech(stream))
 
     assert not result
 
@@ -80,7 +115,7 @@ async def test_a_threshold_above_every_score_hears_nothing(feature_models: Featu
     detector = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=1.0)
     stream = frames(spoken("hey_ricky.wav"))
 
-    result = await heard(detector, stream)
+    result = await heard(detector, as_speech(stream))
 
     assert not result
 
@@ -170,13 +205,13 @@ async def test_a_reset_detector_forgets_the_start_of_a_wake_phrase(
 ) -> None:
     stream = frames(spoken("hey_ricky.wav"))
     fresh = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=0.5)
-    woken_at = [await fresh.detect(frame, None) for frame in stream].index(Wake())
+    woken_at = [await fresh.detect(frame, None) for frame in as_speech(stream)].index(Wake())
     detector = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=0.5)
-    for frame in stream[:woken_at]:
+    for frame in as_speech(stream[:woken_at]):
         await detector.detect(frame, None)
     detector.reset()
 
-    result = await heard(detector, stream[woken_at:])
+    result = await heard(detector, as_speech(stream[woken_at:]))
 
     assert not result
 
@@ -192,9 +227,90 @@ async def test_a_score_equal_to_the_threshold_wakes(
         WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=threshold
     )
 
-    result = await heard(detector, stream)
+    result = await heard(detector, as_speech(stream))
 
     assert result is expected
+
+
+@pytest.mark.parametrize(
+    "vad_delay",
+    [
+        pytest.param(0.0, id="vad-on-time"),
+        pytest.param(0.3, id="vad-late"),
+    ],
+)
+async def test_the_wake_phrase_is_heard_when_only_the_phrase_is_speech(
+    vad_delay: float, detector: OpenWakeWordDetector
+) -> None:
+    stream = labelled(
+        frames(spoken("hey_ricky.wav")),
+        speech_from=PADDING_SECONDS + vad_delay,
+        speech_until=PADDING_SECONDS + HEY_RICKY_SECONDS,
+    )
+
+    result = await heard(detector, stream)
+
+    assert result
+
+
+async def test_silence_is_never_scored(feature_models: FeatureModels) -> None:
+    scorer = CountingScorer(feature_models)
+    detector = OpenWakeWordDetector(scorer, threshold=0.5)
+    stream = [HeardFrame(frame, False) for frame in frames(np.zeros(3 * SAMPLE_RATE, np.float32))]
+
+    result = await heard(detector, stream)
+
+    assert not result
+    assert scorer.scored_seconds == 0.0
+
+
+async def test_speech_is_scored_with_the_audio_before_it(feature_models: FeatureModels) -> None:
+    scorer = CountingScorer(feature_models)
+    detector = OpenWakeWordDetector(scorer, threshold=0.5)
+    silence = frames(np.zeros(3 * SAMPLE_RATE, np.float32))
+    stream = [HeardFrame(frame, False) for frame in silence[:-1]] + [HeardFrame(silence[-1], True)]
+
+    await heard(detector, stream)
+
+    expected = PREROLL_SECONDS + FRAME_SECONDS
+    assert scorer.scored_seconds == pytest.approx(expected, abs=FRAME_SECONDS)
+
+
+async def test_scoring_stops_a_while_after_the_speech_ends(feature_models: FeatureModels) -> None:
+    scorer = CountingScorer(feature_models)
+    detector = OpenWakeWordDetector(scorer, threshold=0.5)
+    stream = labelled(
+        frames(np.zeros(5 * SAMPLE_RATE, np.float32)), speech_from=0.0, speech_until=1.0
+    )
+
+    await heard(detector, stream)
+
+    assert scorer.scored_seconds == pytest.approx(1.0 + HANGOVER_SECONDS, abs=2 * FRAME_SECONDS)
+
+
+@pytest.mark.parametrize(
+    ("second_burst_at", "expected_resets"),
+    [
+        pytest.param(1.0, 1, id="within-the-hangover"),
+        pytest.param(3.0, 2, id="after-the-hangover"),
+    ],
+)
+async def test_the_scorer_starts_fresh_each_time_speech_opens_the_gate(
+    second_burst_at: float, expected_resets: int, feature_models: FeatureModels
+) -> None:
+    scorer = CountingScorer(feature_models)
+    detector = OpenWakeWordDetector(scorer, threshold=0.5)
+    silence = frames(np.zeros(6 * SAMPLE_RATE, np.float32))
+    first = labelled(silence, speech_from=0.0, speech_until=0.5)
+    second = labelled(silence, speech_from=second_burst_at, speech_until=second_burst_at + 0.5)
+    stream = [
+        HeardFrame(frame, early.is_speech or late.is_speech)
+        for frame, early, late in zip(silence, first, second, strict=True)
+    ]
+
+    await heard(detector, stream)
+
+    assert scorer.resets == expected_resets
 
 
 # The real feature models are fetched from GitHub.

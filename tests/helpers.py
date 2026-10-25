@@ -27,6 +27,7 @@ from ricky.config import (
     Config,
     ConfigStore,
     LlmConfig,
+    OpenRouterTtsConfig,
     SttConfig,
     TtsConfig,
     config_dump,
@@ -93,7 +94,7 @@ def build_config(**overrides: Any) -> Config:
         "api": ApiConfig(url="https://api.test/v1", key="test-key"),
         "llm": LlmConfig(model="test/model"),
         "stt": SttConfig(model="test/stt"),
-        "tts": TtsConfig(model="test/tts"),
+        "tts": TtsConfig(openrouter=OpenRouterTtsConfig(model="test/tts")),
     }
     return Config(**{**defaults, **overrides})
 

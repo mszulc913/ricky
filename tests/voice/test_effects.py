@@ -81,3 +81,28 @@ def test_no_effects_leave_the_speech_unchanged() -> None:
     assert shaped.sample_rate == SAMPLE_RATE
     assert shaped.doa == doa
     assert np.array_equal(shaped.pcm, speech.pcm)
+
+
+@pytest.mark.parametrize(
+    ("boost", "gain"),
+    [
+        pytest.param(0.5, 0.5, id="quieter"),
+        pytest.param(1.5, 1.5, id="louder-within-headroom"),
+        pytest.param(4.0, 2.0, id="louder-up-to-full-scale"),
+    ],
+)
+def test_the_volume_boost_never_clips(boost: float, gain: float) -> None:
+    speech = Audio(pcm=rising_tones(SAMPLE_RATE), sample_rate=SAMPLE_RATE)
+
+    shaped = apply_effects(speech, speed=1.0, volume_boost=boost)
+
+    assert shaped.pcm.dtype == np.float32
+    assert shaped.pcm == pytest.approx(speech.pcm * gain, abs=1e-6)
+
+
+def test_a_boosted_silence_stays_silent() -> None:
+    silence = Audio(pcm=np.zeros(SAMPLE_RATE, dtype=np.float32), sample_rate=SAMPLE_RATE)
+
+    shaped = apply_effects(silence, speed=1.0, volume_boost=2.0)
+
+    assert np.array_equal(shaped.pcm, silence.pcm)

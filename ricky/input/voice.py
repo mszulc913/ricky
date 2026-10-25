@@ -9,9 +9,9 @@ from ricky.config import ConfigView, VoiceConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
 from ricky.logging import get_logger
-from ricky.robot import AudioDevice, AudioFrame, Doa, MotionDevice
+from ricky.robot import AudioDevice, Doa, MotionDevice
 from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_span
-from ricky.voice.segmenter import Segmenter, Utterance
+from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.stt import SpeechToText
 from ricky.voice.vad import VAD
 from ricky.voice.wake.detector import WakeDetector
@@ -64,7 +64,7 @@ class VoiceInput(Input):
 
                 utterance = self._segmenter.hear(frame, is_speech)
                 if is_listening_for_wake:
-                    await self._listen_for_wake(frame, utterance)
+                    await self._listen_for_wake(HeardFrame(frame, is_speech), utterance)
                 elif self._recording is not None:
                     await self._on_recording_frame(self._recording, utterance, is_speech)
                 elif is_speech:
@@ -75,9 +75,9 @@ class VoiceInput(Input):
                 self._recording = None
             raise
 
-    async def _listen_for_wake(self, frame: AudioFrame, utterance: Utterance | None) -> None:
+    async def _listen_for_wake(self, heard: HeardFrame, utterance: Utterance | None) -> None:
         with _utterance_span(utterance):
-            wake = await self._wake_detector.detect(frame, utterance)
+            wake = await self._wake_detector.detect(heard, utterance)
             if wake is None:
                 return
             self._conversation.wake()

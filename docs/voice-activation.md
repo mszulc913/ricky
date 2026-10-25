@@ -50,7 +50,10 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
   `wake.phrases`. When words follow the phrase it returns the whole transcript as the
   sentence, and `VoiceInput` submits it at once; a bare phrase returns an empty
   sentence and only wakes. This costs one speech-to-text call per idle utterance.
-- `OpenWakeWordDetector` scores the raw audio against `wake.model`. It returns an empty
+- `OpenWakeWordDetector` scores the raw audio against `wake.model`, but only while the
+  VAD hears speech and for 1 s after it. When speech starts, it also scores the 1.5 s of
+  audio before it, so a VAD that starts late does not cut off the phrase. In silence the
+  model does not run. It returns an empty
   sentence, so `VoiceInput` records the rest of the utterance and submits the
   transcript, which carries the wake phrase as the speech-to-text heard it. Its first
   start downloads `melspectrogram.onnx` and `embedding_model.onnx` into `~/.cache/ricky`.

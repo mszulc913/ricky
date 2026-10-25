@@ -32,7 +32,7 @@ def no_feature_models() -> FeatureModels:
 
 
 async def wakes(detector: WakeDetector, frames: list[AudioFrame]) -> bool:
-    verdicts = [await detector.detect(frame, None) for frame in frames]
+    verdicts = [await detector.detect(HeardFrame(frame, True), None) for frame in frames]
     return Wake() in verdicts
 
 
@@ -71,6 +71,6 @@ async def test_the_transcript_engine_listens_for_the_configured_phrases() -> Non
     )
     detector = build_wake_detector(config, FakeSpeechToText(["Hej Ricky, stop"]), no_feature_models)
 
-    verdict = await detector.detect(silence_frame(), utterance)
+    verdict = await detector.detect(HeardFrame(silence_frame(), False), utterance)
 
     assert verdict == Wake("Hej Ricky, stop")

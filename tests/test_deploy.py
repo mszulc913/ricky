@@ -32,6 +32,20 @@ SOURCE_INSTALL = [
         {"UV_PROJECT_ENVIRONMENT": "/venvs/ricky_venv"},
     ),
 ]
+PIPER_SYNC = (
+    [
+        "/opt/uv/uv",
+        "sync",
+        "--frozen",
+        "--no-dev",
+        "--extra",
+        "piper",
+        "--project",
+        "/opt/ricky",
+    ],
+    "pollen",
+    {"UV_PROJECT_ENVIRONMENT": "/venvs/ricky_venv"},
+)
 DASHBOARD_REMOVAL = (
     [
         "sh",
@@ -93,17 +107,31 @@ def project_root(tmp_path: Path) -> Path:
 
 
 def deployable_config(**overrides: Any) -> Config:
-    return Config(
-        api={"url": "https://api.example/v1", "key": "sekret"},
-        llm={"model": "test-model"},
-        stt={"model": "stt-model"},
-        tts={"model": "tts-model"},
-        **overrides,
+    return Config.model_validate(
+        {
+            "api": {"url": "https://api.example/v1", "key": "sekret"},
+            "llm": {"model": "test-model"},
+            "stt": {"model": "stt-model"},
+            "tts": {"openrouter": {"model": "tts-model"}},
+            **overrides,
+        }
     )
 
 
 def written_settings(host: FakeRobotHost) -> dict[str, object]:
     return json.loads(host.writes[SETTINGS_FILE][0])
+
+
+def piper_config(voice: str) -> dict[str, object]:
+    return {"provider": "piper", "piper": {"voice": voice}}
+
+
+def write_piper_voice(directory: Path, name: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    model = directory / f"{name}.onnx"
+    model.write_bytes(b"onnx")
+    Path(f"{model}.json").write_bytes(b"{}")
+    return model
 
 
 def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> None:
@@ -114,7 +142,7 @@ def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> 
 
     assert str(error.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
-        f"llm.model, stt.model, tts.model in {settings_path()}"
+        f"llm.model, stt.model in {settings_path()}"
     )
 
 
@@ -192,8 +220,20 @@ def test_deploy_without_settings_keeps_the_robot_settings(project_root: Path) ->
     assert DASHBOARD_UNIT in host.writes
 
 
+def test_deploy_without_settings_installs_piper_for_the_robot_piper_provider(
+    project_root: Path,
+) -> None:
+    host = FakeRobotHost(settings=json.dumps({"tts": {"provider": "piper"}}))
+
+    deploy(host, config=None, project_root=project_root)
+
+    assert PIPER_SYNC in host.runs
+    assert SOURCE_INSTALL[1] not in host.runs
+
+
 def test_deploy_without_settings_follows_the_robot_dashboard_setting(project_root: Path) -> None:
-    host = FakeRobotHost(settings=json.dumps({"dashboard": {"enabled": False}}))
+    settings = {"dashboard": {"enabled": False}}
+    host = FakeRobotHost(settings=json.dumps(settings))
 
     deploy(host, config=None, project_root=project_root)
 
@@ -323,7 +363,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
         "api": {"url": "https://api.example/v1", "key": "sekret"},
         "llm": {"model": "test-model"},
         "stt": {"model": "stt-model"},
-        "tts": {"model": "tts-model"},
+        "tts": {"openrouter": {"model": "tts-model"}},
     }
 
 
@@ -394,5 +434,64 @@ def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(
             config=deployable_config(
                 wake={"engine": "openwakeword", "model": tmp_path / "missing.onnx"}
             ),
+            project_root=project_root,
+        )
+
+
+def test_deploy_installs_piper_for_the_piper_provider(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    deploy(
+        host,
+        config=deployable_config(tts=piper_config("en_US-lessac-low")),
+        project_root=project_root,
+    )
+
+    assert PIPER_SYNC in host.runs
+    assert [path for path in host.writes if path.suffix in {".onnx", ".json"}] == [SETTINGS_FILE]
+    assert written_settings(host)["tts"] == piper_config("en_US-lessac-low")
+
+
+def test_deploy_ships_a_local_piper_voice_next_to_the_settings(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    model = write_piper_voice(tmp_path / "voices", "ricky")
+
+    deploy(host, config=deployable_config(tts=piper_config(str(model))), project_root=project_root)
+
+    assert host.writes[SETTINGS_DIR / "ricky.onnx"] == (b"onnx", 0o600, "pollen")
+    assert host.writes[SETTINGS_DIR / "ricky.onnx.json"] == (b"{}", 0o600, "pollen")
+    assert written_settings(host)["tts"] == piper_config(str(SETTINGS_DIR / "ricky.onnx"))
+
+
+def test_deploy_ships_no_piper_voice_for_another_provider(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    model = write_piper_voice(tmp_path / "voices", "ricky")
+    tts = {
+        "openrouter": {"model": "tts-model"},
+        "piper": {"voice": str(model)},
+    }
+
+    deploy(host, config=deployable_config(tts=tts), project_root=project_root)
+
+    assert SETTINGS_DIR / "ricky.onnx" not in host.writes
+    assert SETTINGS_DIR / "ricky.onnx.json" not in host.writes
+    assert SOURCE_INSTALL[1] in host.runs
+    assert written_settings(host)["tts"] == tts
+
+
+def test_deploy_rejects_a_piper_voice_without_its_config_before_touching_the_robot(
+    project_root: Path, tmp_path: Path
+) -> None:
+    model = tmp_path / "ricky.onnx"
+    model.write_bytes(b"onnx")
+
+    with pytest.raises(DeployError, match=f"could not read piper voice {model}"):
+        deploy(
+            UntouchableHost(),
+            config=deployable_config(tts=piper_config(str(model))),
             project_root=project_root,
         )

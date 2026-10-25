@@ -15,6 +15,8 @@ from ricky.config import (
     EnvVar,
     LlmConfig,
     ModelVisible,
+    OpenRouterTtsConfig,
+    PiperTtsConfig,
     Required,
     Secret,
     SttConfig,
@@ -45,7 +47,7 @@ def test_an_unconfigured_setup_names_every_missing_setting() -> None:
 
     assert str(failure.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
-        f"llm.model, stt.model, tts.model in {settings_path()}"
+        f"llm.model, stt.model in {settings_path()}"
     )
 
 
@@ -71,9 +73,38 @@ def test_a_spoken_session_needs_a_speech_to_text_model() -> None:
         check_config(build_config(stt=SttConfig(model="")), voice=True)
 
 
-def test_a_spoken_session_needs_a_text_to_speech_model() -> None:
-    with pytest.raises(ConfigError, match=r"tts\.model"):
-        check_config(build_config(tts=TtsConfig(model="")), voice=True)
+@pytest.mark.parametrize(
+    ("tts", "missing"),
+    [
+        (TtsConfig(provider="piper", piper=PiperTtsConfig(voice="")), r"tts\.piper\.voice"),
+        (
+            TtsConfig(openrouter=OpenRouterTtsConfig(model="")),
+            r"tts\.openrouter\.model",
+        ),
+    ],
+)
+def test_a_spoken_session_needs_the_selected_provider_setting(tts: TtsConfig, missing: str) -> None:
+    with pytest.raises(ConfigError, match=missing):
+        check_config(build_config(tts=tts), voice=True)
+
+
+@pytest.mark.parametrize(
+    "tts",
+    [
+        TtsConfig(provider="piper", openrouter=OpenRouterTtsConfig(model="")),
+        TtsConfig(piper=PiperTtsConfig(voice="")),
+    ],
+)
+def test_a_spoken_session_ignores_the_unselected_provider_setting(tts: TtsConfig) -> None:
+    check_config(build_config(tts=tts), voice=True)
+
+
+@pytest.mark.parametrize("key", ["model", "voice"])
+def test_flat_text_to_speech_settings_are_rejected(key: str) -> None:
+    write_settings({"tts": {key: "test/tts"}})
+
+    with pytest.raises(ConfigError, match=rf"tts\.{key} is now tts\.openrouter\.{key}"):
+        open_config_store()
 
 
 def test_a_missing_settings_file_leaves_the_defaults() -> None:
@@ -81,8 +112,7 @@ def test_a_missing_settings_file_leaves_the_defaults() -> None:
 
     assert config.log_level == "info"
     assert config.llm == LlmConfig()
-    assert config.tts.model == ""
-    assert config.tts.voice == "en_paul_neutral"
+    assert config.tts == TtsConfig()
 
 
 def test_the_settings_file_overrides_the_defaults() -> None:
@@ -580,8 +610,11 @@ def test_config_options_lists_every_setting() -> None:
         "llm.max_iterations",
         "llm.tool_timeout",
         "stt.model",
-        "tts.model",
-        "tts.voice",
+        "tts.provider",
+        "tts.piper.voice",
+        "tts.piper.threads",
+        "tts.openrouter.model",
+        "tts.openrouter.voice",
         "audio.input_device",
         "audio.output_device",
         "web.exa_api_key",
@@ -627,7 +660,10 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
     wake_phrases = by_path["wake.phrases"]
     search_provider = by_path["web.search_provider"]
     max_results = by_path["web.max_results"]
-    tts_model = by_path["tts.model"]
+    tts_provider = by_path["tts.provider"]
+    piper_voice = by_path["tts.piper.voice"]
+    openrouter_model = by_path["tts.openrouter.model"]
+    openrouter_voice = by_path["tts.openrouter.voice"]
 
     assert wake_phrases.annotation == tuple[str, ...]
     assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky")
@@ -635,7 +671,10 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
     assert search_provider.default == "ddgs"
     assert max_results.annotation is int
     assert max_results.default == 5
-    assert tts_model.default == ""
+    assert tts_provider.default == "openrouter"
+    assert piper_voice.default == "en_US-ryan-low"
+    assert openrouter_model.default == "mistralai/voxtral-mini-tts-2603"
+    assert openrouter_voice.default == "en_paul_neutral"
 
 
 def test_the_options_holding_credentials_are_marked_secret() -> None:
@@ -657,7 +696,8 @@ def test_the_options_a_session_needs_are_marked_required() -> None:
         "api.key",
         "llm.model",
         "stt.model",
-        "tts.model",
+        "tts.piper.voice",
+        "tts.openrouter.model",
     ]
 
 
@@ -669,7 +709,11 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "llm.model",
         "llm.max_iterations",
         "stt.model",
-        "tts.model",
+        "tts.provider",
+        "tts.piper.voice",
+        "tts.piper.threads",
+        "tts.openrouter.model",
+        "tts.openrouter.voice",
         "audio.input_device",
         "audio.output_device",
         "web.search_provider",
@@ -760,6 +804,14 @@ def test_a_setting_at_its_default_is_left_out_of_a_config_dump() -> None:
     assert config_dump(Config()) == {}
 
 
+def test_a_config_dump_leaves_out_nested_sections_at_their_defaults() -> None:
+    config = Config(tts=TtsConfig(provider="piper"))
+
+    settings = config_dump(config)
+
+    assert settings == {"tts": {"provider": "piper"}}
+
+
 def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -773,7 +825,7 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
         "api": {"url": "https://api.test/v1", "key": "test-key"},
         "llm": {"model": "test/model"},
         "stt": {"model": "test/stt"},
-        "tts": {"model": "test/tts"},
+        "tts": {"openrouter": {"model": "test/tts"}},
         "timezone": "Europe/Warsaw",
         "session_store": {"root": str(tmp_path / "custom")},
     }

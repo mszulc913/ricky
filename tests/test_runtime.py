@@ -1,0 +1,39 @@
+import sys
+
+import pytest
+
+from ricky.config import ConfigError, TtsConfig
+from ricky.runtime import _build_tts
+from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
+from ricky.voice.tts_providers.piper import PiperTextToSpeech
+from tests.fakes import FakeAudioDevice
+from tests.helpers import build_config_store
+
+
+@pytest.mark.parametrize(
+    ("tts", "expected"),
+    [
+        pytest.param(TtsConfig(provider="piper"), PiperTextToSpeech, id="piper"),
+        pytest.param(TtsConfig(), OpenRouterTextToSpeech, id="openrouter"),
+    ],
+)
+async def test_the_configured_text_to_speech_provider_is_built(
+    tts: TtsConfig, expected: type
+) -> None:
+    built = _build_tts(build_config_store(tts=tts), FakeAudioDevice())
+
+    try:
+        assert isinstance(built, expected)
+    finally:
+        await built.aclose()
+
+
+# Removing the modules is the only way to run without the optional piper extra installed.
+def test_the_piper_provider_without_the_piper_extra_is_a_config_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "piper", None)
+    monkeypatch.setitem(sys.modules, "ricky.voice.tts_providers.piper", None)
+
+    with pytest.raises(ConfigError, match="piper-tts is not installed"):
+        _build_tts(build_config_store(tts=TtsConfig(provider="piper")), FakeAudioDevice())

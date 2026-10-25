@@ -1,8 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from ricky.robot import AudioFrame
-from ricky.voice.segmenter import Utterance
+from ricky.voice.segmenter import HeardFrame, Utterance
 
 
 @dataclass(frozen=True)
@@ -12,7 +11,7 @@ class Wake:
 
 class WakeDetector(ABC):
     @abstractmethod
-    async def detect(self, frame: AudioFrame, utterance: Utterance | None) -> Wake | None: ...
+    async def detect(self, heard: HeardFrame, utterance: Utterance | None) -> Wake | None: ...
 
     @abstractmethod
     def reset(self) -> None: ...

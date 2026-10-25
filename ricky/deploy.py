@@ -9,6 +9,7 @@ from ricky.config import (
     Config,
     DashboardConfig,
     PersonaConfig,
+    TtsConfig,
     WakeConfig,
     check_config,
     config_dump,
@@ -73,7 +74,8 @@ def deploy(
         logger.info("keeping the robot's settings")
     else:
         _copy_settings(host, robot_config, settings_files, overridden_paths)
-    _install_sources(host, sources)
+    extras = ["piper"] if target_config.tts.provider == "piper" else []
+    _install_sources(host, sources, extras=extras)
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=ROOT_USER)
     logger.info("deploy complete", services=services)
@@ -109,7 +111,7 @@ def _build_robot_config(
         "persona": PersonaConfig(),
         "wake": wake,
     }
-    robot_config = config.model_copy(update=replaced_sections)
+    robot_config = config.model_copy(update={**replaced_sections, "tts": _robot_tts(config.tts)})
     check_config(robot_config, voice=True)
     kept = frozenset(path for path in overridden if path.partition(".")[0] not in replaced_sections)
     return robot_config, kept
@@ -209,7 +211,8 @@ def _copy_settings(
 
 def _read_settings_files(config: Config) -> list[_SettingsFile]:
     files = [_read_persona(config.persona.path), _read_wake_model(config.wake)]
-    return [settings_file for settings_file in files if settings_file is not None]
+    shipped = [settings_file for settings_file in files if settings_file is not None]
+    return [*shipped, *_read_piper_voice(config.tts)]
 
 
 def _read_persona(path: Path) -> _SettingsFile | None:
@@ -231,6 +234,29 @@ def _read_wake_model(wake: WakeConfig) -> _SettingsFile | None:
         raise DeployError(f"could not read wake model {path}: {e}") from None
 
 
+def _read_piper_voice(tts: TtsConfig) -> list[_SettingsFile]:
+    if (model := _shipped_piper_voice(tts)) is None:
+        return []
+    try:
+        return [
+            _SettingsFile(_SETTINGS_DIR / path.name, path.read_bytes())
+            for path in (model, Path(f"{model}.json"))
+        ]
+    except OSError as e:
+        raise DeployError(f"could not read piper voice {model}: {e}") from None
+
+
+def _robot_tts(tts: TtsConfig) -> TtsConfig:
+    if (model := _shipped_piper_voice(tts)) is None:
+        return tts
+    piper = tts.piper.model_copy(update={"voice": str(_SETTINGS_DIR / model.name)})
+    return tts.model_copy(update={"piper": piper})
+
+
+def _shipped_piper_voice(tts: TtsConfig) -> Path | None:
+    return tts.piper.voice_file if tts.provider == "piper" else None
+
+
 def _shipped_wake_model(wake: WakeConfig) -> Path | None:
     match wake.engine:
         case "openwakeword":
@@ -239,13 +265,21 @@ def _shipped_wake_model(wake: WakeConfig) -> Path | None:
             return None
 
 
-def _install_sources(host: Host, sources: Sequence[Path]) -> None:
+def _install_sources(host: Host, sources: Sequence[Path], *, extras: Sequence[str]) -> None:
     _create_directories(host, [_INSTALL_ROOT, RICKY_VENV], owner=_SERVICE_USER)
     logger.info("syncing sources", destination=str(_INSTALL_ROOT))
     host.sync(sources, _INSTALL_ROOT, owner=_SERVICE_USER)
     logger.info("installing dependencies", venv=str(RICKY_VENV))
     host.run(
-        [str(_UV), "sync", "--frozen", "--no-dev", "--project", str(_INSTALL_ROOT)],
+        [
+            str(_UV),
+            "sync",
+            "--frozen",
+            "--no-dev",
+            *(option for extra in extras for option in ("--extra", extra)),
+            "--project",
+            str(_INSTALL_ROOT),
+        ],
         user=_SERVICE_USER,
         env={"UV_PROJECT_ENVIRONMENT": str(RICKY_VENV)},
     )

@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack, contextmanager, suppress
 
 from ricky.alerts import Alerts
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import ConfigStore, check_config
+from ricky.config import ConfigError, ConfigStore, check_config
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
 from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
@@ -130,13 +130,25 @@ def _build_stt(config_store: ConfigStore) -> SpeechToText:
 
 def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
     config = config_store.current
-    return OpenRouterTextToSpeech(
-        config.api.key,
-        config.tts.voice,
-        config.tts.model,
-        audio.playback_rate,
-        base_url=config.api.url,
-    )
+    tts = config.tts
+    match tts.provider:
+        case "piper":
+            try:
+                from ricky.voice.tts_providers.piper import PiperTextToSpeech
+            except ModuleNotFoundError as e:
+                raise ConfigError(
+                    "tts.provider is piper, but piper-tts is not installed: "
+                    "install ricky with the piper extra, or choose another tts.provider"
+                ) from e
+            return PiperTextToSpeech(tts.piper, audio.playback_rate)
+        case "openrouter":
+            return OpenRouterTextToSpeech(
+                config.api.key,
+                tts.openrouter.voice,
+                tts.openrouter.model,
+                audio.playback_rate,
+                base_url=config.api.url,
+            )
 
 
 def _build_search(config_store: ConfigStore) -> SearchEngine:
