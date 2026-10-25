@@ -58,12 +58,12 @@ class AudioDevice(ABC):
     @abstractmethod
     async def discard_backlog(self) -> None: ...
 
-    def play(self, audio: Audio) -> None:
+    def play(self, audio: Audio) -> int:
         if audio.sample_rate != self._playback_rate:
             raise ValueError(
                 f"cannot play {audio.sample_rate} Hz audio on a {self._playback_rate} Hz speaker"
             )
-        self._play(audio)
+        return self._play(audio)
 
     @abstractmethod
     def stop(self) -> None: ...
@@ -78,7 +78,7 @@ class AudioDevice(ABC):
         await self.wait_until_near_finish(0.0)
 
     @abstractmethod
-    def _play(self, audio: Audio) -> None: ...
+    def _play(self, audio: Audio) -> int: ...
 
 
 class Activity(Enum):

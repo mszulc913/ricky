@@ -7,6 +7,7 @@ from ricky.config import telemetry_path
 from ricky.dashboard.usage import usage_totals
 from ricky.llm.types import Usage
 from ricky.span_store import RETENTION_DAYS, Span, open_span_reader
+from ricky.tracing import SPEECH_DURATION, SPEECH_STARTED_NS, TURN_SUBMITTED_NS
 
 _DAY_NS = 24 * 60 * 60 * 1_000_000_000
 _IDLE_GAP_NS = 15 * 60 * 1_000_000_000
@@ -53,7 +54,7 @@ def overview(now_ns: int) -> dict[str, object]:
         "session": session,
         "sessions": [_session_point(turns, traces) for turns in sessions],
         "latency": _latency(current_spans),
-        "response": _summary(_numbers(current_turns, "response_ms")),
+        "wait": _summary(_numbers(current_turns, "wait_ms")),
         "ttft": _summary(_numbers(current_turns, "ttft_ms")),
         "speed": _summary(_numbers(current_turns, "tokens_per_second")),
         "audio": _summary(_numbers(current_turns, "speech_seconds")),
@@ -77,7 +78,7 @@ def _empty_overview() -> dict[str, object]:
         "session": None,
         "sessions": [],
         "latency": [],
-        "response": _summary([]),
+        "wait": _summary([]),
         "ttft": _summary([]),
         "speed": _summary([]),
         "audio": _summary([]),
@@ -138,17 +139,15 @@ def _session_spans(turns: list[Span], traces: dict[str, list[Span]]) -> list[Spa
 def _session_point(turns: list[Span], traces: dict[str, list[Span]]) -> dict[str, object]:
     spans = _session_spans(turns, traces)
     started, ended = _session_bounds(spans)
-    responses = [
-        response
-        for turn in turns
-        if (response := _turn_response_ms(traces[turn.trace_id])) is not None
+    waits = [
+        wait for turn in turns if (wait := _turn_wait_ms(turn, traces[turn.trace_id])) is not None
     ]
     return {
         "id": _session_id(turns),
         "started": started,
         "ended": ended,
         "turns": len(turns),
-        "response_ms": _percentile(responses, 0.5),
+        "wait_ms": _percentile(waits, 0.5),
         "stages": {
             str(row["stage"]): row["p50"]
             for row in _latency(spans)
@@ -195,38 +194,72 @@ def _tokens(chats: list[Span]) -> dict[str, object]:
     return {**totals, "cache_hit_percent": cache_hit}
 
 
-def _turn_response_ms(trace: list[Span]) -> float | None:
-    utterance = next((span for span in trace if span.name == tracing.UTTERANCE), None)
-    first_tts = _first(
-        span
-        for span in trace
-        if _stage(span.name) == tracing.TEXT_TO_SPEECH and span.end_ns is not None
-    )
-    return _response_ms(_speech_end_ns(utterance), first_tts)
+def _turn_wait_ms(turn: Span, trace: list[Span]) -> float | None:
+    first_tts = _first_tts(trace)
+    return _wait_ms(_wait_start_ns(turn, trace), _sound_ns(trace, first_tts))
 
 
 def _turn_summary(turn: Span, trace: list[Span]) -> dict[str, object]:
     utterance = next((span for span in trace if span.name == tracing.UTTERANCE), None)
-    speech_end_ns = _speech_end_ns(utterance)
     speech_seconds = (
         None if utterance is None else utterance.numeric_attribute(tracing.UTTERANCE_DURATION)
     )
-    first_tts = _first(
-        span
-        for span in trace
-        if _stage(span.name) == tracing.TEXT_TO_SPEECH and span.end_ns is not None
-    )
+    wait_start_ns = _wait_start_ns(turn, trace)
+    first_tts = _first_tts(trace)
     return {
         "trace_id": turn.trace_id,
         "request": turn.attributes.get(tracing.TURN_REQUEST),
         "started": turn.start_ns,
         "status": turn.status,
-        "response_ms": _response_ms(speech_end_ns, first_tts),
+        "wait_ms": _wait_ms(wait_start_ns, _sound_ns(trace, first_tts)),
         "stages": _stage_totals(trace),
-        "timeline": _timeline(trace, speech_end_ns, first_tts),
+        "timeline": _timeline(trace, wait_start_ns, first_tts),
         **_chat_summary(_first(span for span in trace if _stage(span.name) == tracing.CHAT)),
         "speech_seconds": None if speech_seconds is None else round(speech_seconds, 2),
     }
+
+
+def _first_tts(trace: list[Span]) -> Span | None:
+    return _first(
+        span
+        for span in trace
+        if _stage(span.name) == tracing.TEXT_TO_SPEECH and span.end_ns is not None
+    )
+
+
+def _speech_span(trace: list[Span], first_tts: Span | None) -> Span | None:
+    if first_tts is None or first_tts.parent_span_id is None:
+        return None
+    return next(
+        (
+            span
+            for span in trace
+            if span.name == tracing.SPEAK_SENTENCE and span.span_id == first_tts.parent_span_id
+        ),
+        None,
+    )
+
+
+def _sound_ns(trace: list[Span], first_tts: Span | None) -> int | None:
+    if first_tts is None or first_tts.end_ns is None:
+        return None
+    speech = _speech_span(trace, first_tts)
+    started_ns = None if speech is None else speech.attributes.get(SPEECH_STARTED_NS)
+    return started_ns if isinstance(started_ns, int) else first_tts.end_ns
+
+
+def _speech_duration_ns(trace: list[Span], first_tts: Span | None) -> int | None:
+    speech = _speech_span(trace, first_tts)
+    duration = None if speech is None else speech.numeric_attribute(SPEECH_DURATION)
+    return None if duration is None else round(duration * 1_000_000_000)
+
+
+def _wait_start_ns(turn: Span, trace: list[Span]) -> int:
+    utterance = next((span for span in trace if span.name == tracing.UTTERANCE), None)
+    if (speech_end_ns := _speech_end_ns(utterance)) is not None:
+        return speech_end_ns
+    submitted_ns = turn.attributes.get(TURN_SUBMITTED_NS)
+    return submitted_ns if isinstance(submitted_ns, int) else turn.start_ns
 
 
 def _speech_end_ns(utterance: Span | None) -> int | None:
@@ -241,10 +274,10 @@ def _first(spans: Iterable[Span]) -> Span | None:
     return ordered[0] if ordered else None
 
 
-def _response_ms(speech_end_ns: int | None, first_tts: Span | None) -> float | None:
-    if speech_end_ns is None or first_tts is None or first_tts.end_ns is None:
+def _wait_ms(start_ns: int, sound_ns: int | None) -> float | None:
+    if sound_ns is None or sound_ns < start_ns:
         return None
-    return round((first_tts.end_ns - speech_end_ns) / 1_000_000, 1)
+    return round((sound_ns - start_ns) / 1_000_000, 1)
 
 
 def _stage_totals(trace: list[Span]) -> list[dict[str, object]]:
@@ -294,43 +327,57 @@ def _usage(chat: Span) -> Usage:
     )
 
 
-def _timeline(
-    trace: list[Span], speech_end_ns: int | None, first_tts: Span | None
-) -> dict[str, object] | None:
-    if (
-        speech_end_ns is None
-        or first_tts is None
-        or first_tts.end_ns is None
-        or first_tts.end_ns <= speech_end_ns
-    ):
+def _timeline(trace: list[Span], start_ns: int, first_tts: Span | None) -> dict[str, object] | None:
+    if first_tts is None or first_tts.end_ns is None:
         return None
-    start_ns = speech_end_ns
-    tts_start_ns = first_tts.start_ns
-    end_ns = first_tts.end_ns
-    cuts = {start_ns, end_ns, tts_start_ns}
+    sound_ns = _sound_ns(trace, first_tts)
+    if sound_ns is None:
+        return None
+    duration_ns = _speech_duration_ns(trace, first_tts)
+    end_ns = sound_ns + duration_ns if duration_ns is not None else first_tts.end_ns
+    if end_ns <= start_ns:
+        return None
+    cuts = {start_ns, end_ns}
     intervals: list[tuple[int, int, str]] = []
-    segments: list[dict[str, object]] = []
-    for span in trace:
-        stage = _stage(span.name)
-        if stage not in _TIMELINE_PRIORITY or span.end_ns is None:
-            continue
-        lower_ns = max(span.start_ns, start_ns)
-        upper_ns = min(span.end_ns, end_ns)
+    spans: list[dict[str, object]] = []
+    waits: list[dict[str, object]] = []
+
+    def add(target: list[dict[str, object]], stage: str, lower_ns: int, upper_ns: int) -> None:
+        lower_ns = max(lower_ns, start_ns)
+        upper_ns = min(upper_ns, end_ns)
         if upper_ns <= lower_ns:
+            return
+        target.append(_segment(stage, lower_ns, upper_ns, start_ns))
+        intervals.append((lower_ns, upper_ns, stage))
+        cuts.update((lower_ns, upper_ns))
+
+    previous_end_ns = start_ns
+    for span in _stage_spans(trace, tracing.SPEECH_TO_TEXT):
+        span_end_ns = span.end_ns
+        if span_end_ns is None:
             continue
-        segments.append(
-            {
-                "stage": stage,
-                "start": round((lower_ns - start_ns) / 1_000_000, 1),
-                "ms": round((upper_ns - lower_ns) / 1_000_000, 1),
-            }
-        )
-        if stage == "text_to_speech" and span.span_id != first_tts.span_id:
+        add(waits, tracing.SPEECH_TO_TEXT, previous_end_ns, span.start_ns)
+        add(spans, tracing.SPEECH_TO_TEXT, span.start_ns, span_end_ns)
+        previous_end_ns = max(previous_end_ns, span_end_ns)
+    for span in _stage_spans(trace, tracing.CHAT):
+        span_end_ns = span.end_ns
+        if span_end_ns is None:
             continue
-        upper_ns = min(upper_ns, tts_start_ns) if stage != "text_to_speech" else upper_ns
-        if upper_ns > lower_ns:
-            intervals.append((lower_ns, upper_ns, stage))
-            cuts.update((lower_ns, upper_ns))
+        first_chunk = span.numeric_attribute(tracing.TIME_TO_FIRST_CHUNK)
+        if first_chunk is None:
+            add(spans, tracing.CHAT, span.start_ns, span_end_ns)
+            continue
+        first_token_ns = span.start_ns + round(first_chunk * 1_000_000_000)
+        add(waits, tracing.CHAT, span.start_ns, first_token_ns)
+        add(spans, tracing.CHAT, first_token_ns, span_end_ns)
+    for span in _stage_spans(trace, tracing.EXECUTE_TOOL):
+        if span.end_ns is not None:
+            add(spans, tracing.EXECUTE_TOOL, span.start_ns, span.end_ns)
+    if duration_ns is None:
+        add(spans, tracing.TEXT_TO_SPEECH, first_tts.start_ns, first_tts.end_ns)
+    else:
+        add(waits, tracing.TEXT_TO_SPEECH, first_tts.start_ns, sound_ns)
+        add(spans, tracing.TEXT_TO_SPEECH, sound_ns, end_ns)
     totals: dict[str, float] = defaultdict(float)
     ordered = sorted(cut for cut in cuts if start_ns <= cut <= end_ns)
     for lower_ns, upper_ns in pairwise(ordered):
@@ -345,7 +392,22 @@ def _timeline(
         "total": round(total, 1),
         "other": round(max(total - counted, 0), 1),
         "stages": [{"stage": stage, "ms": round(totals[stage], 1)} for stage in _TIMELINE_PRIORITY],
-        "spans": segments,
+        "spans": spans,
+        "waits": waits,
+    }
+
+
+def _stage_spans(trace: list[Span], stage: str) -> list[Span]:
+    return sorted(
+        (span for span in trace if _stage(span.name) == stage), key=lambda span: span.start_ns
+    )
+
+
+def _segment(stage: str, lower_ns: int, upper_ns: int, start_ns: int) -> dict[str, object]:
+    return {
+        "stage": stage,
+        "start": round((lower_ns - start_ns) / 1_000_000, 1),
+        "ms": round((upper_ns - lower_ns) / 1_000_000, 1),
     }
 
 

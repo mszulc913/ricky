@@ -17,7 +17,14 @@ from ricky.llm.context import AgentContext
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
-from ricky.tracing import CONVERSATION_ID, TURN, TURN_REQUEST, fail_span, untraced_context
+from ricky.tracing import (
+    CONVERSATION_ID,
+    TURN,
+    TURN_REQUEST,
+    TURN_SUBMITTED_NS,
+    fail_span,
+    untraced_context,
+)
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -74,7 +81,7 @@ class Conversation:
     def submit(self, text: str) -> None:
         self.interrupt()
         self.wake()
-        self._response = asyncio.create_task(self._respond(text, self._teardown))
+        self._response = asyncio.create_task(self._respond(text, self._teardown, time.time_ns()))
 
     def interrupt(self) -> None:
         if self._response is None or self._response.done():
@@ -132,15 +139,17 @@ class Conversation:
                 await self._close_session()
                 return
 
-    async def _respond(self, text: str, teardown: asyncio.Task[None] | None) -> None:
+    async def _respond(
+        self, text: str, teardown: asyncio.Task[None] | None, submitted_ns: int
+    ) -> None:
         if teardown is not None:
             await teardown
 
         with self._motion.switch(Activity.ACKNOWLEDGING, on=True):
-            await self._run_turn(text)
+            await self._run_turn(text, submitted_ns)
 
-    async def _run_turn(self, text: str) -> None:
-        attributes = {TURN_REQUEST: text}
+    async def _run_turn(self, text: str, submitted_ns: int) -> None:
+        attributes = {TURN_REQUEST: text, TURN_SUBMITTED_NS: submitted_ns}
         with tracer.start_as_current_span(
             TURN, kind=SpanKind.CONSUMER, attributes=attributes
         ) as span:

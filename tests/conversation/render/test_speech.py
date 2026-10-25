@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import numpy as np
 import pytest
@@ -308,18 +309,28 @@ async def test_a_barge_in_while_the_speaker_is_behind_wastes_no_synthesis() -> N
 async def test_each_sentence_is_traced_inside_the_turn(otel: RecordedTelemetry) -> None:
     renderer = speech_renderer(FakeTextToSpeech(), FakeAudioDevice())
 
+    before = time.time_ns()
     with trace.get_tracer(__name__).start_as_current_span("turn") as turn:
         await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+    after = time.time_ns()
 
     sentences = spans_named(otel, "speech speak_sentence")
     children = [
         [span.name for span in otel.spans.get_finished_spans() if span.parent == sentence.context]
         for sentence in sentences
     ]
-    assert [dict(sentence.attributes or {}) for sentence in sentences] == [
-        {"ricky.speech.characters": len(FIRST)},
-        {"ricky.speech.characters": len(SECOND)},
-    ]
+    attributes = [dict(sentence.attributes or {}) for sentence in sentences]
+    started = []
+    for sentence, text in zip(attributes, (FIRST, SECOND), strict=True):
+        started_ns = sentence.pop("ricky.speech.started_ns")
+        assert isinstance(started_ns, int)
+        assert before <= started_ns <= after
+        started.append(started_ns)
+        assert sentence == {
+            "ricky.speech.characters": len(text),
+            "ricky.speech.duration": pytest.approx(len(text) * 4 / SAMPLE_RATE),
+        }
+    assert started[0] < started[1]
     assert [sentence.parent for sentence in sentences] == [turn.get_span_context()] * 2
     assert children == [["text_to_speech fake"]] * 2
 

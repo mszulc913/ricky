@@ -38,7 +38,7 @@ def silence(chunk_count: int = 1) -> PCM:
 
 
 async def test_silence_is_not_speech() -> None:
-    vad = SileroVAD()
+    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
 
     detections = [await vad.is_speech(audio_frame(silence())) for _ in range(10)]
 
@@ -46,7 +46,7 @@ async def test_silence_is_not_speech() -> None:
 
 
 async def test_speech_like_signal_is_speech() -> None:
-    vad = SileroVAD()
+    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
 
     detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())]
 
@@ -54,7 +54,7 @@ async def test_speech_like_signal_is_speech() -> None:
 
 
 async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
-    vad = SileroVAD()
+    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
     pcm = np.concatenate([silence(4), speech_like(duration_s=0.2)[: CHUNK_SAMPLES * 4]])
 
     detected = await vad.is_speech(audio_frame(pcm))
@@ -95,7 +95,7 @@ async def test_speech_ends_only_below_the_release_threshold() -> None:
     ],
 )
 async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_count: int) -> None:
-    vad = SileroVAD()
+    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
     pcm = np.zeros(sample_count, dtype=np.float32)
 
     with pytest.raises(ValueError, match=str(CHUNK_SAMPLES)):
@@ -104,7 +104,8 @@ async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_cou
 
 async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
     frames = [audio_frame(chunk) for chunk in chunks(speech_like())]
-    fresh, used = SileroVAD(), SileroVAD()
+    fresh = SileroVAD(threshold=0.4, release_threshold=0.35)
+    used = SileroVAD(threshold=0.4, release_threshold=0.35)
     expected = [await fresh.is_speech(frame) for frame in frames]
     for frame in frames:
         await used.is_speech(frame)
@@ -116,8 +117,8 @@ async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
 
 
 async def test_instances_share_one_onnx_session() -> None:
-    first = SileroVAD()
+    first = SileroVAD(threshold=0.4, release_threshold=0.35)
 
-    second = SileroVAD()
+    second = SileroVAD(threshold=0.4, release_threshold=0.35)
 
     assert first._session is second._session

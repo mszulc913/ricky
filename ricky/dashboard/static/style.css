@@ -1704,6 +1704,14 @@ nav,
   flex: 0 0 auto;
 }
 
+.breakdown-label {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .breakdown-total strong {
   font-size: 24px;
   font-weight: 600;
@@ -1762,6 +1770,18 @@ nav,
   height: 8px;
   cursor: default;
   transition: opacity 0.12s;
+}
+
+.timeline-bar.is-wait {
+  background-color: color-mix(in srgb, var(--lane) 16%, transparent);
+  background-image: repeating-linear-gradient(
+    135deg,
+    var(--lane) 0,
+    var(--lane) 2px,
+    transparent 2px,
+    transparent 6px
+  );
+  border: 1px solid color-mix(in srgb, var(--lane) 70%, transparent);
 }
 
 .timeline-mark {

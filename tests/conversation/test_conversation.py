@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, Sequence
 from dataclasses import dataclass
@@ -265,16 +266,27 @@ async def test_submit_after_interrupt_starts_a_new_render() -> None:
     await harness.conversation.aclose()
 
 
-async def test_submitting_during_a_response_cuts_it_off() -> None:
+async def test_submitting_during_a_response_cuts_it_off(otel: RecordedTelemetry) -> None:
     harness = build(blockers=[asyncio.Event()])
 
     harness.conversation.submit("hello")
     await until(lambda: harness.renderer.calls == ["start"])
+    before_submit = time.time_ns()
     harness.conversation.submit("actually, wait")
+    after_submit = time.time_ns()
     await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
     assert harness.renderer.calls == ["start", "cancelled", "start", "done"]
     assert harness.agent.texts == ["hello", "actually, wait"]
+    [turn] = [
+        span
+        for span in spans_named(otel, "turn")
+        if (span.attributes or {}).get("ricky.turn.request") == "actually, wait"
+    ]
+    submitted_ns = dict(turn.attributes or {})["ricky.turn.submitted_ns"]
+    assert isinstance(submitted_ns, int)
+    assert turn.start_time is not None
+    assert before_submit <= submitted_ns <= after_submit < turn.start_time
 
     await harness.conversation.aclose()
 
@@ -590,7 +602,12 @@ async def test_a_turn_is_traced(
     await harness.conversation.wait_until_responded()
 
     [turn] = spans_named(otel, "turn")
-    assert dict(turn.attributes or {}) == {
+    attributes = dict(turn.attributes or {})
+    submitted_ns = attributes.pop("ricky.turn.submitted_ns")
+    assert isinstance(submitted_ns, int)
+    assert turn.start_time is not None
+    assert submitted_ns <= turn.start_time
+    assert attributes == {
         "ricky.turn.request": "hello there",
         "ricky.turn.ended_session": ended_session,
     }
@@ -682,7 +699,12 @@ async def test_a_turn_reports_the_session(otel: RecordedTelemetry, tmp_path: Pat
     await harness.conversation.wait_until_responded()
 
     [turn] = spans_named(otel, "turn")
-    assert dict(turn.attributes or {}) == {
+    attributes = dict(turn.attributes or {})
+    submitted_ns = attributes.pop("ricky.turn.submitted_ns")
+    assert isinstance(submitted_ns, int)
+    assert turn.start_time is not None
+    assert submitted_ns <= turn.start_time
+    assert attributes == {
         "ricky.turn.request": "hello there",
         "ricky.turn.ended_session": False,
         "gen_ai.conversation.id": str(harness.context.session_id),

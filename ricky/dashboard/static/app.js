@@ -280,7 +280,7 @@ async function vitals() {
   const sessions = data.sessions || [];
   const shown = state.trendAll ? sessions : sessions.slice(-TREND_SESSIONS);
   const trendSessions = downsample(shown);
-  const responseP50 = data.response?.p50;
+  const waitP50 = data.wait?.p50;
   const stageOf = (turn, stage) => (turn?.stages || []).find((item) => item.stage === stage)?.ms ?? null;
   const stt = stageOf(last, "speech_to_text") ?? 0;
   const chat = stageOf(last, "chat") ?? 0;
@@ -298,7 +298,7 @@ async function vitals() {
     llm: "#fabd2f",
     tts: "#d3869b",
     tools: "#a89984",
-    response: "#8ec07c",
+    wait: "#8ec07c",
     other: "rgba(235,219,178,0.12)",
   };
   const timeline = last?.timeline;
@@ -378,10 +378,10 @@ async function vitals() {
       <div class="panel-title"><h2>this session</h2><span>${session ? `${moment(session.started / 1e6)} / ${num(turns.length)} ${turns.length === 1 ? "turn" : "turns"}` : "no session yet"}</span></div>
       <div class="vitals-stats">
         <div class="vital-stat">
-          <span class="vital-label">Response time, p50</span>
-          ${figure(ms(responseP50))}
-          ${sparkline(turnSeries((turn) => turn.response_ms), "value", colors.response)}
-          <span class="vital-note">end of speech → audio ready</span>
+          <span class="vital-label">Wait to first sound, p50</span>
+          ${figure(ms(waitP50))}
+          ${sparkline(turnSeries((turn) => turn.wait_ms), "value", colors.wait)}
+          <span class="vital-note">end of input → audio ready</span>
         </div>
         <div class="vital-stat">
           <span class="vital-label">Turns</span>
@@ -408,9 +408,9 @@ async function vitals() {
     </section>
 
     <section class="panel">
-      <div class="panel-title"><h2>where a turn's time goes</h2><span>last turn / end of speech → audio ready</span></div>
+      <div class="panel-title"><h2>where a turn's time goes</h2><span>last turn / wait and first sentence</span></div>
       <div class="breakdown">
-        <div class="breakdown-total">${figure(`${num(totalMs)} ms`)}</div>
+        <div class="breakdown-total"><span class="breakdown-label">wait + first sentence</span>${figure(`${num(totalMs)} ms`)}</div>
         ${timelineMarkup(timeline)}
       </div>
       <div class="breakdown-legend">
@@ -464,8 +464,8 @@ async function vitals() {
           </article>`)
           .join("")}
         <article class="stage-chart">
-          <div class="stage-chart-head"><i style="background:${colors.response}"></i><h3>Response time</h3></div>
-          ${trendChart(colors.response, trendSeries((item) => item.response_ms ?? null))}
+          <div class="stage-chart-head"><i style="background:${colors.wait}"></i><h3>Wait to first sound</h3></div>
+          ${trendChart(colors.wait, trendSeries((item) => item.wait_ms ?? null))}
         </article>
       </div>
     </section>
@@ -504,6 +504,7 @@ const timelineColors = {
 function timelineMarkup(timeline) {
   const total = timeline?.total || 0;
   const spans = timeline?.spans || [];
+  const waits = timeline?.waits || [];
   const rows = ["speech_to_text", "chat", "execute_tool", "text_to_speech"]
     .map((stage) => {
       const lane = {
@@ -511,10 +512,12 @@ function timelineMarkup(timeline) {
         label: timelineLabels[stage],
         color: timelineColors[stage],
         spans: spans.filter((span) => span.stage === stage),
+        waits: waits.filter((wait) => wait.stage === stage),
       };
       return `<div class="timeline-row">
         <span class="timeline-name">${esc(lane.label)}</span>
         <div class="timeline-track">
+          ${lane.waits.map((wait) => timelineBar(wait, lane, total, true)).join("")}
           ${lane.spans.map((span) => timelineBar(span, lane, total)).join("")}
           ${lane.key === "chat" ? timelineDividers(lane.spans, total) : ""}
         </div>
@@ -531,16 +534,19 @@ function timelineMarkup(timeline) {
   </div>`;
 }
 
-function timelineBar(span, lane, total) {
+function timelineBar(span, lane, total, wait = false) {
   const width = (span.ms / (total || 1)) * 100;
   const left = (span.start / (total || 1)) * 100;
-  const common = `data-stage="${lane.key}" data-label="${esc(lane.label)}" data-start="${num(span.start)}" data-ms="${num(span.ms)}"`;
+  const label = wait ? `${lane.label} wait` : lane.label;
+  const common = `data-stage="${lane.key}" data-label="${esc(label)}" data-start="${num(span.start)}" data-ms="${num(span.ms)}" data-tip="${esc(`${label} / ${num(span.ms)} ms / starts ${num(span.start)} ms`)}"`;
   if (width < 0.5 && lane.key !== "execute_tool") {
     return `<span class="timeline-mark" ${common} style="left:${left.toFixed(2)}%;background:${lane.color}"></span>`;
   }
   const display = Math.max(width, 0.5);
   const start = Math.min(left, 100 - display);
-  return `<span class="timeline-bar" ${common} style="left:${start.toFixed(2)}%;width:${display.toFixed(2)}%;background:${lane.color}"></span>`;
+  const className = wait ? "timeline-bar is-wait" : "timeline-bar";
+  const color = wait ? `--lane:${lane.color}` : `background:${lane.color}`;
+  return `<span class="${className}" ${common} style="left:${start.toFixed(2)}%;width:${display.toFixed(2)}%;${color}"></span>`;
 }
 
 function timelineDividers(spans, total) {
@@ -574,7 +580,8 @@ function bindTimeline() {
         if (tip) tip.hidden = true;
         return;
       }
-      tip.textContent = `${bar.dataset.label} / ${bar.dataset.ms} ms / starts ${bar.dataset.start} ms`;
+      tip.textContent =
+        bar.dataset.tip || `${bar.dataset.label} / ${bar.dataset.ms} ms / starts ${bar.dataset.start} ms`;
       tip.hidden = false;
       const timelineBox = timeline.getBoundingClientRect();
       const barBox = bar.getBoundingClientRect();
@@ -794,7 +801,7 @@ function userMeta(turn) {
   const parts = [
     stt ? ["stt", ms(stt.ms)] : null,
     stt && turn.speech_seconds ? ["rtf", (stt.ms / 1000 / turn.speech_seconds).toFixed(2)] : null,
-    turn.response_ms !== null ? ["response", ms(turn.response_ms)] : null,
+    turn.wait_ms !== null ? ["wait", ms(turn.wait_ms)] : null,
     turn.speech_seconds ? ["audio", `${turn.speech_seconds.toFixed(1)} s`] : null,
   ].filter(Boolean);
   return `<div class="chips">${parts.map(([key, value]) => `<span class="chip">${esc(key)} <b>${esc(value)}</b></span>`).join("")}</div>`;

@@ -152,10 +152,10 @@ class SttConfig(_Model):
         description="Speech-to-text model identifier.",
     )
     vad_threshold: float = Field(
-        default=0.5,
+        default=0.4,
         ge=0,
         le=1,
-        description="Voice-activity probability above which an audio frame starts speech.",
+        description="Voice-activity probability at or above which an audio frame starts speech.",
     )
     vad_release_threshold: float = Field(
         default=0.35,

@@ -243,7 +243,7 @@ async def test_the_vitals_report_missing_telemetry(client: TestClient) -> None:
             "session": None,
             "sessions": [],
             "latency": [],
-            "response": empty,
+            "wait": empty,
             "ttft": empty,
             "speed": empty,
             "audio": empty,
