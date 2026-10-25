@@ -89,7 +89,8 @@ See [docs/text-to-speech.md](docs/text-to-speech.md) to choose a provider and a 
 ## Dashboard
 
 The dashboard shows latency, conversations, memory, machine health, and settings.
-Start it on the robot with `uv run ricky dashboard`.
+The System tab samples CPU, memory, and temperature every 30 s and keeps the last
+24 hours in memory. Start it on the robot with `uv run ricky dashboard`.
 
 The first start writes a token to `settings.json`, and
 `ricky dashboard --show-token` prints it. Open `https://<robot-ip>:8080` from the
@@ -103,8 +104,9 @@ device.
 
 ## Telemetry
 
-ricky stores spans in `$XDG_DATA_HOME/ricky/telemetry.db` for the dashboard.
-`telemetry.local_storage` is true by default. Set it to false to turn local storage off.
+ricky stores spans in `$XDG_DATA_HOME/ricky/telemetry.db` for the dashboard and
+deletes spans after 14 days. `telemetry.local_storage` is true by default. Set it
+to false to turn local storage off.
 
 ricky can also export [OpenTelemetry](https://opentelemetry.io/) traces, metrics,
 and logs to any backend that accepts OTLP. List each endpoint in

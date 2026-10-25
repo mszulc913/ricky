@@ -11,7 +11,6 @@ class Page:
     subtitle: str
     icon: str
     body: str
-    range_buttons: bool = False
 
 
 PAGES = (
@@ -21,7 +20,6 @@ PAGES = (
         subtitle="How fast I hear you, think, and answer.",
         icon='<path d="M3 12h4l3-7 4 14 3-7h4"/>',
         body='<div id="vitals" class="content-stack"></div>',
-        range_buttons=True,
     ),
     Page(
         name="conversations",
@@ -60,6 +58,8 @@ PAGES = (
         body=(
             '<section class="panel"><div class="panel-title"><h2>robot health</h2>'
             '<span>live / /proc and /sys</span></div><div id="system-health"></div></section>'
+            '<section class="panel"><div class="panel-title"><h2>last 24 hours</h2>'
+            '<span>sampled every 30 s</span></div><div id="system-history"></div></section>'
             '<section class="panel"><div class="panel-title"><h2>service</h2>'
             '<span>ricky.service</span></div><div id="system-service"></div></section>'
             '<div class="panel-tools">'
@@ -123,16 +123,6 @@ def page(config: Config, current: Page, *, host: str) -> str:
         f'stroke-width="1.8" stroke-linejoin="round">{link.icon}</svg>{link.title}</a>'
         for link in PAGES
     )
-    controls = ""
-    if current.range_buttons:
-        buttons = "".join(
-            _range_button(period, period == "1h") for period in ("15m", "1h", "24h", "7d")
-        )
-        controls = (
-            '<span class="updated">updated every 10 s</span>'
-            '<div class="range" role="group" aria-label="Time range">'
-            f"{buttons}</div>"
-        )
     name_value = escape(config.dashboard.robot_name)
     return f"""<!doctype html>
 <html lang="en">
@@ -159,7 +149,7 @@ def page(config: Config, current: Page, *, host: str) -> str:
       <div class="toolbar">
         <span class="refresh-state" id="refresh-state" hidden>
           <span class="spinner"></span>refreshing</span>
-        {controls}
+        <span class="updated">updated every 10 s</span>
       </div>
     </header>
     <section class="content">
@@ -172,13 +162,6 @@ def page(config: Config, current: Page, *, host: str) -> str:
 <script src="/static/app.js"></script>
 </body>
 </html>"""
-
-
-def _range_button(period: str, pressed: bool) -> str:
-    return (
-        f'<button type="button" data-period="{period}" '
-        f'aria-pressed="{str(pressed).lower()}">{period}</button>'
-    )
 
 
 def _robot() -> str:
