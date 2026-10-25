@@ -258,6 +258,13 @@ class TtsConfig(_Model):
             "1.0 leaves it unchanged, 2.0 speaks twice as fast."
         ),
     )
+    sentence_pause_seconds: Annotated[float, ModelVisible(editable=True)] = Field(
+        default=0.4,
+        ge=0,
+        le=2.0,
+        allow_inf_nan=False,
+        description="Seconds of silence between spoken sentences; speed does not change it.",
+    )
 
     @model_validator(mode="before")
     @classmethod

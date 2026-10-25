@@ -2,7 +2,9 @@ import asyncio
 import re
 from collections.abc import AsyncGenerator, AsyncIterable, Iterator
 from contextlib import aclosing
+from dataclasses import replace
 
+import numpy as np
 from opentelemetry import trace
 
 from ricky.config import ConfigView, TtsConfig
@@ -40,15 +42,17 @@ class SpeechRenderer(Renderer):
         with self._motion.switch(Activity.SPEAKING) as speaking:
             try:
                 async with aclosing(_sentences(events)) as sentences:
+                    pause_before = False
                     async for sentence in sentences:
-                        await self._speak(sentence)
+                        await self._speak(sentence, pause_before=pause_before)
                         speaking.on()
+                        pause_before = True
                 await self._audio.wait_until_drained()
             except BaseException:
                 self._audio.stop()
                 raise
 
-    async def _speak(self, sentence: str) -> None:
+    async def _speak(self, sentence: str, *, pause_before: bool) -> None:
         with tracer.start_as_current_span(
             SPEAK_SENTENCE, attributes={"ricky.speech.characters": len(sentence)}
         ):
@@ -61,6 +65,11 @@ class SpeechRenderer(Renderer):
                 speed=config.speed,
                 volume_boost=config.volume_boost,
             )
+            if pause_before:
+                pause = np.zeros(
+                    round(config.sentence_pause_seconds * shaped.sample_rate), dtype=np.float32
+                )
+                shaped = replace(shaped, pcm=np.concatenate([pause, shaped.pcm]))
             self._audio.play(shaped)
 
 

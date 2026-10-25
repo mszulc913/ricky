@@ -9,7 +9,7 @@ from ricky.config import TtsConfig
 from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
 from ricky.llm.types import TextDelta, ToolCall
 from ricky.robot import PCM, Activity
-from tests.fakes import FakeAudioDevice, FakeMotionDevice, FakeTextToSpeech
+from tests.fakes import SAMPLE_RATE, FakeAudioDevice, FakeMotionDevice, FakeTextToSpeech
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
@@ -21,6 +21,7 @@ from tests.helpers import (
 
 FIRST = "The first sentence is here."
 SECOND = "And the second one follows."
+PAUSE_SAMPLES = round(TtsConfig().sentence_pause_seconds * SAMPLE_RATE)
 
 
 class FailingTextToSpeech(FakeTextToSpeech):
@@ -99,7 +100,31 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
     await speech_renderer(tts, audio).render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
 
     assert tts.synthesized == [FIRST, SECOND]
-    assert [len(pcm) for pcm in audio.played] == [len(FIRST), len(SECOND)]
+    assert [len(pcm) for pcm in audio.played] == [len(FIRST), PAUSE_SAMPLES + len(SECOND)]
+
+
+@pytest.mark.parametrize(
+    ("speed", "pause_seconds"),
+    [
+        pytest.param(1.0, 0.25, id="normal-speed"),
+        pytest.param(2.0, 0.25, id="speed-does-not-shorten-the-pause"),
+        pytest.param(1.0, 0.0, id="no-pause"),
+    ],
+)
+async def test_a_pause_of_silence_separates_sentences(speed: float, pause_seconds: float) -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=512), FakeAudioDevice()
+    config = TtsConfig(speed=speed, sentence_pause_seconds=pause_seconds)
+    config_store = build_config_store(tts=config)
+    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
+
+    await renderer.render(stream([TextDelta(content=f"{FIRST} {SECOND}")]))
+
+    first, second = audio.played
+    pause = round(pause_seconds * SAMPLE_RATE)
+    assert len(first) == round(len(FIRST) * 512 / speed)
+    assert len(second) == pause + round(len(SECOND) * 512 / speed)
+    assert np.array_equal(second[:pause], np.zeros(pause, dtype=np.float32))
+    assert np.all(second[pause:] != 0)
 
 
 async def test_speaking_starts_with_the_first_played_sentence_and_ends_with_the_turn() -> None:
