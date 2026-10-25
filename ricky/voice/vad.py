@@ -12,9 +12,8 @@ CHUNK_SAMPLES = 512  # Silero at 16 kHz only accepts 512-sample windows
 logger = get_logger()
 
 _SAMPLE_RATE = np.array(SAMPLE_RATE, dtype=np.int64)
-# Silero's context (buffer)
 _CONTEXT_SAMPLES = 64
-# Silero's LSTM's state: (batch, hidden, cell)
+# Silero's LSTM state is (batch, hidden, cell)
 _STATE_SHAPE = (2, 1, 128)
 _SILERO_MODEL_URL = (
     "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx"
@@ -31,7 +30,7 @@ class VAD(ABC):
 
 
 class SileroVAD(VAD):
-    def __init__(self, *, threshold: float = 0.5, release_threshold: float = 0.35) -> None:
+    def __init__(self, *, threshold: float, release_threshold: float) -> None:
         self._threshold = threshold
         self._release_threshold = release_threshold
         self._session = load_session(download_model(_SILERO_MODEL_URL))

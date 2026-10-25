@@ -486,6 +486,10 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"tts.speed": 0.4},
         {"tts.speed": 2.1},
         {"tts.speed": "nan"},
+        {"tts.sentence_pause_seconds": -0.1},
+        {"tts.sentence_pause_seconds": 2.1},
+        {"tts.sentence_pause_seconds": "inf"},
+        {"tts.sentence_pause_seconds": "nan"},
         {"stt.max_utterance_seconds": 0},
     ],
 )
@@ -497,6 +501,31 @@ def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
 
     assert config_store.current == open_config_store().current
     assert not settings_path().exists()
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"stt.vad_threshold": 0.3},
+        {"stt.vad_threshold": 0.3, "stt.vad_release_threshold": 0.35},
+    ],
+)
+def test_a_start_threshold_below_the_release_threshold_is_rejected(
+    edits: dict[str, object],
+) -> None:
+    config_store = open_config_store()
+
+    with pytest.raises(ConfigError, match="vad_release_threshold must not exceed vad_threshold"):
+        config_store.apply(edits)
+
+    assert config_store.current == open_config_store().current
+    assert not settings_path().exists()
+
+
+def test_the_default_thresholds_leave_room_for_hysteresis() -> None:
+    stt = open_config_store().current.stt
+
+    assert stt.vad_release_threshold < stt.vad_threshold
 
 
 def test_a_view_tracks_the_applied_config() -> None:

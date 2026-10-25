@@ -47,6 +47,17 @@ async def test_queued_audio_stacks_up_behind_what_is_still_playing() -> None:
     assert waited == pytest.approx(2 * QUEUED, abs=TOLERANCE)
 
 
+def test_add_reports_when_the_new_audio_starts_playing() -> None:
+    clock = PlaybackClock(MARGIN)
+    before = time.monotonic()
+
+    started = clock.add(QUEUED)
+    queued = clock.add(QUEUED)
+
+    assert before <= started <= time.monotonic()
+    assert queued == pytest.approx(started + QUEUED, abs=TOLERANCE)
+
+
 async def test_clearing_the_speaker_skips_the_wait() -> None:
     clock = PlaybackClock(MARGIN)
     clock.add(QUEUED)

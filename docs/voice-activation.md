@@ -8,10 +8,11 @@ VAD whether the frame is speech, and acts on the conversation state. `Conversati
 
 `SileroVAD` (`ricky/voice/vad.py`) runs the Silero VAD v6.2.3 model, which its first
 start downloads into `~/.cache/ricky`. It scores each frame and uses two thresholds. Speech
-starts when the score reaches `stt.vad_threshold` (default 0.5) and ends only when it
-drops below `stt.vad_release_threshold` (default 0.35). Soft syllables in the middle
+starts when the score reaches `stt.vad_threshold` and ends only when it
+drops below `stt.vad_release_threshold`. Soft syllables in the middle
 of a sentence score between the two, so they do not split the utterance. An utterance
-ends after `stt.silence_seconds` (default 1.0) of frames that are not speech.
+ends after `stt.silence_seconds` of frames that are not speech. Run `ricky config` for
+the value of each setting.
 
 ## Conversation states
 

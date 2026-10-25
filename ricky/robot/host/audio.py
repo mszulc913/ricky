@@ -9,7 +9,7 @@ import numpy as np
 
 from ricky.logging import get_logger
 from ricky.robot import PCM, SAMPLE_RATE, Audio, AudioDevice, AudioFrame
-from ricky.robot.playback import PlaybackClock
+from ricky.robot.playback import PlaybackClock, wall_clock_ns
 
 logger = get_logger()
 
@@ -90,9 +90,10 @@ class HostAudioDevice(AudioDevice):
             self._captured.get_nowait()
         self._pending = np.zeros(0, dtype=np.float32)
 
-    def _play(self, audio: Audio) -> None:
-        self._clock.add(audio.duration)
+    def _play(self, audio: Audio) -> int:
+        started = self._clock.add(audio.duration)
         self._buffer.write(audio.pcm)
+        return wall_clock_ns(started)
 
     def stop(self) -> None:
         self._clock.clear()

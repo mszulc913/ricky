@@ -337,7 +337,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "llm": {"model": "", "max_iterations": 10, "tool_timeout": 30.0},
         "stt": {
             "model": "",
-            "vad_threshold": 0.5,
+            "vad_threshold": 0.4,
             "vad_release_threshold": 0.35,
             "preroll_seconds": 0.6,
             "silence_seconds": 1.0,

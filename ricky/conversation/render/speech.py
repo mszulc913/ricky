@@ -11,7 +11,7 @@ from ricky.config import ConfigView, TtsConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, ToolCall, TurnEvent
 from ricky.robot import Activity, AudioDevice, MotionDevice
-from ricky.tracing import SPEAK_SENTENCE
+from ricky.tracing import SPEAK_SENTENCE, SPEECH_DURATION, SPEECH_STARTED_NS
 from ricky.voice.effects import apply_effects
 from ricky.voice.tts import TextToSpeech
 
@@ -55,7 +55,7 @@ class SpeechRenderer(Renderer):
     async def _speak(self, sentence: str, *, pause_before: bool) -> None:
         with tracer.start_as_current_span(
             SPEAK_SENTENCE, attributes={"ricky.speech.characters": len(sentence)}
-        ):
+        ) as span:
             await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
             speech = await self._tts.synthesize(sentence)
             config = self._config.read()
@@ -65,12 +65,14 @@ class SpeechRenderer(Renderer):
                 speed=config.speed,
                 volume_boost=config.volume_boost,
             )
+            speech_duration = shaped.duration
             if pause_before:
                 pause = np.zeros(
                     round(config.sentence_pause_seconds * shaped.sample_rate), dtype=np.float32
                 )
                 shaped = replace(shaped, pcm=np.concatenate([pause, shaped.pcm]))
-            self._audio.play(shaped)
+            span.set_attribute(SPEECH_DURATION, speech_duration)
+            span.set_attribute(SPEECH_STARTED_NS, self._audio.play(shaped))
 
 
 async def _sentences(events: AsyncIterable[TurnEvent]) -> AsyncGenerator[str]:

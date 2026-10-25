@@ -3,8 +3,9 @@ import pytest
 from ricky.config import telemetry_path
 from ricky.dashboard.queries import _percentile, overview, session_turns
 from ricky.span_store import Span, SpanStore
+from ricky.tracing import SPEECH_DURATION, SPEECH_STARTED_NS, TURN_SUBMITTED_NS
 
-type SpanRow = tuple[str, int, int, dict[str, object]]
+type SpanRow = tuple[str, int, int | None, dict[str, object], str | None]
 
 SECOND = 1_000_000_000
 MINUTE = 60 * SECOND
@@ -21,13 +22,14 @@ TIMELINE = {
         {"stage": "text_to_speech", "ms": 200.0},
     ],
     "spans": [{"stage": "text_to_speech", "start": 0.0, "ms": 200.0}],
+    "waits": [],
 }
 TURN_SUMMARY = {
     "trace_id": TRACE,
     "request": "hello",
     "started": NOW - 10 * SECOND,
     "status": "unset",
-    "response_ms": 200.0,
+    "wait_ms": 200.0,
     "stages": [
         {"stage": "speech_to_text", "ms": 500.0},
         {"stage": "chat", "ms": 500.0},
@@ -90,18 +92,20 @@ EMPTY_SUMMARY = {"count": 0, "p50": None, "p95": None, "p99": None}
 
 
 def write_spans(rows: list[SpanRow], *, trace_id: str = TRACE) -> None:
+    ids = {name: f"{index:016x}" for index, (name, *_rest) in enumerate(rows, start=1)}
     store = SpanStore(telemetry_path())
     store.write(
         [
             Span(
                 trace_id=trace_id,
                 span_id=f"{index:016x}",
+                parent_span_id=None if parent is None else ids[parent],
                 name=name,
                 start_ns=start,
                 end_ns=end,
                 attributes=attributes,
             )
-            for index, (name, start, end, attributes) in enumerate(rows, start=1)
+            for index, (name, start, end, attributes, parent) in enumerate(rows, start=1)
         ]
     )
     store.close()
@@ -112,24 +116,25 @@ def sample_turn(
     age: int = 0,
     chat: dict[str, object] | None = None,
     chat_ms: int = 500,
-    response_ms: int = 200,
+    wait_ms: int = 200,
     session: str | None = SESSION,
 ) -> list[SpanRow]:
     now = NOW - age * SECOND
     tts_end = now - 8_800_000_000
-    speech_end = tts_end - response_ms * 1_000_000
+    speech_end = tts_end - wait_ms * 1_000_000
     turn = {"ricky.turn.request": "hello"}
     if session is not None:
         turn["gen_ai.conversation.id"] = session
     return [
-        ("turn", now - 10 * SECOND, now - 9 * SECOND, turn),
+        ("turn", now - 10 * SECOND, now - 9 * SECOND, turn, None),
         (
             "utterance",
             now - 11 * SECOND,
             now - 9 * SECOND,
             {"ricky.utterance.duration": 2.0, "ricky.utterance.end_ns": speech_end},
+            None,
         ),
-        ("speech_to_text test", now - 10 * SECOND, now - 9_500_000_000, {}),
+        ("speech_to_text test", now - 10 * SECOND, now - 9_500_000_000, {}, None),
         (
             "chat test/model",
             now - 9 * SECOND - chat_ms * 1_000_000,
@@ -145,10 +150,11 @@ def sample_turn(
             }
             if chat is None
             else chat,
+            None,
         ),
-        ("text_to_speech test", now - 9 * SECOND, tts_end, {}),
-        ("speech speak_sentence", tts_end, now - 8_500_000_000, {}),
-        ("execute_tool weather", now - 9_200_000_000, now - 9_100_000_000, {}),
+        ("text_to_speech test", now - 9 * SECOND, tts_end, {}, "speech speak_sentence"),
+        ("speech speak_sentence", tts_end, now - 8_500_000_000, {}, None),
+        ("execute_tool weather", now - 9_200_000_000, now - 9_100_000_000, {}, None),
     ]
 
 
@@ -159,18 +165,37 @@ def sample_overlap() -> list[SpanRow]:
             NOW - 11 * SECOND,
             NOW - 8_500_000_000,
             {"ricky.turn.request": "hello", "gen_ai.conversation.id": SESSION},
+            None,
         ),
         (
             "utterance",
             NOW - 13 * SECOND,
             NOW - 11 * SECOND,
             {"ricky.utterance.duration": 2.0, "ricky.utterance.end_ns": NOW - 11 * SECOND},
+            None,
         ),
-        ("speech_to_text test", NOW - 11 * SECOND, NOW - 10_600_000_000, {}),
-        ("chat test/model", NOW - 10_600_000_000, NOW - 9 * SECOND, {}),
-        ("execute_tool weather", NOW - 9_700_000_000, NOW - 9_600_000_000, {}),
-        ("text_to_speech test", NOW - 9_300_000_000, NOW - 9 * SECOND, {}),
-        ("text_to_speech test", NOW - 8_800_000_000, NOW - 8_500_000_000, {}),
+        ("speech_to_text test", NOW - 11 * SECOND, NOW - 10_600_000_000, {}, None),
+        ("chat test/model", NOW - 10_600_000_000, NOW - 9 * SECOND, {}, None),
+        ("execute_tool weather", NOW - 9_700_000_000, NOW - 9_600_000_000, {}, None),
+        ("text_to_speech test", NOW - 9_300_000_000, NOW - 9 * SECOND, {}, None),
+        ("text_to_speech test", NOW - 8_800_000_000, NOW - 8_500_000_000, {}, None),
+    ]
+
+
+def typed_turn(*, submitted_ns: int | None) -> list[SpanRow]:
+    attributes = {"ricky.turn.request": "hello", "gen_ai.conversation.id": SESSION}
+    if submitted_ns is not None:
+        attributes[TURN_SUBMITTED_NS] = submitted_ns
+    return [
+        ("turn", NOW - 11 * SECOND, NOW - 9 * SECOND, attributes, None),
+        (
+            "chat test/model",
+            NOW - 11 * SECOND,
+            NOW - 10 * SECOND,
+            {"gen_ai.response.time_to_first_chunk": 0.5, "gen_ai.request.model": "test/model"},
+            None,
+        ),
+        ("text_to_speech test", NOW - 10 * SECOND, NOW - 9_800_000_000, {}, None),
     ]
 
 
@@ -180,7 +205,7 @@ def session_point(**overrides: object) -> dict[str, object]:
         "started": NOW - 11 * SECOND,
         "ended": NOW - 8_500_000_000,
         "turns": 1,
-        "response_ms": 200.0,
+        "wait_ms": 200.0,
         "stages": {
             "speech_to_text": 500.0,
             "chat": 500.0,
@@ -208,7 +233,7 @@ def test_overview_reports_one_turn() -> None:
         },
         "sessions": [session_point()],
         "latency": LATENCY,
-        "response": {"count": 1, "p50": 200.0, "p95": 200.0, "p99": 200.0},
+        "wait": {"count": 1, "p50": 200.0, "p95": 200.0, "p99": 200.0},
         "ttft": {"count": 1, "p50": 250.0, "p95": 250.0, "p99": 250.0},
         "speed": {"count": 1, "p50": 80.0, "p95": 80.0, "p99": 80.0},
         "audio": {"count": 1, "p50": 2.0, "p95": 2.0, "p99": 2.0},
@@ -266,8 +291,8 @@ def test_a_turn_without_a_conversation_id_opens_a_session_after_the_idle_gap() -
 
 
 def test_a_session_point_reports_the_median_of_its_turns() -> None:
-    write_spans(sample_turn(age=60, chat_ms=500, response_ms=500), trace_id="b" * 32)
-    write_spans(sample_turn(age=30, chat_ms=1500, response_ms=1500), trace_id="c" * 32)
+    write_spans(sample_turn(age=60, chat_ms=500, wait_ms=500), trace_id="b" * 32)
+    write_spans(sample_turn(age=30, chat_ms=1500, wait_ms=1500), trace_id="c" * 32)
 
     result = overview(NOW)
 
@@ -278,7 +303,7 @@ def test_a_session_point_reports_the_median_of_its_turns() -> None:
             started=NOW - 71 * SECOND,
             ended=NOW - 38_500_000_000,
             turns=2,
-            response_ms=1000.0,
+            wait_ms=1000.0,
             stages={
                 "speech_to_text": 500.0,
                 "chat": 1000.0,
@@ -312,7 +337,7 @@ def test_overview_without_a_database_reports_telemetry_off() -> None:
         "session": None,
         "sessions": [],
         "latency": [],
-        "response": EMPTY_SUMMARY,
+        "wait": EMPTY_SUMMARY,
         "ttft": EMPTY_SUMMARY,
         "speed": EMPTY_SUMMARY,
         "audio": EMPTY_SUMMARY,
@@ -389,6 +414,7 @@ def test_the_timeline_clips_overlapping_stages_at_the_first_audio() -> None:
             {"stage": "execute_tool", "start": 1300.0, "ms": 100.0},
             {"stage": "text_to_speech", "start": 1700.0, "ms": 300.0},
         ],
+        "waits": [],
     }
 
 
@@ -409,7 +435,7 @@ def test_a_chat_cancelled_before_the_first_chunk_has_no_time_to_first_chunk() ->
     assert result["ttft"] == EMPTY_SUMMARY
 
 
-def test_the_timeline_counts_a_gap_no_stage_covers_as_other() -> None:
+def test_a_gap_before_the_first_stage_is_wait() -> None:
     write_spans(
         [
             (
@@ -417,16 +443,18 @@ def test_the_timeline_counts_a_gap_no_stage_covers_as_other() -> None:
                 NOW - 11 * SECOND,
                 NOW - 10 * SECOND,
                 {"ricky.turn.request": "hello", "gen_ai.conversation.id": SESSION},
+                None,
             ),
             (
                 "utterance",
                 NOW - 12 * SECOND,
                 NOW - 11 * SECOND,
                 {"ricky.utterance.duration": 1.0, "ricky.utterance.end_ns": NOW - 11 * SECOND},
+                None,
             ),
-            ("speech_to_text test", NOW - 10_800_000_000, NOW - 10_500_000_000, {}),
-            ("chat test/model", NOW - 10_500_000_000, NOW - 10_200_000_000, {}),
-            ("text_to_speech test", NOW - 10_200_000_000, NOW - 10 * SECOND, {}),
+            ("speech_to_text test", NOW - 10_800_000_000, NOW - 10_500_000_000, {}, None),
+            ("chat test/model", NOW - 10_500_000_000, NOW - 10_200_000_000, {}, None),
+            ("text_to_speech test", NOW - 10_200_000_000, NOW - 10 * SECOND, {}, None),
         ]
     )
 
@@ -436,9 +464,9 @@ def test_the_timeline_counts_a_gap_no_stage_covers_as_other() -> None:
 
     assert turn["timeline"] == {
         "total": 1000.0,
-        "other": 200.0,
+        "other": 0.0,
         "stages": [
-            {"stage": "speech_to_text", "ms": 300.0},
+            {"stage": "speech_to_text", "ms": 500.0},
             {"stage": "chat", "ms": 300.0},
             {"stage": "execute_tool", "ms": 0.0},
             {"stage": "text_to_speech", "ms": 200.0},
@@ -448,33 +476,168 @@ def test_the_timeline_counts_a_gap_no_stage_covers_as_other() -> None:
             {"stage": "chat", "start": 500.0, "ms": 300.0},
             {"stage": "text_to_speech", "start": 800.0, "ms": 200.0},
         ],
+        "waits": [{"stage": "speech_to_text", "start": 0.0, "ms": 200.0}],
     }
 
 
-@pytest.mark.parametrize(
-    "dropped",
-    [
-        pytest.param("utterance", id="no-utterance"),
-        pytest.param("text_to_speech test", id="no-text-to-speech"),
-    ],
-)
-def test_a_turn_without_speech_or_audio_has_no_timeline(dropped: str) -> None:
-    write_spans([row for row in sample_turn() if row[0] != dropped])
+def test_the_timeline_handles_repeated_stages_and_in_flight_work() -> None:
+    write_spans(
+        [
+            (
+                "turn",
+                NOW - 11 * SECOND,
+                NOW - 10 * SECOND,
+                {"ricky.turn.request": "hello", "gen_ai.conversation.id": SESSION},
+                None,
+            ),
+            (
+                "utterance",
+                NOW - 12 * SECOND,
+                NOW - 11 * SECOND,
+                {"ricky.utterance.duration": 1.0, "ricky.utterance.end_ns": NOW - 11 * SECOND},
+                None,
+            ),
+            ("speech_to_text test", NOW - 11 * SECOND, NOW - 10_900_000_000, {}, None),
+            ("speech_to_text test", NOW - 10_800_000_000, NOW - 10_700_000_000, {}, None),
+            (
+                "chat test/model",
+                NOW - 10_700_000_000,
+                NOW - 10_500_000_000,
+                {"gen_ai.response.time_to_first_chunk": 0.1},
+                None,
+            ),
+            ("execute_tool weather", NOW - 10_500_000_000, NOW - 10_400_000_000, {}, None),
+            (
+                "chat test/model",
+                NOW - 10_400_000_000,
+                NOW - 10_200_000_000,
+                {"gen_ai.response.time_to_first_chunk": 0.1},
+                None,
+            ),
+            ("speech_to_text test", NOW - 10_300_000_000, None, {}, None),
+            ("text_to_speech test", NOW - 10_200_000_000, NOW - 10 * SECOND, {}, None),
+        ]
+    )
 
     [turn] = session_turns([TRACE])
 
-    assert (turn["response_ms"], turn["timeline"]) == (None, None)
+    assert (turn["wait_ms"], turn["timeline"]) == (
+        1000.0,
+        {
+            "total": 1000.0,
+            "other": 0.0,
+            "stages": [
+                {"stage": "speech_to_text", "ms": 300.0},
+                {"stage": "chat", "ms": 400.0},
+                {"stage": "execute_tool", "ms": 100.0},
+                {"stage": "text_to_speech", "ms": 200.0},
+            ],
+            "spans": [
+                {"stage": "speech_to_text", "start": 0.0, "ms": 100.0},
+                {"stage": "speech_to_text", "start": 200.0, "ms": 100.0},
+                {"stage": "chat", "start": 400.0, "ms": 100.0},
+                {"stage": "chat", "start": 700.0, "ms": 100.0},
+                {"stage": "execute_tool", "start": 500.0, "ms": 100.0},
+                {"stage": "text_to_speech", "start": 800.0, "ms": 200.0},
+            ],
+            "waits": [
+                {"stage": "speech_to_text", "start": 100.0, "ms": 100.0},
+                {"stage": "chat", "start": 300.0, "ms": 100.0},
+                {"stage": "chat", "start": 600.0, "ms": 100.0},
+            ],
+        },
+    )
 
 
-def test_audio_that_ends_before_the_speech_ends_has_no_timeline() -> None:
+@pytest.mark.parametrize(
+    ("submitted_ns", "wait_ms", "total", "other"),
+    [
+        pytest.param(NOW - 12 * SECOND, 2200.0, 2200.0, 1000.0, id="submitted"),
+        pytest.param(None, 1200.0, 1200.0, 0.0, id="falls-back-to-turn-start"),
+    ],
+)
+def test_a_typed_turn_waits_from_submit_to_first_sound(
+    submitted_ns: int | None, wait_ms: float, total: float, other: float
+) -> None:
+    write_spans(typed_turn(submitted_ns=submitted_ns))
+
+    [turn] = session_turns([TRACE])
+
+    assert (turn["wait_ms"], turn["timeline"]) == (
+        wait_ms,
+        {
+            "total": total,
+            "other": other,
+            "stages": [
+                {"stage": "speech_to_text", "ms": 0.0},
+                {"stage": "chat", "ms": 1000.0},
+                {"stage": "execute_tool", "ms": 0.0},
+                {"stage": "text_to_speech", "ms": 200.0},
+            ],
+            "spans": [
+                {"stage": "chat", "start": total - 700.0, "ms": 500.0},
+                {"stage": "text_to_speech", "start": total - 200.0, "ms": 200.0},
+            ],
+            "waits": [{"stage": "chat", "start": total - 1200.0, "ms": 500.0}],
+        },
+    )
+
+
+def test_the_tts_lane_splits_synthesis_from_playback() -> None:
     rows = [
-        (name, start, end, {**attributes, "ricky.utterance.end_ns": NOW})
-        if name == "utterance"
-        else (name, start, end, attributes)
-        for name, start, end, attributes in sample_turn()
+        (
+            name,
+            start,
+            end,
+            {
+                **attributes,
+                SPEECH_STARTED_NS: NOW - 8_700_000_000,
+                SPEECH_DURATION: 0.8,
+            },
+            parent,
+        )
+        if name == "speech speak_sentence"
+        else (name, start, end, attributes, parent)
+        for name, start, end, attributes, parent in sample_turn()
     ]
     write_spans(rows)
 
     [turn] = session_turns([TRACE])
 
-    assert turn["timeline"] is None
+    assert (turn["wait_ms"], turn["timeline"]) == (
+        300.0,
+        {
+            "total": 1100.0,
+            "other": 0.0,
+            "stages": [
+                {"stage": "speech_to_text", "ms": 0.0},
+                {"stage": "chat", "ms": 0.0},
+                {"stage": "execute_tool", "ms": 0.0},
+                {"stage": "text_to_speech", "ms": 1100.0},
+            ],
+            "spans": [{"stage": "text_to_speech", "start": 300.0, "ms": 800.0}],
+            "waits": [{"stage": "text_to_speech", "start": 0.0, "ms": 300.0}],
+        },
+    )
+
+
+def test_a_turn_without_audio_has_no_timeline() -> None:
+    write_spans([row for row in sample_turn() if row[0] != "text_to_speech test"])
+
+    [turn] = session_turns([TRACE])
+
+    assert (turn["wait_ms"], turn["timeline"]) == (None, None)
+
+
+def test_audio_that_ends_before_the_speech_ends_has_no_timeline() -> None:
+    rows = [
+        (name, start, end, {**attributes, "ricky.utterance.end_ns": NOW}, parent)
+        if name == "utterance"
+        else (name, start, end, attributes, parent)
+        for name, start, end, attributes, parent in sample_turn()
+    ]
+    write_spans(rows)
+
+    [turn] = session_turns([TRACE])
+
+    assert (turn["wait_ms"], turn["timeline"]) == (None, None)

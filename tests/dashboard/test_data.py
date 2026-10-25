@@ -204,7 +204,7 @@ async def test_a_session_detail_lists_the_turns_of_its_traces_once() -> None:
             "request": "hi",
             "started": 1_000,
             "status": "unset",
-            "response_ms": None,
+            "wait_ms": None,
             "stages": [],
             "timeline": None,
             "model": None,

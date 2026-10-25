@@ -1,4 +1,5 @@
 import asyncio
+import time
 from collections import deque
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -67,8 +68,9 @@ class FakeAudioDevice(AudioDevice):
     async def discard_backlog(self) -> None:
         self._captured.clear()
 
-    def _play(self, audio: Audio) -> None:
+    def _play(self, audio: Audio) -> int:
         self.played.append(audio.pcm)
+        return time.time_ns()
 
     def stop(self) -> None:
         self.stops += 1

@@ -6,7 +6,7 @@ from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
 from ricky.robot import Audio, AudioDevice, AudioFrame, Doa
-from ricky.robot.playback import PlaybackClock
+from ricky.robot.playback import PlaybackClock, wall_clock_ns
 
 logger = get_logger()
 
@@ -60,9 +60,10 @@ class ReachyAudioDevice(AudioDevice):
     async def discard_backlog(self) -> None:
         await asyncio.to_thread(self._drain)
 
-    def _play(self, audio: Audio) -> None:
-        self._playback.add(audio.duration)
+    def _play(self, audio: Audio) -> int:
+        started = self._playback.add(audio.duration)
         self._mini.media.push_audio_sample(audio.pcm)
+        return wall_clock_ns(started)
 
     def stop(self) -> None:
         # Mic and speaker share one gstreamer pipeline, so stop_playing() would
