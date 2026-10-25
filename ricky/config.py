@@ -42,6 +42,7 @@ class Detected: ...
 @dataclass(frozen=True)
 class Required:
     voice_only: bool = False
+    when: tuple[str, str] | None = None
 
 
 # this environment variable beats the settings file
@@ -152,15 +153,59 @@ class SttConfig(_Model):
     )
 
 
-class TtsConfig(_Model):
-    model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
-        default="",
+class PiperTtsConfig(_Model):
+    voice: Annotated[
+        str, Required(voice_only=True, when=("tts.provider", "piper")), ModelVisible()
+    ] = Field(
+        default="en_US-ryan-low",
+        description="Piper voice: a rhasspy/piper-voices name or a path to a local .onnx file.",
+    )
+    threads: Annotated[int, ModelVisible()] = Field(
+        default=2,
+        ge=1,
+        description="CPU threads Piper may use; leave some cores for the rest of Ricky.",
+    )
+
+    @property
+    def voice_file(self) -> Path | None:
+        return Path(self.voice).expanduser() if self.voice.endswith(".onnx") else None
+
+
+class OpenRouterTtsConfig(_Model):
+    model: Annotated[
+        str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
+    ] = Field(
+        default="mistralai/voxtral-mini-tts-2603",
         description="Text-to-speech model identifier.",
     )
-    voice: str = Field(
+    voice: Annotated[str, ModelVisible()] = Field(
         default="en_paul_neutral",
         description="Voice used by the text-to-speech model.",
     )
+
+
+class TtsConfig(_Model):
+    provider: Annotated[Literal["piper", "openrouter"], ModelVisible()] = Field(
+        default="openrouter",
+        description="Text-to-speech provider: openrouter is paid, piper runs on device.",
+    )
+    piper: PiperTtsConfig = Field(
+        default_factory=PiperTtsConfig, description="On-device Piper settings."
+    )
+    openrouter: OpenRouterTtsConfig = Field(
+        default_factory=OpenRouterTtsConfig, description="Paid OpenRouter settings."
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_flat_keys(cls, data: object) -> object:
+        if not isinstance(data, Mapping):
+            return data
+        moved = {key: f"tts.openrouter.{key}" for key in ("model", "voice") if key in data}
+        if moved:
+            replacements = ", ".join(f"tts.{key} is now {path}" for key, path in moved.items())
+            raise ValueError(f"{replacements}; set tts.provider to choose the provider explicitly")
+        return data
 
 
 class AudioConfig(_Model):
@@ -312,7 +357,7 @@ class VoiceConfig(_Model):
         ge=0,
         le=4.0,
         allow_inf_nan=False,
-        description="Linear gain applied to synthesized speech; 1.0 leaves it unchanged.",
+        description="Gain for synthesized speech, limited so it never clips; 1.0 leaves it as is.",
     )
     speech_speed: Annotated[float, ModelVisible(editable=True)] = Field(
         default=1.0,
@@ -504,7 +549,9 @@ class ConfigOption(NamedTuple):
     editable: bool
 
     def read(self, config: Config) -> object:
-        value: object = getattr(config, self.section) if self.section else config
+        value: object = config
+        for part in self.section.split(".") if self.section else ():
+            value = getattr(value, part)
         return getattr(value, self.name)
 
 
@@ -535,7 +582,7 @@ def config_dump(config: Config, *, overridden: frozenset[str] = frozenset()) -> 
     for option in config_options():
         if option.read(config) == option.default and option.path not in overridden:
             _discard(dump, option.path)
-    return {section: value for section, value in dump.items() if value != {}}
+    return _without_empty_sections(dump)
 
 
 def default_config_dump() -> dict[str, object]:
@@ -590,6 +637,7 @@ def check_config(config: Config, *, voice: bool) -> None:
         for path, field in walk(Config)
         if (required := _marker_of(field, Required))
         and (voice or not required.voice_only)
+        and (required.when is None or _value_at(dump, required.when[0]) == required.when[1])
         and not _value_at(dump, path)
     ]
     if missing:
@@ -803,6 +851,14 @@ def _has_path(document: Mapping[str, object], path: str) -> bool:
 def _discard(data: dict[str, object], path: str) -> None:
     *sections, name = path.split(".")
     _ensure_section(data, sections, path).pop(name, None)
+
+
+def _without_empty_sections(data: dict[str, object]) -> dict[str, object]:
+    pruned = {
+        key: _without_empty_sections(value) if isinstance(value, dict) else value
+        for key, value in data.items()
+    }
+    return {key: value for key, value in pruned.items() if value != {}}
 
 
 def _option(path: str, field: FieldInfo) -> ConfigOption:

@@ -14,7 +14,9 @@ def apply_effects(audio: Audio, *, speed: float, volume_boost: float) -> Audio:
     if speed != 1.0:
         pcm = _time_stretch(pcm, sample_rate=audio.sample_rate, speed=speed)
     if volume_boost != 1.0:
-        pcm = np.clip(pcm * np.float32(volume_boost), -1.0, 1.0)
+        peak = float(np.max(np.abs(pcm), initial=0.0))
+        gain = min(volume_boost, 1.0 / peak) if peak else volume_boost
+        pcm = pcm * np.float32(gain)
     return replace(audio, pcm=pcm)
 
 

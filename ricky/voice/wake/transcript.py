@@ -3,8 +3,7 @@ from typing import Self
 
 from ricky.config import WakeConfig
 from ricky.logging import get_logger
-from ricky.robot import AudioFrame
-from ricky.voice.segmenter import Utterance
+from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToText
 from ricky.voice.wake.detector import Wake, WakeDetector
 
@@ -40,7 +39,7 @@ class TranscriptWakeDetector(WakeDetector):
 
     async def detect(
         self,
-        frame: AudioFrame,  # noqa: ARG002
+        heard: HeardFrame,  # noqa: ARG002
         utterance: Utterance | None,
     ) -> Wake | None:
         if utterance is None:

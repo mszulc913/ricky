@@ -28,6 +28,12 @@ ricky = "ricky.reachy:RickyApp"
 [project.scripts]
 ricky = "ricky.main:main"
 
+[project.optional-dependencies]
+piper = [
+    "piper-tts>=1.3",
+    "scipy>=1.16",
+]
+
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
@@ -109,6 +115,7 @@ runtime-evaluated-base-classes = ["pydantic.BaseModel"]
 
 [dependency-groups]
 dev = [
+    "piper-tts>=1.3",
     "pytest>=8.0",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=6.0",

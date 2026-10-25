@@ -1,14 +1,15 @@
 import asyncio
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Self
+from typing import NamedTuple, Self
 
 import numpy as np
 import onnxruntime
 
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.onnx import ModelDownloadError, download_model, load_session
-from ricky.voice.segmenter import Utterance
+from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.wake.detector import Wake, WakeDetector
 
 _RELEASE_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
@@ -23,6 +24,10 @@ _EMBEDDING_FRAMES = 76
 _INT16_SCALE = 32767
 # openWakeWord ignores the first predictions after a reset, while its buffers hold no speech yet
 _WARMUP_SCORES = 5
+# a fresh scorer needs this much audio before the wake phrase to fill its feature window
+_PREROLL_SECONDS = 1.5
+# the score peaks shortly after the phrase ends, when the VAD may already hear silence
+_HANGOVER_SECONDS = 1.0
 
 
 class WakeModelError(Exception): ...
@@ -94,17 +99,65 @@ class OpenWakeWordDetector(WakeDetector):
     def __init__(self, scorer: WakeScorer, *, threshold: float) -> None:
         self._scorer = scorer
         self._threshold = threshold
+        self._gate = _SpeechGate()
 
     async def detect(
         self,
-        frame: AudioFrame,
+        heard: HeardFrame,
         utterance: Utterance | None,  # noqa: ARG002
     ) -> Wake | None:
-        scores = await asyncio.to_thread(self._scorer.score, frame)
+        admitted = self._gate.admit(heard)
+        if not admitted.frames:
+            return None
+        scores = await asyncio.to_thread(self._score, admitted.frames, fresh=admitted.opened)
         return Wake() if max(scores, default=0.0) >= self._threshold else None
 
     def reset(self) -> None:
         self._scorer.reset()
+        self._gate.reset()
+
+    def _score(self, frames: list[AudioFrame], *, fresh: bool) -> list[float]:
+        if fresh:
+            self._scorer.reset()
+        return [score for frame in frames for score in self._scorer.score(frame)]
+
+
+class _Admitted(NamedTuple):
+    frames: list[AudioFrame]
+    opened: bool
+
+
+class _SpeechGate:
+    def __init__(self) -> None:
+        self._preroll: deque[AudioFrame] = deque()
+        self._preroll_seconds = 0.0
+        self._hangover_left = 0.0
+
+    def admit(self, heard: HeardFrame) -> _Admitted:
+        frame = heard.frame
+        was_open = self._hangover_left > 0
+        if heard.is_speech:
+            frames = [frame] if was_open else [*self._preroll, frame]
+            admitted = _Admitted(frames, opened=not was_open)
+            self._hangover_left = _HANGOVER_SECONDS
+        elif was_open:
+            admitted = _Admitted([frame], opened=False)
+            self._hangover_left -= frame.duration
+        else:
+            admitted = _Admitted([], opened=False)
+        self._remember(frame)
+        return admitted
+
+    def reset(self) -> None:
+        self._preroll.clear()
+        self._preroll_seconds = 0.0
+        self._hangover_left = 0.0
+
+    def _remember(self, frame: AudioFrame) -> None:
+        self._preroll.append(frame)
+        self._preroll_seconds += frame.duration
+        while self._preroll_seconds - self._preroll[0].duration >= _PREROLL_SECONDS:
+            self._preroll_seconds -= self._preroll.popleft().duration
 
 
 def _load(path: Path, kind: str) -> onnxruntime.InferenceSession:

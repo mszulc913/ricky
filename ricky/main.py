@@ -23,6 +23,7 @@ from ricky.reachy import RickyApp
 from ricky.remote import RemoteError, ShellHost
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
+from ricky.voice.tts import TextToSpeechError
 from ricky.voice.wake.openwakeword import WakeModelError
 from ricky.wake_record.robot import record_wake_clips_on_robot
 from ricky.wake_record.session import (
@@ -98,6 +99,7 @@ def main() -> None:
         DashboardError,
         DeployError,
         RemoteError,
+        TextToSpeechError,
         WakeModelError,
         WakeRecordingError,
     ) as e:

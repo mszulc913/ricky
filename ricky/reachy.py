@@ -27,6 +27,10 @@ class RickyApp(ReachyMiniApp):
             api_url=self._config_store.current.api.url,
             model=self._config_store.current.llm.model,
         )
+        media = reachy_mini.media
+        # the WebRTC backend serves the camera and the microphone from one client
+        if media.camera is not None and media.camera is not media.audio:
+            media.camera.close()
         asyncio.run(_serve(reachy_mini, stop_event, self._config_store))
 
 

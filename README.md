@@ -83,6 +83,9 @@ Set `wake.engine` to `transcript` to skip the model: ricky then matches `wake.ph
 the speech-to-text output, at one speech-to-text call per utterance heard outside a
 conversation.
 
+### Text to speech
+See [docs/text-to-speech.md](docs/text-to-speech.md) to choose a provider and a voice.
+
 ## Dashboard
 
 The dashboard shows latency, conversations, memory, machine health, and settings.
