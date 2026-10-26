@@ -97,6 +97,7 @@ def build(
         motion,
         conversation,
         wake_detector=wake_detector,
+        wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
     )
     return Harness(voice, audio, stt, conversation, motion)
@@ -421,6 +422,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         motion,
         conversation,
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
+        wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
     )
     task = asyncio.create_task(voice.run())
@@ -466,6 +468,21 @@ async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it
     assert harness.conversation.interactions == Interactions(
         submitted=("hey ricky what time is it?",), wakes=1, keep_alives=2
     )
+
+
+@pytest.mark.parametrize("transcript", ["Thank you.", "Hey Ricky."])
+async def test_a_transcript_without_a_sentence_after_the_wake_word_is_dropped(
+    transcript: str,
+) -> None:
+    harness = build(
+        frames=[speech_frame()] * 4,
+        transcripts=[transcript],
+        wake_detector=FakeWakeDetector(heard_at={1}),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
 
 
 async def test_a_pause_after_a_heard_wake_word_does_not_submit_the_wake_word() -> None:

@@ -4,8 +4,7 @@ import numpy as np
 import pytest
 
 from ricky.config import PiperTtsConfig
-from ricky.robot import PCM
-from ricky.voice.tts import TextToSpeechError, resample
+from ricky.voice.tts import TextToSpeechError
 from ricky.voice.tts_providers.piper import PiperTextToSpeech, fetch_voice_model
 
 SPEAKER_RATE = 16_000
@@ -48,28 +47,14 @@ def write_voice(directory: Path, name: str) -> Path:
     return model
 
 
-def tone(hz: float, sample_rate: int) -> PCM:
-    t = np.arange(sample_rate) / sample_rate
-    return (0.5 * np.sin(2 * np.pi * hz * t)).astype(np.float32)
-
-
-def rms(pcm: PCM) -> float:
-    return float(np.sqrt(np.mean(np.square(pcm))))
-
-
-def middle(pcm: PCM) -> PCM:
-    return pcm[len(pcm) // 10 : -len(pcm) // 10]
-
-
 async def test_synthesis_resamples_the_engine_output_to_the_speaker_rate() -> None:
     samples = np.full(PIPER_RATE // 10, 0.5, dtype=np.float32)
     engine = FakeEngine(samples)
 
-    audio = await piper(engine).synthesize("hello there")
+    [block] = [block async for block in piper(engine).stream("hello there")]
 
-    assert audio.sample_rate == SPEAKER_RATE
-    assert len(audio.pcm) == SPEAKER_RATE // 10
-    assert audio.pcm[100:-100] == pytest.approx(0.5, abs=1e-4)
+    assert len(block) == SPEAKER_RATE // 10
+    assert block[100:-100] == pytest.approx(0.5, abs=1e-4)
     assert engine.calls == ["hello there"]
 
 
@@ -77,23 +62,23 @@ async def test_synthesis_keeps_samples_that_already_match_the_speaker_rate() -> 
     samples = np.array([0.1, -0.2, 0.3], dtype=np.float32)
     engine = FakeEngine(samples, sample_rate=SPEAKER_RATE)
 
-    audio = await piper(engine).synthesize("hello there")
+    [block] = [block async for block in piper(engine).stream("hello there")]
 
-    assert np.array_equal(audio.pcm, samples)
+    assert np.array_equal(block, samples)
 
 
 async def test_a_synthesis_failure_is_reported_as_a_text_to_speech_error() -> None:
     engine = FakeEngine(error=RuntimeError("the model crashed"))
 
     with pytest.raises(TextToSpeechError, match="the model crashed"):
-        await piper(engine).synthesize("hello there")
+        [block async for block in piper(engine).stream("hello there")]
 
 
 async def test_synthesis_needs_a_loaded_engine() -> None:
     tts = PiperTextToSpeech(PiperTtsConfig(voice=VOICE), SPEAKER_RATE)
 
     with pytest.raises(TextToSpeechError, match="not loaded"):
-        await tts.synthesize("hello there")
+        [block async for block in tts.stream("hello there")]
 
 
 async def test_entering_keeps_an_injected_engine() -> None:
@@ -103,7 +88,7 @@ async def test_entering_keeps_an_injected_engine() -> None:
     entered = await tts.__aenter__()
 
     assert entered is tts
-    await tts.synthesize("hello there")
+    [block async for block in tts.stream("hello there")]
     assert engine.calls == ["hello there"]
 
 
@@ -146,31 +131,3 @@ async def test_a_local_voice_without_its_config_is_refused_on_entering(tmp_path:
 
     with pytest.raises(TextToSpeechError, match=f"could not load the piper voice {model}"):
         await tts.__aenter__()
-
-
-@pytest.mark.parametrize("hz", [200.0, 3000.0, 6000.0])
-def test_resampling_keeps_a_tone_below_the_new_nyquist_frequency(hz: float) -> None:
-    pcm = tone(hz, PIPER_RATE)
-
-    resampled = resample(pcm, PIPER_RATE, SPEAKER_RATE)
-
-    assert resampled.dtype == np.float32
-    assert len(resampled) == SPEAKER_RATE
-    assert rms(middle(resampled)) == pytest.approx(rms(pcm), rel=0.01)
-
-
-@pytest.mark.parametrize("hz", [9000.0, 10500.0])
-def test_resampling_removes_a_tone_above_the_new_nyquist_frequency(hz: float) -> None:
-    pcm = tone(hz, PIPER_RATE)
-
-    resampled = resample(pcm, PIPER_RATE, SPEAKER_RATE)
-
-    assert rms(middle(resampled)) < 0.05 * rms(pcm)
-
-
-def test_resampling_to_the_same_rate_returns_the_samples_unchanged() -> None:
-    pcm = tone(440.0, SPEAKER_RATE)
-
-    resampled = resample(pcm, SPEAKER_RATE, SPEAKER_RATE)
-
-    assert np.array_equal(resampled, pcm)

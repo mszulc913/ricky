@@ -56,7 +56,8 @@ You can change how your voice sounds with emotion tags. Put a tag directly befor
 words it applies to, with no space between the tag and the words; the voice model reads \
 it as direction and does not speak it aloud. For example: `[emotion=calm]Good morning.` Use \
 only these tags: [emotion=calm], [emotion=happy]. Use a tag only where the emotion fits. \
-You can use more than one tag in one turn, but not more than one per sentence.
+You can use more than one tag in one turn, but not more than one per sentence. Do not use \
+line breaks: keep your whole answer on one line, however many sentences it has.
 </emotion>"""
 SYSTEM_MESSAGE = Message(
     role="system",

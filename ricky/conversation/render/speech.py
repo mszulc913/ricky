@@ -2,17 +2,18 @@ import asyncio
 import re
 from collections.abc import AsyncGenerator, AsyncIterable, Iterator
 from contextlib import aclosing
-from dataclasses import replace
+from dataclasses import dataclass
 
 import numpy as np
 from opentelemetry import trace
+from opentelemetry.trace import Span
 
 from ricky.config import ConfigView, TtsConfig
 from ricky.conversation.render.base import Renderer
 from ricky.llm.types import TextDelta, ToolCall, TurnEvent
-from ricky.robot import Activity, AudioDevice, MotionDevice
-from ricky.tracing import SPEAK_SENTENCE, SPEECH_DURATION, SPEECH_STARTED_NS
-from ricky.voice.effects import apply_effects, volume_gain
+from ricky.robot import PCM, Activity, ActivitySwitch, Audio, AudioDevice, MotionDevice
+from ricky.tracing import SPEAK, SPEECH_DURATION, SPEECH_STARTED_NS
+from ricky.voice.effects import TimeStretch, amplify
 from ricky.voice.tts import TextToSpeech
 
 tracer = trace.get_tracer(__name__)
@@ -39,58 +40,87 @@ class SpeechRenderer(Renderer):
         self._motion = motion
 
     async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+        match self._config.read().chunking:
+            case "message":
+                buffer = _MessageBuffer()
+            case "sentence":
+                buffer = _SentenceBuffer()
         with self._motion.switch(Activity.SPEAKING) as speaking:
             try:
-                async with aclosing(_sentences(events)) as sentences:
-                    pause_before = False
-                    gain: float | None = None
-                    async for sentence in sentences:
-                        gain = await self._speak(sentence, pause_before=pause_before, gain=gain)
-                        speaking.on()
-                        pause_before = True
+                async with aclosing(_chunks(events, buffer)) as chunks:
+                    reply = _Reply(speaking)
+                    async for chunk in chunks:
+                        await self._speak(chunk, reply)
                 await self._audio.wait_until_drained()
             except BaseException:
                 self._audio.stop()
                 raise
 
-    async def _speak(self, sentence: str, *, pause_before: bool, gain: float | None) -> float:
+    async def _speak(self, text: str, reply: "_Reply") -> None:
         with tracer.start_as_current_span(
-            SPEAK_SENTENCE, attributes={"ricky.speech.characters": len(sentence)}
+            SPEAK, attributes={"ricky.speech.characters": len(text)}
         ) as span:
             await self._audio.wait_until_near_finish(_LOOKAHEAD_SECONDS)
-            speech = await self._tts.synthesize(sentence)
-            config = self._config.read()
-            sentence_gain = volume_gain(speech.pcm, config.volume_boost)
-            gain = sentence_gain if gain is None else min(gain, sentence_gain)
-            shaped = await asyncio.to_thread(
-                apply_effects,
-                speech,
-                speed=config.speed,
-                gain=gain,
-            )
-            speech_duration = shaped.duration
-            if pause_before:
-                pause = np.zeros(
-                    round(config.sentence_pause_seconds * shaped.sample_rate), dtype=np.float32
-                )
-                shaped = replace(shaped, pcm=np.concatenate([pause, shaped.pcm]))
-            span.set_attribute(SPEECH_DURATION, speech_duration)
-            span.set_attribute(SPEECH_STARTED_NS, self._audio.play(shaped))
-            return gain
+            playback = _Playback(self._audio, span, reply, self._config.read())
+            async with aclosing(self._tts.stream(text)) as blocks:
+                async for block in blocks:
+                    await playback.feed(block)
+            await playback.finish()
 
 
-async def _sentences(events: AsyncIterable[TurnEvent]) -> AsyncGenerator[str]:
-    buffer = _SentenceBuffer()
-    async for event in events:
-        match event:
-            case TextDelta():
-                for sentence in buffer.feed(event.content):
-                    yield sentence
-            case ToolCall():
-                if tail := buffer.drain():
-                    yield tail
-    if tail := buffer.drain():
-        yield tail
+@dataclass
+class _Reply:
+    speaking: ActivitySwitch
+    has_spoken: bool = False
+
+
+class _Playback:
+    def __init__(self, audio: AudioDevice, span: Span, reply: _Reply, config: TtsConfig) -> None:
+        self._audio = audio
+        self._span = span
+        self._reply = reply
+        self._sample_rate = audio.playback_rate
+        self._gain = config.volume_boost
+        self._stretch = TimeStretch(sample_rate=self._sample_rate, speed=config.speed)
+        pause_samples = round(config.pause_seconds * self._sample_rate) if reply.has_spoken else 0
+        self._pause = np.zeros(pause_samples, dtype=np.float32)
+        self._started = False
+        self._duration = 0.0
+
+    async def feed(self, pcm: PCM) -> None:
+        self._play(await asyncio.to_thread(self._stretch.feed, pcm))
+
+    async def finish(self) -> None:
+        self._play(self._stretch.flush())
+        self._span.set_attribute(SPEECH_DURATION, self._duration)
+        self._reply.has_spoken = True
+
+    def _play(self, pcm: PCM) -> None:
+        if len(pcm) == 0:
+            return
+        pcm = amplify(pcm, self._gain)
+        self._duration += len(pcm) / self._sample_rate
+        if self._started:
+            self._audio.play(Audio(pcm=pcm, sample_rate=self._sample_rate))
+        else:
+            pcm = np.concatenate([self._pause, pcm])
+            started_ns = self._audio.play(Audio(pcm=pcm, sample_rate=self._sample_rate))
+            self._span.set_attribute(SPEECH_STARTED_NS, started_ns)
+            self._started = True
+        self._reply.speaking.on()
+
+
+class _MessageBuffer:
+    def __init__(self) -> None:
+        self._buffer = ""
+
+    def feed(self, text: str) -> Iterator[str]:
+        self._buffer += text
+        return iter(())
+
+    def drain(self) -> str:
+        text, self._buffer = self._buffer.strip(), ""
+        return text
 
 
 class _SentenceBuffer:
@@ -120,3 +150,18 @@ class _SentenceBuffer:
     def _cut(self, end: int) -> str:
         sentence, self._buffer = self._buffer[:end].strip(), self._buffer[end:].lstrip()
         return sentence
+
+
+async def _chunks(
+    events: AsyncIterable[TurnEvent], buffer: _MessageBuffer | _SentenceBuffer
+) -> AsyncGenerator[str]:
+    async for event in events:
+        match event:
+            case TextDelta():
+                for chunk in buffer.feed(event.content):
+                    yield chunk
+            case ToolCall():
+                if tail := buffer.drain():
+                    yield tail
+    if tail := buffer.drain():
+        yield tail

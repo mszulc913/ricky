@@ -7,6 +7,15 @@ service that charges for each request. Ricky uses OpenRouter by default.
 Set `tts.provider` to choose one. Run `ricky config` for each setting, its default,
 and its current value.
 
+A message is the text of an answer up to a tool call or the end of the answer. Ricky sends
+each message in one request, and plays the audio while it arrives. The first sound starts
+only after the model has written the full message. Set `tts.chunking` to `sentence` to send
+each sentence as soon as the model writes it. The first sound then starts earlier, but the
+voice can sound broken between sentences.
+
+`tts.volume_boost` multiplies each sample of the speech. When a boosted sample goes above
+0.8 of full scale, a soft limiter bends it down, so that loud peaks do not clip.
+
 ## Piper
 
 Piper is an optional dependency, because it uses the GPL-3.0 license. Install it

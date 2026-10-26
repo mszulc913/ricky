@@ -169,9 +169,9 @@ def _latency(spans: list[Span]) -> list[dict[str, object]]:
     models: dict[str, set[str]] = defaultdict(set)
     for span in spans:
         stage = _stage(span.name)
-        if stage is None or span.duration_ms is None:
+        if stage is None or (ms := _stage_ms(span)) is None:
             continue
-        groups[stage].append(span.duration_ms)
+        groups[stage].append(ms)
         if model := span.attributes.get(tracing.REQUEST_MODEL):
             models[stage].add(str(model))
     return [
@@ -234,7 +234,7 @@ def _speech_span(trace: list[Span], first_tts: Span | None) -> Span | None:
         (
             span
             for span in trace
-            if span.name == tracing.SPEAK_SENTENCE and span.span_id == first_tts.parent_span_id
+            if span.name == tracing.SPEAK and span.span_id == first_tts.parent_span_id
         ),
         None,
     )
@@ -284,13 +284,21 @@ def _stage_totals(trace: list[Span]) -> list[dict[str, object]]:
     totals: list[dict[str, object]] = []
     for stage in _TIMELINE_PRIORITY:
         durations = [
-            span.duration_ms
+            ms
             for span in trace
-            if _stage(span.name) == stage and span.duration_ms is not None
+            if _stage(span.name) == stage and (ms := _stage_ms(span)) is not None
         ]
         if durations:
             totals.append({"stage": stage, "ms": sum(durations)})
     return totals
+
+
+def _stage_ms(span: Span) -> float | None:
+    if _stage(span.name) == tracing.TEXT_TO_SPEECH:
+        first_block = span.numeric_attribute(tracing.TIME_TO_FIRST_CHUNK)
+        if first_block is not None:
+            return first_block * 1000
+    return span.duration_ms
 
 
 def _chat_summary(chat: Span | None) -> dict[str, object]:
@@ -425,7 +433,7 @@ def _summary(values: list[float]) -> dict[str, object]:
 
 
 def _stage(name: str) -> str | None:
-    if name == tracing.SPEAK_SENTENCE:
+    if name == tracing.SPEAK:
         return "speech"
     match name.partition(" ")[0]:
         case (

@@ -125,7 +125,9 @@ def _build_completion(config_store: ConfigStore) -> Completion:
 
 def _build_stt(config_store: ConfigStore) -> SpeechToText:
     config = config_store.current
-    return OpenRouterSpeechToText(config.api.key, config.stt.model, base_url=config.api.url)
+    return OpenRouterSpeechToText(
+        config.api.key, config.stt.model, language=config.stt.language, base_url=config.api.url
+    )
 
 
 def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
