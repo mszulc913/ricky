@@ -15,6 +15,7 @@ from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.stt import SpeechToText
 from ricky.voice.vad import VAD
 from ricky.voice.wake.detector import WakeDetector
+from ricky.voice.wake.transcript import WakePhrases
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -30,6 +31,7 @@ class VoiceInput(Input):
         conversation: Conversation,
         *,
         wake_detector: WakeDetector,
+        wake_phrases: WakePhrases,
         config: ConfigView[SttConfig],
     ) -> None:
         self._audio = audio
@@ -38,6 +40,7 @@ class VoiceInput(Input):
         self._motion = motion
         self._conversation = conversation
         self._wake_detector = wake_detector
+        self._wake_phrases = wake_phrases
         self._config = config
         self._segmenter = Segmenter(config)
         self._recording: _Recording | None = None
@@ -86,7 +89,7 @@ class VoiceInput(Input):
                 self._conversation.submit(wake.sentence)
         if self._segmenter.is_mid_utterance:
             logger.debug("recording continues after the wake word")
-            self._recording = _Recording(awaiting_sentence=True)
+            self._recording = _Recording(after_wake=True)
 
     async def _on_recording_frame(
         self, recording: "_Recording", utterance: Utterance | None, is_speech: bool
@@ -107,8 +110,15 @@ class VoiceInput(Input):
                 if recording.awaiting_sentence:
                     logger.debug("no sentence after the wake word")
                     return
-                if transcript := await self._stt.transcribe_or_none(utterance.frames):
-                    self._conversation.submit(transcript)
+                transcript = await self._stt.transcribe_or_none(utterance.frames)
+                if not transcript:
+                    return
+                if recording.after_wake and not self._wake_phrases.remainder(transcript):
+                    logger.debug(
+                        "transcript has no sentence after the wake word", content=transcript
+                    )
+                    return
+                self._conversation.submit(transcript)
 
     def _on_speech_start(self) -> None:
         barge_in = self._conversation.state is ConversationState.RESPONDING
@@ -125,9 +135,10 @@ class VoiceInput(Input):
 
 
 class _Recording:
-    def __init__(self, *, awaiting_sentence: bool = False) -> None:
+    def __init__(self, *, after_wake: bool = False) -> None:
         self._span = tracer.start_span(UTTERANCE, kind=SpanKind.PRODUCER)
-        self.awaiting_sentence = awaiting_sentence
+        self.after_wake = after_wake
+        self.awaiting_sentence = after_wake
 
     def use_span(self) -> AbstractContextManager[Span]:
         return trace.use_span(self._span, record_exception=False, set_status_on_exception=False)

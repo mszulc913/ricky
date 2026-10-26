@@ -14,7 +14,8 @@ from piper.download_voices import download_voice
 
 from ricky.config import PiperTtsConfig
 from ricky.robot import PCM
-from ricky.voice.tts import TextToSpeech, TextToSpeechError, resample
+from ricky.voice.effects import resample
+from ricky.voice.tts import TextToSpeech, TextToSpeechError
 
 VOICE_CACHE = Path.home() / ".cache" / "ricky" / "piper"
 

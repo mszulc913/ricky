@@ -3,7 +3,12 @@ import pytest
 from ricky.config import telemetry_path
 from ricky.dashboard.queries import _percentile, overview, session_turns
 from ricky.span_store import Span, SpanStore
-from ricky.tracing import SPEECH_DURATION, SPEECH_STARTED_NS, TURN_SUBMITTED_NS
+from ricky.tracing import (
+    SPEECH_DURATION,
+    SPEECH_STARTED_NS,
+    TIME_TO_FIRST_CHUNK,
+    TURN_SUBMITTED_NS,
+)
 
 type SpanRow = tuple[str, int, int | None, dict[str, object], str | None]
 
@@ -152,8 +157,8 @@ def sample_turn(
             else chat,
             None,
         ),
-        ("text_to_speech test", now - 9 * SECOND, tts_end, {}, "speech speak_sentence"),
-        ("speech speak_sentence", tts_end, now - 8_500_000_000, {}, None),
+        ("text_to_speech test", now - 9 * SECOND, tts_end, {}, "speech speak"),
+        ("speech speak", tts_end, now - 8_500_000_000, {}, None),
         ("execute_tool weather", now - 9_200_000_000, now - 9_100_000_000, {}, None),
     ]
 
@@ -596,7 +601,7 @@ def test_the_tts_lane_splits_synthesis_from_playback() -> None:
             },
             parent,
         )
-        if name == "speech speak_sentence"
+        if name == "speech speak"
         else (name, start, end, attributes, parent)
         for name, start, end, attributes, parent in sample_turn()
     ]
@@ -619,6 +624,32 @@ def test_the_tts_lane_splits_synthesis_from_playback() -> None:
             "waits": [{"stage": "text_to_speech", "start": 0.0, "ms": 300.0}],
         },
     )
+
+
+def test_a_streamed_synthesis_counts_only_the_wait_for_its_first_block() -> None:
+    rows = [
+        (name, start, end, {**attributes, TIME_TO_FIRST_CHUNK: 0.05}, parent)
+        if name == "text_to_speech test"
+        else (name, start, end, attributes, parent)
+        for name, start, end, attributes, parent in sample_turn()
+    ]
+    write_spans(rows)
+
+    result = overview(NOW)
+    [turn] = session_turns([TRACE])
+
+    stages = {"speech_to_text": 500.0, "chat": 500.0, "text_to_speech": 50.0, "execute_tool": 100.0}
+    tts_latency = {"p50": 50.0, "p95": 50.0, "p99": 50.0}
+    assert result["latency"] == [
+        {**row, **tts_latency} if row["stage"] == "text_to_speech" else row for row in LATENCY
+    ]
+    assert result["sessions"] == [session_point(stages=stages)]
+    assert turn["stages"] == [
+        {"stage": "speech_to_text", "ms": 500.0},
+        {"stage": "chat", "ms": 500.0},
+        {"stage": "execute_tool", "ms": 100.0},
+        {"stage": "text_to_speech", "ms": 50.0},
+    ]
 
 
 def test_a_turn_without_audio_has_no_timeline() -> None:

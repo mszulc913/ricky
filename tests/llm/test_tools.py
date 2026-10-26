@@ -288,7 +288,7 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
             ("tts.volume_boost",         1.0,                                      True),
             ("tts.speed",                1.0,                                      True),
             ("tts.chunking",             "message",                                True),
-            ("tts.sentence_pause_seconds", 0.0,                                    True),
+            ("tts.pause_seconds",        0.0,                                      True),
             ("audio.input_device",        "",                                       False),
             ("audio.output_device",       "",                                       False),
             ("web.search_provider",       "ddgs",                                   False),

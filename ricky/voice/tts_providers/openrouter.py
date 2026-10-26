@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Buffer
+from contextlib import aclosing
 from typing import Literal
 
 import aiohttp
@@ -8,13 +9,8 @@ import numpy as np
 
 from ricky.http import api_base, is_retryable_status
 from ricky.robot import PCM
-from ricky.voice.tts import (
-    RetryableTextToSpeechError,
-    StreamResampler,
-    TextToSpeech,
-    TextToSpeechError,
-    resample,
-)
+from ricky.voice.effects import StreamResampler, resample
+from ricky.voice.tts import RetryableTextToSpeechError, TextToSpeech, TextToSpeechError
 
 _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _DEFAULT_PCM_RATE = 24_000
@@ -74,26 +70,32 @@ class OpenRouterTextToSpeech(TextToSpeech):
                         raise RetryableTextToSpeechError(message)
                     raise TextToSpeechError(message)
                 content_type = response.headers.get("Content-Type", "")
-                if not content_type.startswith("audio/pcm"):
+                if content_type.startswith("audio/pcm"):
+                    async with aclosing(_stream_pcm(response, self._sample_rate)) as blocks:
+                        async for block in blocks:
+                            yield block
+                else:
                     audio = await response.read()
                     yield await asyncio.to_thread(_decode_mp3, audio, self._sample_rate)
-                    return
-                source_rate, channels = _pcm_format(content_type)
-                resampler = StreamResampler(source_rate, self._sample_rate)
-                block_bytes = 2 * channels * round(_STREAM_BLOCK_SECONDS * source_rate)
-                pending = bytearray()
-                async for data in response.content.iter_any():
-                    pending += data
-                    while len(pending) >= block_bytes:
-                        block, pending = pending[:block_bytes], pending[block_bytes:]
-                        yield resampler.feed(_decode_pcm(block, channels))
-                if len(tail := resampler.feed(_decode_pcm(pending, channels), last=True)):
-                    yield tail
         except (aiohttp.ClientError, TimeoutError) as e:
             raise RetryableTextToSpeechError(str(e)) from e
 
     async def aclose(self) -> None:
         await self._session.close()
+
+
+async def _stream_pcm(response: aiohttp.ClientResponse, sample_rate: int) -> AsyncGenerator[PCM]:
+    source_rate, channels = _pcm_format(response.headers.get("Content-Type", ""))
+    resampler = StreamResampler(source_rate, sample_rate)
+    block_bytes = 2 * channels * round(_STREAM_BLOCK_SECONDS * source_rate)
+    pending = bytearray()
+    async for data in response.content.iter_any():
+        pending += data
+        while len(pending) >= block_bytes:
+            block, pending = pending[:block_bytes], pending[block_bytes:]
+            yield resampler.feed(_decode_pcm(block, channels))
+    if len(tail := resampler.feed(_decode_pcm(pending, channels), last=True)):
+        yield tail
 
 
 def _decode_pcm(audio: Buffer, channels: int) -> PCM:
@@ -120,7 +122,10 @@ def _pcm_format(content_type: str) -> tuple[int, int]:
         if "=" in part
         for key, value in [part.split("=", 1)]
     }
-    return int(fields.get("rate", _DEFAULT_PCM_RATE)), int(fields.get("channels", 1))
+    try:
+        return int(fields.get("rate", _DEFAULT_PCM_RATE)), int(fields.get("channels", 1))
+    except ValueError as e:
+        raise TextToSpeechError(f"undecodable audio response: {e}") from e
 
 
 def _downmix(samples: PCM, channels: int) -> PCM:

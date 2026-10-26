@@ -35,6 +35,7 @@ from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
 from ricky.voice.wake.detector import WakeDetector
+from ricky.voice.wake.transcript import WakePhrases
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,7 @@ def _build_inputs(
                 motion,
                 conversation,
                 wake_detector=voice_io.wake_detector,
+                wake_phrases=WakePhrases.from_config(config_store.current.wake),
                 config=config_store.stt,
             )
         )

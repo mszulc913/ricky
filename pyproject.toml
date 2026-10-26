@@ -19,7 +19,7 @@ dependencies = [
     "opentelemetry-instrumentation-aiohttp-client>=0.65b0",
     "opentelemetry-instrumentation-logging>=0.65b0",
     "soundfile>=0.13",
-    "scipy>=1.16",
+    "soxr>=1.1.0",
 ]
 keywords = [""]
 

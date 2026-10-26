@@ -1,11 +1,12 @@
 import contextvars
+from collections.abc import AsyncGenerator, AsyncIterator
 
 from opentelemetry import context as otel_context
-from opentelemetry.trace import Span, Status, StatusCode
+from opentelemetry.trace import Span, Status, StatusCode, set_span_in_context
 
 TURN = "turn"
 UTTERANCE = "utterance"
-SPEAK_SENTENCE = "speech speak_sentence"
+SPEAK = "speech speak"
 
 SPEECH_TO_TEXT = "speech_to_text"
 CHAT = "chat"
@@ -33,6 +34,19 @@ def untraced_context() -> contextvars.Context:
     context = contextvars.copy_context()
     context.run(otel_context.attach, otel_context.Context())
     return context
+
+
+async def within_span[T](span: Span, items: AsyncIterator[T]) -> AsyncGenerator[T]:
+    context = set_span_in_context(span)
+    while True:
+        token = otel_context.attach(context)
+        try:
+            item = await anext(items)
+        except StopAsyncIteration:
+            return
+        finally:
+            otel_context.detach(token)
+        yield item
 
 
 def fail_span(span: Span, error: BaseException) -> None:

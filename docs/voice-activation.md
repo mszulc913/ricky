@@ -56,8 +56,12 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
   audio before it, so a VAD that starts late does not cut off the phrase. In silence the
   model does not run. It returns an empty
   sentence, so `VoiceInput` records the rest of the utterance and submits the
-  transcript, which carries the wake phrase as the speech-to-text heard it. Its first
-  start downloads `melspectrogram.onnx` and `embedding_model.onnx` into `~/.cache/ricky`.
+  transcript, which carries the wake phrase as the speech-to-text heard it. Before
+  submitting, `VoiceInput` checks the transcript against `wake.phrases`. A transcript
+  that does not start with one of them, or whose remainder is shorter than
+  `wake.min_remainder_len`, is dropped, so a bare wake word or a hallucinated transcript
+  starts no turn. The detector downloads `melspectrogram.onnx` and `embedding_model.onnx`
+  into `~/.cache/ricky` on its first start.
 
 ## Interrupting and ending
 

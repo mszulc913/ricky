@@ -2,9 +2,10 @@ import numpy as np
 import pytest
 
 from ricky.robot import PCM
-from ricky.voice.effects import TimeStretch, amplify, volume_gain
+from ricky.voice.effects import TimeStretch, amplify, resample
 
 SAMPLE_RATE = 16_000
+SOURCE_RATE = 22_050
 LOW_HZ = 440.0
 HIGH_HZ = 660.0
 BOUNDARY_MARGIN_SECONDS = 0.05
@@ -25,6 +26,10 @@ def dominant_frequency(pcm: PCM, sample_rate: int) -> float:
 
 def rms(pcm: PCM) -> float:
     return float(np.sqrt(np.mean(np.square(pcm))))
+
+
+def middle(pcm: PCM) -> PCM:
+    return pcm[len(pcm) // 10 : -len(pcm) // 10]
 
 
 def stretched(pcm: PCM, *, sample_rate: int, speed: float, block: int | None = None) -> PCM:
@@ -77,7 +82,7 @@ def test_a_steady_level_stays_steady_when_stretched(speed: float) -> None:
 
 @pytest.mark.parametrize("speed", [0.5, 0.63, 1.37, 2.0])
 @pytest.mark.parametrize("block", [1, 100, 513, 8_000])
-def test_a_speech_fed_in_blocks_stretches_exactly_like_one_whole(speed: float, block: int) -> None:
+def test_speech_fed_in_blocks_stretches_exactly_like_the_whole(speed: float, block: int) -> None:
     speech = rising_tones(SAMPLE_RATE)
 
     streamed = stretched(speech, sample_rate=SAMPLE_RATE, speed=speed, block=block)
@@ -97,33 +102,71 @@ def test_normal_speed_passes_each_block_through_unchanged() -> None:
 
 
 @pytest.mark.parametrize(
-    ("boost", "gain"),
+    ("gain", "expected"),
     [
-        pytest.param(0.5, 0.5, id="quieter"),
-        pytest.param(1.5, 1.5, id="louder-within-headroom"),
-        pytest.param(4.0, 2.0, id="louder-up-to-full-scale"),
+        pytest.param(0.5, 0.25, id="quieter"),
+        pytest.param(1.5, 0.75, id="louder-below-the-knee"),
     ],
 )
-def test_the_volume_boost_never_clips(boost: float, gain: float) -> None:
-    speech = rising_tones(SAMPLE_RATE)
-
-    assert volume_gain(speech, boost) == gain
-
-
-def test_the_gain_scales_and_limits_the_samples_to_full_scale() -> None:
+def test_the_gain_scales_samples_below_the_knee_exactly(gain: float, expected: float) -> None:
     speech = np.full(SAMPLE_RATE, 0.5, dtype=np.float32)
+
+    shaped = amplify(speech, gain)
+
+    assert shaped.dtype == np.float32
+    assert np.array_equal(shaped, np.full(SAMPLE_RATE, expected, dtype=np.float32))
+
+
+def test_the_limiter_bends_loud_peaks_within_full_scale_and_keeps_their_order() -> None:
+    speech = np.linspace(-1.0, 1.0, SAMPLE_RATE, dtype=np.float32)
 
     shaped = amplify(speech, 4.0)
 
     assert shaped.dtype == np.float32
-    assert np.array_equal(shaped, np.ones(SAMPLE_RATE, dtype=np.float32))
+    assert np.all(np.abs(shaped) <= 1.0)
+    assert np.all(np.diff(shaped) >= 0)
+    assert np.array_equal(shaped, -shaped[::-1])
+
+
+def test_a_unit_gain_leaves_the_speech_unchanged() -> None:
+    speech = rising_tones(SAMPLE_RATE) * np.float32(1.9)
+
+    shaped = amplify(speech, 1.0)
+
+    assert np.array_equal(shaped, speech)
 
 
 def test_a_boosted_silence_stays_silent() -> None:
     silence = np.zeros(SAMPLE_RATE, dtype=np.float32)
 
-    gain = volume_gain(silence, 2.0)
-    shaped = amplify(silence, gain)
+    shaped = amplify(silence, 4.0)
 
-    assert gain == 2.0
     assert np.array_equal(shaped, silence)
+
+
+@pytest.mark.parametrize("hz", [200.0, 3000.0, 6000.0])
+def test_resampling_keeps_a_tone_below_the_new_nyquist_frequency(hz: float) -> None:
+    pcm = tone(hz, 1.0, SOURCE_RATE)
+
+    resampled = resample(pcm, SOURCE_RATE, SAMPLE_RATE)
+
+    assert resampled.dtype == np.float32
+    assert len(resampled) == SAMPLE_RATE
+    assert rms(middle(resampled)) == pytest.approx(rms(pcm), rel=0.01)
+
+
+@pytest.mark.parametrize("hz", [9000.0, 10500.0])
+def test_resampling_removes_a_tone_above_the_new_nyquist_frequency(hz: float) -> None:
+    pcm = tone(hz, 1.0, SOURCE_RATE)
+
+    resampled = resample(pcm, SOURCE_RATE, SAMPLE_RATE)
+
+    assert rms(middle(resampled)) < 0.05 * rms(pcm)
+
+
+def test_resampling_to_the_same_rate_returns_the_samples_unchanged() -> None:
+    pcm = tone(440.0, 1.0, SAMPLE_RATE)
+
+    resampled = resample(pcm, SAMPLE_RATE, SAMPLE_RATE)
+
+    assert np.array_equal(resampled, pcm)

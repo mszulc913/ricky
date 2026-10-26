@@ -338,7 +338,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "stt": {
             "model": "",
             "language": "en",
-            "vad_threshold": 0.4,
+            "vad_threshold": 0.5,
             "vad_release_threshold": 0.35,
             "preroll_seconds": 0.6,
             "silence_seconds": 1.0,
@@ -352,7 +352,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "volume_boost": 1.0,
             "speed": 1.0,
             "chunking": "message",
-            "sentence_pause_seconds": 0.0,
+            "pause_seconds": 0.0,
             "emotion_tags": [],
         },
         "audio": {"input_device": "", "output_device": ""},

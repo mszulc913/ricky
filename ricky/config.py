@@ -169,7 +169,7 @@ class SttConfig(_Model):
         ),
     )
     vad_threshold: float = Field(
-        default=0.4,
+        default=0.5,
         ge=0,
         le=1,
         description="Voice-activity probability at or above which an audio frame starts speech.",
@@ -275,7 +275,10 @@ class TtsConfig(_Model):
         ge=0,
         le=4.0,
         allow_inf_nan=False,
-        description="Gain for synthesized speech, limited so it never clips; 1.0 leaves it as is.",
+        description=(
+            "Gain for synthesized speech; a soft limiter keeps loud peaks within full scale; "
+            "1.0 leaves it as is."
+        ),
     )
     speed: Annotated[float, ModelVisible(editable=True)] = Field(
         default=1.0,
@@ -290,18 +293,18 @@ class TtsConfig(_Model):
     chunking: Annotated[Literal["sentence", "message"], ModelVisible(editable=True)] = Field(
         default="message",
         description=(
-            "How a reply is cut into text-to-speech requests: message sends all text up to "
-            "a tool call or the end of the reply at once, which sounds natural but starts "
-            "later; sentence sends each sentence as soon as it is complete."
+            "How the answer is cut into text-to-speech requests: message sends each message, "
+            "the text up to a tool call or the end of the answer, at once, which sounds "
+            "natural but starts later; sentence sends each sentence as soon as it is complete."
         ),
     )
-    sentence_pause_seconds: Annotated[float, ModelVisible(editable=True)] = Field(
+    pause_seconds: Annotated[float, ModelVisible(editable=True)] = Field(
         default=0.0,
         ge=0,
         le=2.0,
         allow_inf_nan=False,
         description=(
-            "Seconds of silence between spoken chunks of a reply; speed does not change it."
+            "Seconds of silence between text-to-speech requests; speed does not change it."
         ),
     )
     emotion_tags: TagList = Field(
@@ -427,16 +430,16 @@ class WakeConfig(_Model):
     phrases: Annotated[PhraseList, ModelVisible()] = Field(
         default=("hej ricky", "hej riki", "hey ricky"),
         description=(
-            "Phrases that wake the assistant with the transcript engine, and that wake-record "
-            "asks for; given as a JSON list or a comma-separated string, matching ignores case."
+            "Phrases the assistant listens for: the transcript engine matches them, wake-record "
+            "asks for them, and the openwakeword engine checks that a same-breath sentence "
+            "follows one; given as a JSON list or a comma-separated string, matching ignores case."
         ),
     )
     min_remainder_len: int = Field(
         default=2,
         ge=0,
         description=(
-            "Minimum number of characters after the wake phrase, wake phrase included, "
-            "for the utterance to be submitted."
+            "Minimum number of characters after the wake phrase for the utterance to be submitted."
         ),
     )
     model: Path | None = Field(
