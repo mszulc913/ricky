@@ -154,8 +154,16 @@ async def test_a_rotated_token_refuses_old_sessions_at_once(
     assert (old.status, new.status) == (401, 200)
 
 
-async def test_a_restart_needs_the_dashboard_header(client: TestClient) -> None:
-    response = await client.post("/api/system/restart", headers=signed_in())
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("/api/system/restart", id="restart"),
+        pytest.param("/api/system/sleep", id="sleep"),
+        pytest.param("/api/system/wake", id="wake"),
+    ],
+)
+async def test_a_system_command_needs_the_dashboard_header(client: TestClient, path: str) -> None:
+    response = await client.post(path, headers=signed_in())
 
     assert (response.status, await response.text()) == (403, "missing request header")
 
@@ -365,6 +373,24 @@ async def test_a_restart_with_the_dashboard_header_restarts_the_assistant(
 
     assert response.status == 204
     assert commands == [["sudo", "-n", "systemctl", "restart", "ricky"]]
+
+
+@pytest.mark.parametrize(
+    ("path", "action"),
+    [
+        pytest.param("/api/system/sleep", "sleep_assistant", id="sleep"),
+        pytest.param("/api/system/wake", "wake_assistant", id="wake"),
+    ],
+)
+async def test_sleep_and_wake_run_the_system_action(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, action: str
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(system, action, lambda: calls.append(action))
+
+    response = await client.post(path, headers={**signed_in(), "X-Dashboard": "1"})
+
+    assert (response.status, calls) == (204, [action])
 
 
 async def test_a_broken_settings_file_keeps_the_last_token(

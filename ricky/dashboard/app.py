@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from aiohttp import web
@@ -73,7 +74,9 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_get("/api/memory", _memory)
     app.router.add_get("/api/config", _config)
     app.router.add_get("/api/system", _system)
-    app.router.add_post("/api/system/restart", _restart)
+    app.router.add_post("/api/system/restart", _action(system.restart_assistant))
+    app.router.add_post("/api/system/sleep", _action(system.sleep_assistant))
+    app.router.add_post("/api/system/wake", _action(system.wake_assistant))
     return app
 
 
@@ -231,11 +234,14 @@ async def _system(request: web.Request) -> web.Response:
     )
 
 
-async def _restart(request: web.Request) -> web.Response:
-    if request.headers.get("X-Dashboard") != "1":
-        return web.Response(text="missing request header", status=403)
-    await asyncio.to_thread(system.restart_assistant)
-    return web.Response(status=204)
+def _action(action: Callable[[], None]) -> Handler:
+    async def handler(request: web.Request) -> web.Response:
+        if request.headers.get("X-Dashboard") != "1":
+            return web.Response(text="missing request header", status=403)
+        await asyncio.to_thread(action)
+        return web.Response(status=204)
+
+    return handler
 
 
 def _reload_token(request: web.Request) -> str:

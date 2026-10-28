@@ -97,6 +97,12 @@ class Conversation:
         if self._expiry is None:
             self._expiry = asyncio.create_task(self._expire(), context=untraced_context())
 
+    async def sleep(self) -> None:
+        self.interrupt()
+        if self._teardown is not None:
+            await self._teardown
+        await self._close_session()
+
     def keep_alive(self) -> None:
         if self._deadline is not None:
             self._extend()

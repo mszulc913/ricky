@@ -12,7 +12,7 @@ from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.network import host_addresses, interfaces
 from ricky.logging import get_logger
-from ricky.service import RICKY_SERVICE
+from ricky.service import RICKY_SERVICE, SLEEP_SIGNAL, WAKE_SIGNAL
 
 logger = get_logger()
 
@@ -189,6 +189,24 @@ def restart_assistant() -> None:
         raise DashboardError(message or "restart was refused")
 
 
+def sleep_assistant() -> None:
+    _signal_assistant(SLEEP_SIGNAL)
+
+
+def wake_assistant() -> None:
+    _signal_assistant(WAKE_SIGNAL)
+
+
+def _signal_assistant(signum: int) -> None:
+    pid = _assistant_pid()
+    if pid is None:
+        raise DashboardError("the assistant is not running")
+    try:
+        os.kill(pid, signum)
+    except OSError as error:
+        raise DashboardError(error.strerror or str(error)) from error
+
+
 def journal(limit: int = 200) -> dict[str, object]:
     if shutil.which("journalctl") is None:
         return {"available": False, "lines": []}
@@ -254,13 +272,8 @@ def _uptime() -> float | None:
 
 
 def _assistant_process() -> dict[str, object] | None:
-    if shutil.which("systemctl") is None:
-        return None
-    result = _run(["systemctl", "show", "-p", "MainPID", "--value", RICKY_SERVICE])
-    if result is None or not result.stdout.strip().isdigit():
-        return None
-    pid = int(result.stdout.strip())
-    if pid == 0:
+    pid = _assistant_pid()
+    if pid is None:
         return None
     rss = None
     with suppress(OSError):
@@ -268,6 +281,16 @@ def _assistant_process() -> dict[str, object] | None:
             if line.startswith("VmRSS:"):
                 rss = int(line.split()[1]) * 1024
     return {"pid": pid, "rss": rss, "cpu_percent": _PROCESS.read(pid)}
+
+
+def _assistant_pid() -> int | None:
+    if shutil.which("systemctl") is None:
+        return None
+    result = _run(["systemctl", "show", "-p", "MainPID", "--value", RICKY_SERVICE])
+    if result is None or not result.stdout.strip().isdigit():
+        return None
+    pid = int(result.stdout.strip())
+    return pid or None
 
 
 def _interfaces() -> list[dict[str, str]]:

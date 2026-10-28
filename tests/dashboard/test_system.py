@@ -1,6 +1,8 @@
 import asyncio
 import os
+import signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -60,6 +62,11 @@ def test_service_state_is_unavailable_without_systemctl(monkeypatch: pytest.Monk
     assert system.service_state("ricky.service") == {"state": "unavailable"}
 
 
+def running_assistant(monkeypatch: pytest.MonkeyPatch, stdout: str = "4321\n") -> None:
+    monkeypatch.setattr(system.shutil, "which", lambda _name: "/usr/bin/systemctl")
+    monkeypatch.setattr(system, "_run", lambda _command: completed(stdout))
+
+
 def test_restart_uses_a_fixed_command(monkeypatch: pytest.MonkeyPatch) -> None:
     commands = []
     monkeypatch.setattr(system, "_run", lambda command: commands.append(command) or completed())
@@ -78,6 +85,45 @@ def test_a_refused_restart_raises(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(DashboardError, match="not permitted"):
         system.restart_assistant()
+
+
+@pytest.mark.parametrize(
+    ("action", "signum"),
+    [
+        pytest.param(system.sleep_assistant, signal.SIGUSR2, id="sleep"),
+        pytest.param(system.wake_assistant, signal.SIGUSR1, id="wake"),
+    ],
+)
+def test_sleep_and_wake_signal_the_assistant(
+    monkeypatch: pytest.MonkeyPatch, action: Callable[[], None], signum: int
+) -> None:
+    signals: list[tuple[int, int]] = []
+    running_assistant(monkeypatch)
+    monkeypatch.setattr(system.os, "kill", lambda pid, received: signals.append((pid, received)))
+
+    action()
+
+    assert signals == [(4321, signum)]
+
+
+def test_signalling_without_a_running_assistant_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    running_assistant(monkeypatch, stdout="0\n")
+
+    with pytest.raises(DashboardError, match="the assistant is not running"):
+        system.wake_assistant()
+
+
+def test_a_refused_signal_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(_pid: int, _signum: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    running_assistant(monkeypatch)
+    monkeypatch.setattr(system.os, "kill", refuse)
+
+    with pytest.raises(DashboardError, match="Operation not permitted"):
+        system.sleep_assistant()
 
 
 def test_logs_are_unavailable_without_journalctl(monkeypatch: pytest.MonkeyPatch) -> None:

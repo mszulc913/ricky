@@ -62,6 +62,12 @@ class Assistant:
             for task in done:
                 task.result()
 
+    def wake(self) -> None:
+        self._conversation.wake()
+
+    async def sleep(self) -> None:
+        await self._conversation.sleep()
+
 
 def build_assistant(
     *,

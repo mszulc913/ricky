@@ -1,13 +1,30 @@
+import signal
 import sys
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 from ricky.config import ConfigError, TtsConfig
-from ricky.runtime import _build_tts
+from ricky.runtime import _build_tts, _control_signals
+from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.tts_providers.piper import PiperTextToSpeech
 from tests.fakes import FakeAudioDevice
-from tests.helpers import build_config_store
+from tests.helpers import build_config_store, until
+
+if TYPE_CHECKING:
+    from ricky.assistant import Assistant
+
+
+class FakeAssistant:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def wake(self) -> None:
+        self.calls.append("wake")
+
+    async def sleep(self) -> None:
+        self.calls.append("sleep")
 
 
 @pytest.mark.parametrize(
@@ -37,3 +54,15 @@ def test_the_piper_provider_without_the_piper_extra_is_a_config_error(
 
     with pytest.raises(ConfigError, match="piper-tts is not installed"):
         _build_tts(build_config_store(tts=TtsConfig(provider="piper")), FakeAudioDevice())
+
+
+async def test_control_signals_wake_and_sleep_the_assistant() -> None:
+    assistant = FakeAssistant()
+
+    with _control_signals(cast("Assistant", assistant)):
+        signal.raise_signal(WAKE_SIGNAL)
+        await until(lambda: assistant.calls == ["wake"])
+        signal.raise_signal(SLEEP_SIGNAL)
+        await until(lambda: assistant.calls == ["wake", "sleep"])
+
+    assert assistant.calls == ["wake", "sleep"]

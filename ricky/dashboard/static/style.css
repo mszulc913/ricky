@@ -633,6 +633,12 @@ pre {
   color: var(--text);
 }
 
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 button.action {
   min-height: 32px;
   padding: 0 14px;

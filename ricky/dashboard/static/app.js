@@ -949,7 +949,11 @@ async function system() {
       ${stat("Assistant", esc(service.assistant_service?.state || "unavailable"), service.assistant_service?.substate || "")}
       ${stat("Reachy daemon", esc(reachy?.state || "unavailable"), reachy?.substate || "")}
       ${stat("Assistant process", health.assistant_process ? `PID ${health.assistant_process.pid}` : "n/a", health.assistant_process?.rss ? `${bytes(health.assistant_process.rss)} RSS / ${percent(health.assistant_process.cpu_percent)} CPU` : "")}
-      ${stat("Restart", `<button class="action danger" id="restart">restart assistant</button>`, "interrupts speech")}
+      ${stat("Actions", `<div class="actions">
+        <button class="action" id="wake">wake</button>
+        <button class="action" id="sleep">sleep</button>
+        <button class="action danger" id="restart">restart assistant</button>
+      </div><div class="muted" id="action-error"></div>`)}
     </div>
     <div class="logs" id="logs">${(data.logs.lines || [])
       .filter((line) => !state.logs || line.toLowerCase().includes(state.logs.toLowerCase()))
@@ -962,15 +966,22 @@ async function system() {
       state.logsPinned = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 8;
     });
   }
-  document.getElementById("restart")?.addEventListener("click", async () => {
-    if (!confirm("Restart ricky.service? The current session will end.")) return;
-    const response = await fetch("/api/system/restart", {
+  const command = async (path) => {
+    const error = document.getElementById("action-error");
+    const response = await fetch(path, {
       method: "POST",
       headers: { "X-Dashboard": "1" },
     });
-    if (!response.ok) alert(await response.text());
+    if (!response.ok) {
+      error.textContent = await response.text();
+      return;
+    }
+    error.textContent = "";
     setTimeout(system, 1500);
-  });
+  };
+  document.getElementById("wake")?.addEventListener("click", () => command("/api/system/wake"));
+  document.getElementById("sleep")?.addEventListener("click", () => command("/api/system/sleep"));
+  document.getElementById("restart")?.addEventListener("click", () => command("/api/system/restart"));
 }
 
 function temperatureRange(samples) {

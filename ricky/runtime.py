@@ -14,6 +14,7 @@ from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, MotionDevice
+from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.telemetry import telemetry
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
@@ -52,6 +53,7 @@ async def serve(
             alerts=alerts,
         )
         alerts.online()
+        stack.enter_context(_control_signals(assistant))
         stop_event = asyncio.Event()
         stack.enter_context(_stop_signals(stop_event))
         await _run(assistant, stop_event, stopped)
@@ -78,6 +80,33 @@ async def _run(
             await watcher
     with suppress(asyncio.CancelledError):
         await runner
+
+
+@contextmanager
+def _control_signals(assistant: Assistant) -> Iterator[None]:
+    loop = asyncio.get_running_loop()
+    sleeping: set[asyncio.Task[None]] = set()
+
+    def wake() -> None:
+        assistant.wake()
+
+    def sleep() -> None:
+        task = loop.create_task(assistant.sleep())
+        sleeping.add(task)
+        task.add_done_callback(sleeping.discard)
+
+    installed: list[signal.Signals] = []
+    for signum, handler in ((WAKE_SIGNAL, wake), (SLEEP_SIGNAL, sleep)):
+        try:
+            loop.add_signal_handler(signum, handler)
+        except (NotImplementedError, RuntimeError):
+            continue
+        installed.append(signum)
+    try:
+        yield
+    finally:
+        for signum in installed:
+            loop.remove_signal_handler(signum)
 
 
 @contextmanager

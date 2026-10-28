@@ -396,6 +396,20 @@ async def test_expiry_force_closes_hung_response() -> None:
     await until(lambda: len(harness.renderer.cancelled) == 1)
 
 
+async def test_sleep_cancels_in_flight_render_and_closes_session() -> None:
+    harness = build(blockers=[asyncio.Event()])
+
+    harness.conversation.submit("hello")
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.renderer.calls == ["start"])
+    await harness.conversation.sleep()
+
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.context.messages() == ()
+    assert harness.renderer.calls == ["start", "cancelled"]
+
+
 async def test_close_cancels_in_flight_render_and_closes_session() -> None:
     harness = build(blockers=[asyncio.Event()])
 
