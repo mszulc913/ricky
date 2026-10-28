@@ -3,7 +3,7 @@ import fcntl
 import json
 import os
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import cache
@@ -656,6 +656,16 @@ def default_config_dump() -> dict[str, object]:
         if option.detected:
             _discard(dump, option.path)
     return dump
+
+
+def merge_settings(
+    document: Mapping[str, object], config: Config, paths: Iterable[str]
+) -> dict[str, object]:
+    values = config.model_dump(mode="json")
+    merged = deepcopy(dict(document))
+    for path in paths:
+        _assign(merged, path, _value_at(values, path))
+    return merged
 
 
 def overridden_paths(document: Mapping[str, object]) -> frozenset[str]:

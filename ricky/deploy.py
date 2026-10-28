@@ -1,5 +1,5 @@
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -13,6 +13,8 @@ from ricky.config import (
     WakeConfig,
     check_config,
     config_dump,
+    config_options,
+    merge_settings,
 )
 from ricky.dashboard.network import dashboard_urls
 from ricky.logging import get_logger
@@ -36,9 +38,22 @@ _SYSTEMD_UNITS_DIR = Path("/etc/systemd/system")
 _RICKY_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{RICKY_SERVICE}.service"
 _DASHBOARD_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{_DASHBOARD_SERVICE}.service"
 _DASHBOARD_SUDOERS_FILE = Path("/etc/sudoers.d/ricky-dashboard")
+_MISSING = object()
 
 
 class DeployError(Exception): ...
+
+
+@dataclass(frozen=True)
+class SettingOverride:
+    path: str
+    current: object | None
+    new: object
+    secret: bool
+    source: str | None = None
+
+
+ConfirmOverrides = Callable[[Sequence[SettingOverride]], frozenset[str]]
 
 
 def deploy(
@@ -46,15 +61,27 @@ def deploy(
     *,
     config: Config | None,
     overridden: frozenset[str] = frozenset(),
+    confirm: ConfirmOverrides | None = None,
     project_root: Path,
 ) -> list[str]:
     sources = _require_project_sources(project_root)
     if config is None:
-        robot_config, overridden_paths = None, frozenset()
+        robot_document = _read_robot_document(host)
+        settings_files: list[_SettingsFile] = []
+        selected = frozenset()
     else:
         robot_config, overridden_paths = _build_robot_config(config, overridden)
-    settings_files = [] if config is None else _read_settings_files(config)
-    target_config = _current_robot_config(host) if robot_config is None else robot_config
+        settings_files = _read_settings_files(config)
+        robot_document = _read_robot_document(host)
+        candidates = _candidates(robot_config, overridden_paths, robot_document, settings_files)
+        if confirm is None:
+            selected = frozenset(candidate.path for candidate in candidates)
+        else:
+            selected = confirm(candidates) & {candidate.path for candidate in candidates}
+        applied = selected - {"persona.path"}
+        if applied:
+            robot_document = merge_settings(robot_document, robot_config, applied)
+    target_config = Config.model_validate(robot_document)
     dashboard_enabled = target_config.dashboard.enabled
     _check_uv(host)
 
@@ -70,24 +97,34 @@ def deploy(
     host.run(["systemctl", "daemon-reload"], user=ROOT_USER)
     logger.info("enabling services", services=services)
     host.run(["systemctl", "enable", *services], user=ROOT_USER)
-    if robot_config is None:
+    if config is None or not selected:
         logger.info("keeping the robot's settings")
     else:
-        _copy_settings(host, robot_config, settings_files, overridden_paths)
+        _copy_settings(
+            host,
+            robot_document,
+            [
+                settings_file
+                for settings_file in settings_files
+                if settings_file.setting in selected
+            ],
+        )
     extras = ["piper"] if target_config.tts.provider == "piper" else []
     _install_sources(host, sources, extras=extras)
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=ROOT_USER)
     logger.info("deploy complete", services=services)
-    if robot_config is None or not dashboard_enabled:
+    if config is None or not dashboard_enabled:
         return []
-    return _dashboard_urls(host, robot_config.dashboard)
+    return _dashboard_urls(host, target_config.dashboard)
 
 
 @dataclass(frozen=True)
 class _SettingsFile:
+    setting: str
     destination: Path
     content: bytes
+    source: Path
 
 
 def _require_project_sources(project_root: Path) -> list[Path]:
@@ -125,18 +162,88 @@ def _dashboard_urls(host: Host, config: DashboardConfig) -> list[str]:
     return dashboard_urls(config, addresses)
 
 
-def _current_robot_config(host: Host) -> Config:
+def _read_robot_document(host: Host) -> dict[str, object]:
     path = _SETTINGS_DIR / "settings.json"
     try:
         document = host.capture(["sh", "-c", f"if [ -e {path} ]; then cat {path}; fi"])
     except RemoteError as e:
         raise DeployError(f"could not read the robot settings at {path}: {e}") from e
     if not document.strip():
-        return Config()
+        return {}
     try:
-        return Config.model_validate(json.loads(document))
+        settings = json.loads(document)
+        Config.model_validate(settings)
     except ValueError as e:
         raise DeployError(f"the robot settings at {path} are not valid: {e}") from e
+    return settings
+
+
+def _candidates(
+    robot_config: Config,
+    overridden: frozenset[str],
+    robot_document: Mapping[str, object],
+    settings_files: Sequence[_SettingsFile],
+) -> list[SettingOverride]:
+    shipped = {settings_file.setting for settings_file in settings_files}
+    paths = set(_setting_paths(config_dump(robot_config, overridden=overridden)))
+    paths.discard("persona.path")
+    paths.update(shipped)
+    values = robot_config.model_dump(mode="json")
+    sources = {settings_file.setting: settings_file.source for settings_file in settings_files}
+    candidates: list[SettingOverride] = []
+    for option in config_options():
+        if option.path not in paths:
+            continue
+        new = (
+            str(_PERSONA_FILE) if option.path == "persona.path" else _value_at(values, option.path)
+        )
+        current = _current_value(robot_document, option.path)
+        if option.path != "persona.path" and current is not _MISSING and current == new:
+            continue
+        source = sources.get(option.path) if option.path == "persona.path" else None
+        candidates.append(
+            SettingOverride(
+                path=option.path,
+                current=None if current is _MISSING else current,
+                new=new,
+                secret=option.secret,
+                source=str(source) if source is not None else None,
+            )
+        )
+    return candidates
+
+
+def _setting_paths(document: Mapping[str, object], prefix: str = "") -> list[str]:
+    paths: list[str] = []
+    for name, value in document.items():
+        path = f"{prefix}{name}"
+        if isinstance(value, Mapping):
+            paths.extend(_setting_paths(value, f"{path}."))
+        else:
+            paths.append(path)
+    return paths
+
+
+def _current_value(document: Mapping[str, object], path: str) -> object:
+    *sections, name = path.split(".")
+    node = document
+    for section in sections:
+        child = node.get(section)
+        if not isinstance(child, Mapping):
+            return _MISSING
+        node = child
+    return node.get(name, _MISSING)
+
+
+def _value_at(values: Mapping[str, object], path: str) -> object:
+    *sections, name = path.split(".")
+    node = values
+    for section in sections:
+        child = node[section]
+        if not isinstance(child, Mapping):
+            raise KeyError(path)
+        node = child
+    return node[name]
 
 
 def _check_uv(host: Host) -> None:
@@ -194,12 +301,11 @@ def _sudoers_rule() -> bytes:
 
 def _copy_settings(
     host: Host,
-    robot_config: Config,
+    robot_document: Mapping[str, object],
     settings_files: Sequence[_SettingsFile],
-    overridden: frozenset[str],
 ) -> None:
     logger.info("copying settings", path=str(_SETTINGS_DIR / "settings.json"))
-    document = json.dumps(config_dump(robot_config, overridden=overridden), indent=2) + "\n"
+    document = json.dumps(robot_document, indent=2) + "\n"
     _create_directories(host, [_SETTINGS_DIR.parent, _SETTINGS_DIR], owner=_SERVICE_USER)
     host.write(_SETTINGS_DIR / "settings.json", document.encode(), mode=0o600, owner=_SERVICE_USER)
     for settings_file in settings_files:
@@ -217,7 +323,7 @@ def _read_settings_files(config: Config) -> list[_SettingsFile]:
 
 def _read_persona(path: Path) -> _SettingsFile | None:
     try:
-        return _SettingsFile(_PERSONA_FILE, path.read_bytes())
+        return _SettingsFile("persona.path", _PERSONA_FILE, path.read_bytes(), path)
     except FileNotFoundError:
         logger.info("no persona file to deploy", path=str(path))
         return None
@@ -229,7 +335,7 @@ def _read_wake_model(wake: WakeConfig) -> _SettingsFile | None:
     if (path := _shipped_wake_model(wake)) is None:
         return None
     try:
-        return _SettingsFile(_SETTINGS_DIR / path.name, path.read_bytes())
+        return _SettingsFile("wake.model", _SETTINGS_DIR / path.name, path.read_bytes(), path)
     except OSError as e:
         raise DeployError(f"could not read wake model {path}: {e}") from None
 
@@ -239,7 +345,7 @@ def _read_piper_voice(tts: TtsConfig) -> list[_SettingsFile]:
         return []
     try:
         return [
-            _SettingsFile(_SETTINGS_DIR / path.name, path.read_bytes())
+            _SettingsFile("tts.piper.voice", _SETTINGS_DIR / path.name, path.read_bytes(), path)
             for path in (model, Path(f"{model}.json"))
         ]
     except OSError as e:

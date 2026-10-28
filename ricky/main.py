@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import Sequence
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -16,7 +17,7 @@ from ricky.config import (
 from ricky.dashboard.app import run_dashboard
 from ricky.dashboard.auth import ensure_token, rotate_token
 from ricky.dashboard.errors import DashboardError
-from ricky.deploy import DeployError, deploy
+from ricky.deploy import DeployError, SettingOverride, deploy
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
 from ricky.reachy import RickyApp
@@ -55,6 +56,7 @@ def main() -> None:
                     host,
                     config=store.current if store else None,
                     overridden=store.overridden if store else frozenset(),
+                    confirm=_confirm_overrides if store else None,
                     project_root=args.project_root,
                 )
                 if urls:
@@ -108,6 +110,28 @@ def main() -> None:
 
 def _build_config_store(*, debug: bool) -> ConfigStore:
     return open_config_store(overrides={"log_level": "debug"} if debug else None)
+
+
+def _confirm_overrides(overrides: Sequence[SettingOverride]) -> frozenset[str]:
+    accepted: set[str] = set()
+    for override in overrides:
+        new = _show_value(override.new, secret=override.secret)
+        if override.source is None:
+            current = _show_value(override.current, secret=override.secret)
+            question = f"override {override.path} on the robot ({current} -> {new})? [y/N] "
+        else:
+            question = f'copy "{override.source}" to the robot as {new}? [y/N] '
+        if input(question).strip().lower() in {"y", "yes"}:
+            accepted.add(override.path)
+    return frozenset(accepted)
+
+
+def _show_value(value: object | None, *, secret: bool) -> str:
+    if value is None:
+        return "not set"
+    if secret:
+        return "<set>"
+    return json.dumps(value, default=str)
 
 
 async def _run_local(config_store: ConfigStore, *, text: bool) -> None:
@@ -174,8 +198,8 @@ def _parse_args() -> argparse.Namespace:
     deploy_parser.add_argument(
         "--copy-settings",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="copy ricky's settings to the robot",
+        default=False,
+        help="ask which local settings and files to copy to the robot",
     )
 
     subparsers.add_parser("default-config", help="print a default settings file to stdout")

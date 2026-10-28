@@ -16,7 +16,8 @@ from ricky.config import (
     open_config_store,
     settings_path,
 )
-from ricky.main import _parse_args, _print_default_config, main
+from ricky.deploy import SettingOverride
+from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
 from ricky.remote import ShellHost
 from ricky.robot import AudioDevice
 from tests.fakes import FakeAudioDevice, FakeVoiceActivityDetector, silence_frame, speech_frame
@@ -85,7 +86,7 @@ def test_the_wake_record_commands_default_the_max_take_limit(
     [
         (
             ["ricky", "deploy"],
-            True,
+            False,
             {
                 "host": ShellHost("pollen@reachy-mini.local"),
                 "project_root": Path(),
@@ -93,10 +94,26 @@ def test_the_wake_record_commands_default_the_max_take_limit(
         ),
         (
             ["ricky", "deploy", "--local"],
-            True,
+            False,
             {
                 "host": ShellHost(),
                 "project_root": Path(),
+            },
+        ),
+        (
+            [
+                "ricky",
+                "deploy",
+                "--copy-settings",
+                "--target",
+                "pollen@reachy.local",
+                "--project-root",
+                "/src/ricky",
+            ],
+            True,
+            {
+                "host": ShellHost("pollen@reachy.local"),
+                "project_root": Path("/src/ricky"),
             },
         ),
         (
@@ -129,7 +146,7 @@ def test_the_deploy_command_passes_its_flags_through(
     captured: dict[str, object] = {}
     # The real deploy runs ssh and sudo against a robot.
     monkeypatch.setattr(
-        "ricky.main.deploy", lambda host, **kwargs: captured.update(host=host, **kwargs)
+        "ricky.main.deploy", lambda host, **kwargs: captured.update(host=host, **kwargs) or []
     )
     monkeypatch.setattr(sys, "argv", argv)
 
@@ -139,6 +156,7 @@ def test_the_deploy_command_passes_its_flags_through(
         **expected,
         "config": Config.model_validate(DEPLOYABLE_SETTINGS) if copy_settings else None,
         "overridden": frozenset({"timezone"}) if copy_settings else frozenset(),
+        **({"confirm": _confirm_overrides} if copy_settings else {"confirm": None}),
     }
 
 
@@ -161,6 +179,7 @@ def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
         "host": ShellHost(),
         "config": None,
         "overridden": frozenset(),
+        "confirm": None,
         "project_root": Path(),
     }
 
@@ -177,7 +196,7 @@ def test_the_deploy_command_creates_and_ships_a_missing_dashboard_token(
     monkeypatch.setattr(
         "ricky.main.deploy", lambda host, **kwargs: captured.update(host=host, **kwargs) or []
     )
-    monkeypatch.setattr(sys, "argv", ["ricky", "deploy", "--local"])
+    monkeypatch.setattr(sys, "argv", ["ricky", "deploy", "--copy-settings", "--local"])
 
     main()
 
@@ -187,8 +206,62 @@ def test_the_deploy_command_creates_and_ships_a_missing_dashboard_token(
         "host": ShellHost(),
         "config": Config.model_validate({**settings, "dashboard": {"token": token}}),
         "overridden": frozenset({"timezone"}),
+        "confirm": _confirm_overrides,
         "project_root": Path(),
     }
+
+
+def test_the_deploy_command_asks_about_each_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = iter(["", "yes", "n"])
+    prompts: list[str] = []
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    overrides = [
+        SettingOverride("llm.model", "old-model", "new-model", secret=False),
+        SettingOverride("api.key", None, "sekret", secret=True),
+        SettingOverride("conversation.timeout", None, 30.0, secret=False),
+    ]
+
+    accepted = _confirm_overrides(overrides)
+
+    assert accepted == frozenset({"api.key"})
+    assert prompts == [
+        'override llm.model on the robot ("old-model" -> "new-model")? [y/N] ',
+        "override api.key on the robot (not set -> <set>)? [y/N] ",
+        "override conversation.timeout on the robot (not set -> 30.0)? [y/N] ",
+    ]
+
+
+def test_the_deploy_command_asks_about_a_settings_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts: list[str] = []
+
+    def fake_input(prompt: str) -> str:
+        prompts.append(prompt)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    override = SettingOverride(
+        "persona.path",
+        None,
+        "/home/pollen/.config/ricky/RICKY.md",
+        secret=False,
+        source="/home/me/RICKY.md",
+    )
+
+    accepted = _confirm_overrides([override])
+
+    assert accepted == frozenset({"persona.path"})
+    assert prompts == [
+        'copy "/home/me/RICKY.md" to the robot as "/home/pollen/.config/ricky/RICKY.md"? [y/N] '
+    ]
 
 
 def test_the_dashboard_command_shows_a_new_token_once(

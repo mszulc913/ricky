@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from ricky.config import Config, ConfigError, settings_path
-from ricky.deploy import DeployError, deploy
+from ricky.deploy import DeployError, SettingOverride, deploy
 from ricky.remote import RemoteError
 from tests.fakes import FakeRobotHost
 
@@ -209,6 +209,101 @@ def test_deploy_skips_the_dashboard_when_it_is_disabled(project_root: Path) -> N
         *SOURCE_INSTALL,
         (["systemctl", "restart", "ricky"], "root", None),
     ]
+
+
+def test_deploy_copies_only_the_settings_the_operator_accepts(project_root: Path) -> None:
+    host = FakeRobotHost(settings=json.dumps({"llm": {"model": "robot-model"}, "timezone": "UTC"}))
+    offered: list[SettingOverride] = []
+
+    def confirm(overrides: Sequence[SettingOverride]) -> frozenset[str]:
+        offered.extend(overrides)
+        return frozenset({"llm.model"})
+
+    deploy(host, config=deployable_config(), confirm=confirm, project_root=project_root)
+
+    assert offered == [
+        SettingOverride("api.url", None, "https://api.example/v1", secret=False),
+        SettingOverride("api.key", None, "sekret", secret=True),
+        SettingOverride("llm.model", "robot-model", "test-model", secret=False),
+        SettingOverride("stt.model", None, "stt-model", secret=False),
+        SettingOverride("tts.openrouter.model", None, "tts-model", secret=False),
+        SettingOverride("tts.openrouter.voice", None, "tts-voice", secret=False),
+    ]
+    assert written_settings(host) == {
+        "timezone": "UTC",
+        "llm": {"model": "test-model"},
+    }
+
+
+def test_deploy_does_not_offer_settings_that_match_the_robot(project_root: Path) -> None:
+    settings = {
+        "api": {"url": "https://api.example/v1"},
+        "llm": {"model": "test-model"},
+    }
+    host = FakeRobotHost(settings=json.dumps(settings))
+    offered: list[SettingOverride] = []
+
+    deploy(
+        host,
+        config=deployable_config(),
+        confirm=lambda overrides: offered.extend(overrides) or frozenset(),
+        project_root=project_root,
+    )
+
+    assert offered == [
+        SettingOverride("api.key", None, "sekret", secret=True),
+        SettingOverride("stt.model", None, "stt-model", secret=False),
+        SettingOverride("tts.openrouter.model", None, "tts-model", secret=False),
+        SettingOverride("tts.openrouter.voice", None, "tts-voice", secret=False),
+    ]
+    assert SETTINGS_FILE not in host.writes
+
+
+def test_deploy_keeps_the_robot_settings_when_the_operator_accepts_nothing(
+    project_root: Path,
+) -> None:
+    host = FakeRobotHost(settings=json.dumps({"llm": {"model": "robot-model"}}))
+
+    deploy(
+        host,
+        config=deployable_config(),
+        confirm=lambda _: frozenset(),
+        project_root=project_root,
+    )
+
+    assert SETTINGS_FILE not in host.writes
+
+
+def test_deploy_offers_the_persona_file_as_its_own_setting(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    persona_file = tmp_path / "RICKY.md"
+    persona_file.write_text("# Ricky\n", encoding="utf-8")
+    offered: list[SettingOverride] = []
+
+    def confirm(overrides: Sequence[SettingOverride]) -> frozenset[str]:
+        offered.extend(overrides)
+        return frozenset()
+
+    deploy(
+        host,
+        config=deployable_config(persona={"path": persona_file}),
+        overridden=frozenset({"persona.path"}),
+        confirm=confirm,
+        project_root=project_root,
+    )
+
+    assert [override for override in offered if override.path == "persona.path"] == [
+        SettingOverride(
+            "persona.path",
+            None,
+            str(SETTINGS_DIR / "RICKY.md"),
+            secret=False,
+            source=str(persona_file),
+        )
+    ]
+    assert SETTINGS_DIR / "RICKY.md" not in host.writes
 
 
 def test_deploy_without_settings_keeps_the_robot_settings(project_root: Path) -> None:

@@ -57,8 +57,8 @@ You can personalize ricky's system prompt with the `RICKY.md` file
 prompt. Use it to set ricky's personality, record facts about your household, or
 direct how ricky behaves. A missing file is ignored.
 
-`ricky deploy` copies the file to the robot along with the settings, unless you pass
-`--no-copy-settings`.
+`ricky deploy` keeps the robot's settings. Pass `--copy-settings` to select each
+setting and the persona file to copy to the robot.
 
 ### Wake word
 Say "hey ricky" to start a conversation; your first sentence can follow in the same breath.
@@ -68,7 +68,7 @@ Then talk without the wake word until you tell ricky to sleep or `conversation.t
 start it downloads two openWakeWord feature models into `~/.cache/ricky`.
 
 For another phrase, train an [openWakeWord](https://github.com/dscripka/openWakeWord) model
-and set `wake.model`; `ricky deploy` copies the file to the robot:
+and set `wake.model`; `ricky deploy --copy-settings` offers the file for the robot:
 
 ```json
 {"wake": {"model": "/home/me/.config/ricky/hey_computer.onnx"}}

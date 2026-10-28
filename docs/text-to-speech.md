@@ -39,9 +39,9 @@ the voice config next to it, with the same name and `.json` added.
 }
 ```
 
-`ricky deploy` copies a local voice and its `.json` config to
+`ricky deploy --copy-settings` offers a local voice and its `.json` config for
 `/home/pollen/.config/ricky/` on the robot, and changes the path in the robot's
-settings to match. It copies the files again on each deploy.
+settings to match.
 
 Piper runs on the CPU of the robot. `tts.piper.threads` sets how many cores it can
 use, so that wake word detection and listening do not lag. On Reachy Mini with Ricky
