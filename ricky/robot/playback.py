@@ -21,6 +21,11 @@ class PlaybackClock:
         self._playing_until = started + seconds
         return started
 
+    def underrun(self) -> float:
+        if not self._playing_until:
+            return 0.0
+        return max(0.0, time.monotonic() - self._playing_until)
+
     def clear(self) -> None:
         self._playing_until = 0.0
         self._flushed.set()
