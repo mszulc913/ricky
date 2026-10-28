@@ -98,11 +98,12 @@ class Sleep(Tool[SleepArgs]):
     @property
     def description(self) -> str:
         return (
-            "Call this tool to end the current session. "
-            "Call it when the conversation is over, for example when the user says goodbye. "
+            "Call this tool to end the conversation and go back to sleep. "
+            'Call it only when the human is clearly done: a goodbye such as "thanks, bye" '
+            "is a strong signal. If the signal is weak, ask a short question first, like "
+            '"anything else?", and sleep only when the answer confirms the end. '
             "Say goodbye before you call it: nothing you say afterwards is heard "
-            "until the wake word wakes you up again. "
-            "The robot then stays dormant until the user wakes it."
+            "until a wake word wakes you up again."
         )
 
     async def _run(self, args: SleepArgs) -> ToolResult:  # noqa: ARG002
