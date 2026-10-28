@@ -220,18 +220,18 @@ async def test_an_unknown_session_is_not_found() -> None:
     assert await data.session_detail(Config(), "00000000-0000-0000-0000-000000000000") is None
 
 
-def test_memory_reads_the_pinned_file_and_notes() -> None:
+def test_memory_reads_the_memory_file_and_notes() -> None:
     config = Config()
     root = Path(config.memory.root)
     (root / "notes").mkdir(parents=True)
-    (root / "pinned.md").write_text("Always be kind.", encoding="utf-8")
+    (root / "memory.md").write_text("Always be kind.", encoding="utf-8")
     (root / "notes" / "pixel.md").write_text("The dog is Pixel.", encoding="utf-8")
 
     result = data.memory(config)
 
     assert result == {
         "pinned": "Always be kind.",
-        "pinned_modified": (root / "pinned.md").stat().st_mtime,
+        "pinned_modified": (root / "memory.md").stat().st_mtime,
         "notes_path": str(root / "notes"),
         "notes": [
             {

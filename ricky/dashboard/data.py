@@ -88,7 +88,7 @@ def session_file(config: Config, session_id: str) -> Path | None:
 
 def memory(config: Config) -> dict[str, object]:
     root = Path(config.memory.root)
-    pinned_path = root / "pinned.md"
+    memory_path = root / "memory.md"
     notes_root = root / "notes"
     notes = [
         {
@@ -99,8 +99,8 @@ def memory(config: Config) -> dict[str, object]:
         for path in sorted(notes_root.glob("*.md"))
     ]
     return {
-        "pinned": _read_text(pinned_path) if pinned_path.is_file() else "",
-        "pinned_modified": pinned_path.stat().st_mtime if pinned_path.is_file() else None,
+        "pinned": _read_text(memory_path) if memory_path.is_file() else "",
+        "pinned_modified": memory_path.stat().st_mtime if memory_path.is_file() else None,
         "notes_path": str(notes_root),
         "notes": notes,
     }

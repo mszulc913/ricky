@@ -878,7 +878,7 @@ async function memory() {
   const root = document.getElementById("memory");
   updateView(root, `
     <section class="panel">
-      <div class="panel-title"><h2>Pinned</h2><span>pinned.md to system prompt</span></div>
+      <div class="panel-title"><h2>Pinned</h2><span>memory.md to system prompt</span></div>
       <pre class="memory-pinned" data-scroll="pinned">${esc(data.pinned || "Pinned memory is empty.")}</pre>
       <div class="memory-foot"><span>≈${Math.ceil((data.pinned || "").length / 4)} tokens</span><span>${data.pinned_modified ? `saved ${date(data.pinned_modified * 1000)}` : "not saved"}</span></div>
     </section>
