@@ -10,13 +10,16 @@ import numpy as np
 import pytest
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import AlertsConfig, ConfigError, TtsConfig, open_config_store
+from ricky.config import AlertsConfig, Config, ConfigError, TtsConfig, open_config_store
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
-from ricky.llm.prompt import SYSTEM_PROMPT
+from ricky.llm.completion import Request
+from ricky.llm.prompt import SUMMARY_PROMPT, SYSTEM_PROMPT
+from ricky.llm.storage import JsonlSessionStore, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
+from ricky.tasks import BackgroundTasks
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FakeAudioDevice,
@@ -100,6 +103,7 @@ def build(
         motion=motion,
         search=FakeSearchEngine(),
         alerts=FakeNotifier(),
+        tasks=BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=VoiceIO(
             audio=audio,
             stt=stt,
@@ -121,6 +125,7 @@ def build_typed(
     search: FakeSearchEngine | None = None,
     fetch: FakePageFetcher | None = None,
     tts: TtsConfig | None = None,
+    tasks: BackgroundTasks | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
@@ -133,6 +138,7 @@ def build_typed(
         motion=motion,
         search=search or FakeSearchEngine(),
         alerts=FakeNotifier(),
+        tasks=tasks or BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=None,
         lines=stream(lines),
     )
@@ -574,3 +580,37 @@ async def test_the_assistant_stops_when_the_typed_input_runs_out() -> None:
     await asyncio.wait_for(harness.assistant.run(), RUN_TIMEOUT)
 
     assert harness.tts.synthesized == ["hi there."]
+
+
+async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
+    goodbye = ToolCall(name="sleep", id="call-1", arguments="{}")
+    reply = "TITLE: Saying goodbye\n- The user said goodbye."
+
+    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+        harness = build_typed(
+            [[TextDelta(content="bye."), goodbye], [TextDelta(content=reply)]],
+            lines=["thanks, bye\n"],
+            tasks=tasks,
+        )
+        await run(harness.assistant)
+
+    store = JsonlSessionStore(Config().session_store.root)
+    [metadata] = await store.list_sessions()
+    summary = (await store.get_session(metadata.id)).entries[-1]
+    agent_request, summary_request = harness.completion.requests
+    assert summary == SummaryEntry(
+        title="Saying goodbye",
+        points=("The user said goodbye.",),
+        id=summary.id,
+        timestamp=summary.timestamp,
+    )
+    assert summary_request == Request(
+        [
+            SYSTEM_MESSAGE,
+            Message(role="user", content=[Text(content="thanks, bye")]),
+            Message(role="assistant", content=[Text(content="bye."), goodbye]),
+            Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
+            Message(role="user", content=[Text(content=SUMMARY_PROMPT)]),
+        ],
+        tools=agent_request.tools,
+    )

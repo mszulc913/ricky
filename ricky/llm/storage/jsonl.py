@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from ricky.llm.storage.base import (
     SessionID,
     SessionMetadata,
     SessionStore,
+    SummaryEntry,
 )
 
 
@@ -52,15 +53,14 @@ class JsonlSessionStore(SessionStore):
             )
 
     async def append(
-        self, session_id: SessionID, entries: SessionEntry | list[SessionEntry]
+        self, session_id: SessionID, entries: SessionEntry | Sequence[SessionEntry]
     ) -> None:
         path = self.session_path(session_id)
         if self._read_header(path) is None:
             raise ValueError(f"unknown session '{session_id}'")
-        if not isinstance(entries, list):
-            entries = [entries]
+        batch = entries if isinstance(entries, Sequence) else [entries]
         with path.open("a", encoding="utf-8") as file:
-            for entry in entries:
+            for entry in batch:
                 file.write(_RecordAdapter.dump_json(entry).decode() + "\n")
 
     def session_path(self, session_id: SessionID) -> Path:
@@ -97,7 +97,7 @@ class _SessionHeader:
         )
 
 
-_Record = MessageEntry | _SessionHeader
+_Record = MessageEntry | SummaryEntry | _SessionHeader
 
 _RecordAdapter = TypeAdapter(Annotated[_Record, Field(discriminator="type")])
 
@@ -106,7 +106,7 @@ def _parse_session(records: Iterable[_Record]) -> Session:
     match list(records):
         case [_SessionHeader() as header, *rest]:
             return Session(
-                metadata=header.metadata, entries=[_require_message(record) for record in rest]
+                metadata=header.metadata, entries=[_require_entry(record) for record in rest]
             )
         case [header, *_]:
             raise ValueError(f"session file does not start with a header: {header!r}")
@@ -114,7 +114,7 @@ def _parse_session(records: Iterable[_Record]) -> Session:
             raise ValueError("session file is empty")
 
 
-def _require_message(record: _Record) -> MessageEntry:
+def _require_entry(record: _Record) -> SessionEntry:
     if isinstance(record, _SessionHeader):
         raise ValueError("session file has more than one header")
     return record

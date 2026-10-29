@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -5,7 +6,13 @@ import pytest
 
 from ricky.config import Config, telemetry_path
 from ricky.dashboard import data
-from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionMetadata
+from ricky.llm.storage import (
+    JsonlSessionStore,
+    MessageEntry,
+    SessionEntry,
+    SessionMetadata,
+    SummaryEntry,
+)
 from ricky.llm.types import Message, Text, Usage
 from ricky.span_store import Span, SpanStore
 
@@ -23,7 +30,7 @@ USAGE = Usage(
 )
 
 
-async def stored_session(config: Config, entries: list[MessageEntry]) -> SessionMetadata:
+async def stored_session(config: Config, entries: Sequence[SessionEntry]) -> SessionMetadata:
     store = JsonlSessionStore(config.session_store.root)
     metadata = await store.create_session("Weather", trace_id="a" * 32)
     await store.append(metadata.id, entries)
@@ -52,10 +59,33 @@ async def test_sessions_are_listed_with_their_usage() -> None:
         {
             "id": str(metadata.id),
             "name": "Weather",
+            "summary": None,
             "timestamp": metadata.timestamp.isoformat(),
             "trace_id": "a" * 32,
             "turns": 1,
             "tokens": 120,
+            "duration": 3.0,
+            "live": True,
+        }
+    ]
+
+
+async def test_a_listed_session_shows_its_summary_and_counts_its_tokens() -> None:
+    config = Config()
+    summary = SummaryEntry(title="Rainy weather", points=("It is wet.",), usage=USAGE)
+    metadata = await stored_session(config, [*transcript(datetime.now(UTC)), summary])
+
+    rows = await data.sessions(config)
+
+    assert rows == [
+        {
+            "id": str(metadata.id),
+            "name": "Weather",
+            "summary": {"title": "Rainy weather", "points": ["It is wet."]},
+            "timestamp": metadata.timestamp.isoformat(),
+            "trace_id": "a" * 32,
+            "turns": 1,
+            "tokens": 240,
             "duration": 3.0,
             "live": True,
         }
@@ -90,6 +120,37 @@ async def test_sessions_are_filtered_by_name_and_message_text(search: str, found
     assert [row["id"] for row in rows] == ([str(metadata.id)] if found else [])
 
 
+@pytest.mark.parametrize(
+    "search",
+    [
+        pytest.param("rainy", id="title"),
+        pytest.param("umbrella", id="point"),
+    ],
+)
+async def test_sessions_are_filtered_by_their_summary(search: str) -> None:
+    config = Config()
+    summary = SummaryEntry(title="Rainy weather", points=("Take an umbrella.",))
+    metadata = await stored_session(config, [*transcript(datetime.now(UTC)), summary])
+
+    rows = await data.sessions(config, search)
+
+    assert [row["id"] for row in rows] == [str(metadata.id)]
+
+
+async def test_the_latest_summary_is_shown() -> None:
+    config = Config()
+    older = SummaryEntry(title="Weather", points=("It is wet.",))
+    newer = SummaryEntry(title="Rainy weather", points=("It is wet.", "Take an umbrella."))
+    await stored_session(config, [*transcript(datetime.now(UTC)), older, newer])
+
+    [row] = await data.sessions(config)
+
+    assert row["summary"] == {
+        "title": "Rainy weather",
+        "points": ["It is wet.", "Take an umbrella."],
+    }
+
+
 async def test_turns_are_counted_once_per_trace() -> None:
     config = Config()
     note = Message(role="user", content=[Text(content="The user interrupted you here.")])
@@ -118,6 +179,7 @@ async def test_a_session_detail_contains_the_transcript() -> None:
     assert detail == {
         "id": str(metadata.id),
         "name": "Weather",
+        "summary": None,
         "timestamp": metadata.timestamp.isoformat(),
         "trace_id": "a" * 32,
         "entries": [
@@ -159,6 +221,64 @@ async def test_a_session_detail_contains_the_transcript() -> None:
             "cache_write": 10,
             "cost": 0.01,
             "total": 120,
+        },
+        "turns": [],
+    }
+
+
+async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None:
+    config = Config()
+    entries = transcript(datetime.now(UTC))
+    summary = SummaryEntry(title="Rainy weather", points=("It is wet.",), usage=USAGE)
+    metadata = await stored_session(config, [*entries, summary])
+
+    detail = await data.session_detail(config, str(metadata.id))
+
+    assert detail == {
+        "id": str(metadata.id),
+        "name": "Weather",
+        "summary": {"title": "Rainy weather", "points": ["It is wet."]},
+        "timestamp": metadata.timestamp.isoformat(),
+        "trace_id": "a" * 32,
+        "entries": [
+            {
+                "id": str(entries[1].id),
+                "timestamp": entries[1].timestamp.isoformat(),
+                "role": "user",
+                "model": None,
+                "trace_id": None,
+                "tool_call_id": None,
+                "blocks": [{"content": "What is the weather?", "type": "text"}],
+                "text": "What is the weather?",
+                "usage": None,
+            },
+            {
+                "id": str(entries[2].id),
+                "timestamp": entries[2].timestamp.isoformat(),
+                "role": "assistant",
+                "model": "model-a",
+                "trace_id": None,
+                "tool_call_id": None,
+                "blocks": [{"content": "Cool and wet.", "type": "text"}],
+                "text": "Cool and wet.",
+                "usage": {
+                    "prompt_tokens": 100,
+                    "cache_write_tokens": 10,
+                    "cache_read_tokens": 60,
+                    "completion_tokens": 20,
+                    "cost": 0.01,
+                    "model": "model-a",
+                },
+            },
+        ],
+        "system_prompt": "You are Ricky.",
+        "usage": {
+            "input": 200,
+            "output": 40,
+            "cache_read": 120,
+            "cache_write": 20,
+            "cost": pytest.approx(0.02),
+            "total": 240,
         },
         "turns": [],
     }

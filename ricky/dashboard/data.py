@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from ricky.config import Config, ConfigOption, config_options
 from ricky.dashboard import queries
 from ricky.dashboard.usage import usage_totals
-from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionID
+from ricky.llm.storage import JsonlSessionStore, MessageEntry, Session, SessionID, SummaryEntry
 
 _TYPE_LABELS: dict[type, str] = {
     str: "string",
@@ -31,22 +31,25 @@ async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
             session = await store.get_session(metadata.id)
         except (OSError, ValueError):
             continue
-        entries = [entry for entry in session.entries if entry.message.role != "system"]
-        text = "\n".join(entry.message.text for entry in entries)
-        if needle and needle not in metadata.name.casefold() and needle not in text.casefold():
+        transcript = [entry for entry in session.message_entries if entry.message.role != "system"]
+        text = "\n".join(entry.message.text for entry in transcript)
+        summary = _latest_summary(session)
+        searchable = [metadata.name, text, *((summary.title, *summary.points) if summary else ())]
+        if needle and needle not in "\n".join(searchable).casefold():
             continue
-        amounts = usage_totals(entry.usage for entry in entries if entry.usage)
-        turns = {entry.trace_id or entry.id for entry in entries if entry.message.role == "user"}
-        last = max((entry.timestamp for entry in entries), default=metadata.timestamp)
+        amounts = usage_totals(entry.usage for entry in session.entries if entry.usage)
+        turns = {entry.trace_id or entry.id for entry in transcript if entry.message.role == "user"}
+        last = max((entry.timestamp for entry in transcript), default=metadata.timestamp)
         rows.append(
             {
                 "id": str(metadata.id),
                 "name": metadata.name,
+                "summary": _summary_json(summary),
                 "timestamp": metadata.timestamp.isoformat(),
                 "trace_id": metadata.trace_id,
                 "turns": len(turns),
                 "tokens": amounts["total"],
-                "duration": _duration(entries),
+                "duration": _duration(transcript),
                 "live": (datetime.now(UTC) - last).total_seconds() < 120,
             }
         )
@@ -59,20 +62,22 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
         session = await store.get_session(SessionID(UUID(session_id)))
     except (OSError, ValueError):
         return None
+    message_entries = session.message_entries
     return {
         "id": str(session.metadata.id),
         "name": session.metadata.name,
+        "summary": _summary_json(_latest_summary(session)),
         "timestamp": session.metadata.timestamp.isoformat(),
         "trace_id": session.metadata.trace_id,
-        "entries": [_entry(entry) for entry in session.entries if entry.message.role != "system"],
+        "entries": [_entry(entry) for entry in message_entries if entry.message.role != "system"],
         "system_prompt": next(
-            (entry.message.text for entry in session.entries if entry.message.role == "system"),
+            (entry.message.text for entry in message_entries if entry.message.role == "system"),
             "",
         ),
         "usage": usage_totals(entry.usage for entry in session.entries if entry.usage),
         "turns": await asyncio.to_thread(
             queries.session_turns,
-            list(dict.fromkeys(entry.trace_id for entry in session.entries if entry.trace_id)),
+            list(dict.fromkeys(entry.trace_id for entry in message_entries if entry.trace_id)),
         ),
     }
 
@@ -143,6 +148,16 @@ def _entry(entry: MessageEntry) -> dict[str, object]:
         "text": entry.message.text,
         "usage": asdict(entry.usage) if entry.usage is not None else None,
     }
+
+
+def _latest_summary(session: Session) -> SummaryEntry | None:
+    return next(
+        (entry for entry in reversed(session.entries) if isinstance(entry, SummaryEntry)), None
+    )
+
+
+def _summary_json(summary: SummaryEntry | None) -> dict[str, object] | None:
+    return None if summary is None else {"title": summary.title, "points": list(summary.points)}
 
 
 def _duration(entries: list[MessageEntry]) -> float | None:

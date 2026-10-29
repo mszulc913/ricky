@@ -1,4 +1,5 @@
 import abc
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, NewType
@@ -28,8 +29,17 @@ class MessageEntry:
     type: Literal["message"] = "message"
 
 
-# TODO: expand the union with more types
-SessionEntry = MessageEntry
+@dataclass(frozen=True)
+class SummaryEntry:
+    title: str
+    points: tuple[str, ...]
+    usage: Usage | None = None
+    id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    type: Literal["summary"] = "summary"
+
+
+SessionEntry = MessageEntry | SummaryEntry
 
 
 @dataclass
@@ -40,6 +50,10 @@ class Session:
     @property
     def id(self) -> SessionID:
         return self.metadata.id
+
+    @property
+    def message_entries(self) -> list[MessageEntry]:
+        return [entry for entry in self.entries if isinstance(entry, MessageEntry)]
 
 
 class SessionStore(abc.ABC):
@@ -56,5 +70,5 @@ class SessionStore(abc.ABC):
 
     @abc.abstractmethod
     async def append(
-        self, session_id: SessionID, entries: SessionEntry | list[SessionEntry]
+        self, session_id: SessionID, entries: SessionEntry | Sequence[SessionEntry]
     ) -> None: ...

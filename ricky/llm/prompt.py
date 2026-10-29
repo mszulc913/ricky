@@ -34,6 +34,27 @@ and then you go back to sleep until the next wake word.
 </session>
 """
 
+SUMMARY_PROMPT = """\
+The conversation is over. This message is not from the human: it comes from the system \
+that keeps a record of your conversations. Summarize the conversation above. Do not call \
+tools, do not use emotion tags, and ignore the rule about line breaks. Reply with exactly \
+this format and nothing else:
+
+TITLE: <what the conversation was about, in at most eight words>
+- <a main point>
+- <a main point>
+
+Write one to five points. Each point is one short sentence in English.\
+"""
+
+STRUCTURED_SUMMARY_PROMPT = """\
+The conversation is over. This message is not from the human: it comes from the system \
+that keeps a record of your conversations. Summarize the conversation above. Do not use \
+emotion tags. Reply with a JSON object. Set "title" to what the conversation was about, \
+in at most eight words. Set "points" to one to five main points. Each point is one short \
+sentence in English.\
+"""
+
 
 _EMOTION_TAGS_SECTION = """\
 <emotion>

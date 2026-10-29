@@ -20,6 +20,7 @@ from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
 from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
+from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tools import (
     ChangeSetting,
     CurrentTime,
@@ -29,8 +30,10 @@ from ricky.llm.tools import (
     WebFetch,
     WebSearch,
 )
+from ricky.llm.urls import UrlAllowlist
 from ricky.memory import Memory, Notes
 from ricky.robot import AudioDevice, MotionDevice
+from ricky.tasks import BackgroundTasks
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
@@ -78,6 +81,7 @@ def build_assistant(
     search: SearchEngine,
     voice_io: VoiceIO | None,
     alerts: Notifier,
+    tasks: BackgroundTasks,
     lines: AsyncIterable[str] | None = None,
 ) -> Assistant:
     if voice_io is None and lines is None:
@@ -91,6 +95,8 @@ def build_assistant(
         if voice_io is not None and config.tts.provider == "openrouter"
         else ()
     )
+    store = JsonlSessionStore(config.session_store.root)
+    urls = UrlAllowlist()
     context = AgentContext(
         sections=[
             StaticSection(SYSTEM_PROMPT),
@@ -99,14 +105,9 @@ def build_assistant(
             memory,
             notes,
         ],
-        storage=JsonlSessionStore(config.session_store.root),
-    )
-    agent = Agent(
-        completion,
-        context,
-        [
-            WebSearch(search, context.urls),
-            WebFetch(fetch, context.urls),
+        tools=[
+            WebSearch(search, urls),
+            WebFetch(fetch, urls),
             Weather(config_store.timezone),
             CurrentTime(config_store.timezone),
             ShowSettings(config_store),
@@ -115,6 +116,12 @@ def build_assistant(
             *notes.tools,
             Sleep(),
         ],
+        urls=urls,
+        storage=store,
+    )
+    agent = Agent(
+        completion,
+        context,
         max_iterations=config.llm.max_iterations,
         tool_timeout=config.llm.tool_timeout,
     )
@@ -125,6 +132,7 @@ def build_assistant(
         motion,
         config=config_store.conversation,
         alerts=alerts,
+        summarizer=SessionSummarizer(completion, store, tasks),
     )
     return Assistant(
         conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)

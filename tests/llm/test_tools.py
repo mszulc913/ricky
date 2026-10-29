@@ -16,12 +16,12 @@ from ricky.llm.tools import (
     ShowSettings,
     Sleep,
     ToolResult,
-    UrlAllowlist,
     Weather,
     WebFetch,
     WebSearch,
 )
 from ricky.llm.types import EndSession, PerformMove
+from ricky.llm.urls import UrlAllowlist
 from tests.fakes import FakePageFetcher, FakeSearchEngine
 from tests.helpers import build_config_store
 

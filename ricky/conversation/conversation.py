@@ -14,6 +14,7 @@ from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
+from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import EndSession, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
@@ -58,6 +59,7 @@ class Conversation:
         *,
         config: ConfigView[ConversationConfig],
         alerts: Notifier,
+        summarizer: SessionSummarizer,
     ) -> None:
         self._agent = agent
         self._context = context
@@ -65,6 +67,7 @@ class Conversation:
         self._motion = motion
         self._config = config
         self._alerts = alerts
+        self._summarizer = summarizer
         self._response: asyncio.Task[None] | None = None
         self._teardown: asyncio.Task[None] | None = None
         self._deadline: float | None = None
@@ -141,6 +144,10 @@ class Conversation:
                 )
                 if not done:
                     self.interrupt()
+                    # The cancelled turn still records what it said; closing before that
+                    # lands would start a new session from its partial reply.
+                    if self._teardown is not None:
+                        await asyncio.wait({self._teardown})
             else:
                 await self._close_session()
                 return
@@ -208,8 +215,10 @@ class Conversation:
             self._expiry.cancel()
         self._expiry = None
         self._motion.sleep()
-        await self._context.close_session()
+        closed = await self._context.close_session()
         self._deadline = None
+        if closed is not None:
+            self._summarizer.schedule(closed)
 
 
 def _log_failed_response(error: BaseException) -> None:
