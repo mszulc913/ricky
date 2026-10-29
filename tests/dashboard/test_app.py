@@ -1,5 +1,6 @@
 import json
 import shutil
+import signal
 import socket
 import subprocess
 from collections.abc import AsyncIterator
@@ -376,21 +377,23 @@ async def test_a_restart_with_the_dashboard_header_restarts_the_assistant(
 
 
 @pytest.mark.parametrize(
-    ("path", "action"),
+    ("path", "signum"),
     [
-        pytest.param("/api/system/sleep", "sleep_assistant", id="sleep"),
-        pytest.param("/api/system/wake", "wake_assistant", id="wake"),
+        pytest.param("/api/system/sleep", signal.SIGUSR2, id="sleep"),
+        pytest.param("/api/system/wake", signal.SIGUSR1, id="wake"),
     ],
 )
-async def test_sleep_and_wake_run_the_system_action(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, action: str
+async def test_sleep_and_wake_signal_the_assistant(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, signum: int
 ) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(system, action, lambda: calls.append(action))
+    signals: list[tuple[int, int]] = []
+    # The real assistant runs as a systemd service on the host.
+    monkeypatch.setattr(system, "_assistant_pid", lambda: 4321)
+    monkeypatch.setattr(system.os, "kill", lambda pid, received: signals.append((pid, received)))
 
     response = await client.post(path, headers={**signed_in(), "X-Dashboard": "1"})
 
-    assert (response.status, calls) == (204, [action])
+    assert (response.status, signals) == (204, [(4321, signum)])
 
 
 async def test_a_broken_settings_file_keeps_the_last_token(

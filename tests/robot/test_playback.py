@@ -58,6 +58,44 @@ def test_add_reports_when_the_new_audio_starts_playing() -> None:
     assert queued == pytest.approx(started + QUEUED, abs=TOLERANCE)
 
 
+def test_a_speaker_that_never_played_has_no_underrun() -> None:
+    clock = PlaybackClock(MARGIN)
+
+    underrun = clock.underrun()
+
+    assert underrun == 0.0
+
+
+def test_a_speaker_still_playing_has_no_underrun() -> None:
+    clock = PlaybackClock(MARGIN)
+    clock.add(QUEUED)
+
+    underrun = clock.underrun()
+
+    assert underrun == 0.0
+
+
+async def test_the_underrun_is_the_time_since_the_speaker_ran_dry() -> None:
+    clock = PlaybackClock(MARGIN)
+    clock.add(QUEUED)
+    await asyncio.sleep(2 * QUEUED)
+
+    underrun = clock.underrun()
+
+    assert underrun == pytest.approx(QUEUED, abs=TOLERANCE)
+
+
+async def test_a_cleared_speaker_has_no_underrun() -> None:
+    clock = PlaybackClock(MARGIN)
+    clock.add(QUEUED)
+    await asyncio.sleep(2 * QUEUED)
+    clock.clear()
+
+    underrun = clock.underrun()
+
+    assert underrun == 0.0
+
+
 async def test_clearing_the_speaker_skips_the_wait() -> None:
     clock = PlaybackClock(MARGIN)
     clock.add(QUEUED)

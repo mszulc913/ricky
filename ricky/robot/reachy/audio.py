@@ -19,6 +19,10 @@ _DOA_INTERVAL = 0.1
 # A healthy pipeline hands over a frame every FRAME_MILLISECONDS; a gap this long
 # means the microphone stalled and frame() will not return until it comes back.
 _STALL_WARNING_AFTER = 1.0
+# The SDK's AudioBase.GAP_RESET_NS, not imported because that module needs GStreamer:
+# audio pushed within this long of running dry is stamped right after the previous
+# push, in the past, where the mixer drops it as late.
+_CONTIGUOUS_GAP = 0.2
 
 
 class ReachyAudioDevice(AudioDevice):
@@ -61,8 +65,12 @@ class ReachyAudioDevice(AudioDevice):
         await asyncio.to_thread(self._drain)
 
     def _play(self, audio: Audio) -> int:
+        pcm = audio.pcm
+        if 0 < (underrun := self._playback.underrun()) <= _CONTIGUOUS_GAP:
+            silence = np.zeros(round(underrun * audio.sample_rate), dtype=np.float32)
+            pcm = np.concatenate([silence, pcm])
         started = self._playback.add(audio.duration)
-        self._mini.media.push_audio_sample(audio.pcm)
+        self._mini.media.push_audio_sample(pcm)
         return wall_clock_ns(started)
 
     def stop(self) -> None:

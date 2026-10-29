@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections import deque
 from collections.abc import Awaitable, Sequence
@@ -19,6 +20,8 @@ CAPTURE_RATE = 16_000
 PLAYBACK_RATE = 48_000
 QUEUED = 0.15
 TOLERANCE = 0.03
+SHORT_UNDERRUN = 0.1
+LONG_UNDERRUN = 0.3
 
 
 type DoaReading = tuple[float, bool] | None
@@ -36,6 +39,7 @@ class FakeMedia:
         self._playback_rate = playback_rate
         self._doa_readings = deque(doa_readings)
         self._samples = deque(samples) if samples is not None else None
+        self.pushed: list[np.ndarray] = []
 
     def get_input_audio_samplerate(self) -> int:
         return self._capture_rate
@@ -50,7 +54,7 @@ class FakeMedia:
         pass
 
     def push_audio_sample(self, pcm: np.ndarray) -> None:
-        pass
+        self.pushed.append(pcm)
 
     def get_audio_sample(self) -> np.ndarray | None:
         if self._samples is None:
@@ -120,6 +124,41 @@ async def test_played_audio_is_waited_on_for_its_duration_at_the_speaker_rate() 
     waited = await elapsed(device.wait_until_drained())
 
     assert waited == pytest.approx(QUEUED + PLAYBACK_MARGIN, abs=TOLERANCE)
+
+
+def speech(seconds: float) -> Audio:
+    pcm = np.full(round(seconds * PLAYBACK_RATE), 0.5, dtype=np.float32)
+    return Audio(pcm=pcm, sample_rate=PLAYBACK_RATE)
+
+
+async def test_audio_pushed_soon_after_the_speaker_ran_dry_is_led_by_silence_for_the_gap() -> None:
+    mini = FakeMini()
+    device = reachy_audio(mini)
+    first, second = speech(QUEUED), speech(QUEUED)
+    device.play(first)
+    await asyncio.sleep(QUEUED + SHORT_UNDERRUN)
+
+    device.play(second)
+
+    pushed = mini.media.pushed[1]
+    lead = len(pushed) - len(second.pcm)
+    assert lead / PLAYBACK_RATE == pytest.approx(SHORT_UNDERRUN, abs=TOLERANCE)
+    assert np.array_equal(pushed, np.concatenate([np.zeros(lead, np.float32), second.pcm]))
+
+
+@pytest.mark.parametrize("pause", [0.0, QUEUED + LONG_UNDERRUN])
+async def test_audio_pushed_while_playing_or_long_after_is_pushed_as_is(pause: float) -> None:
+    mini = FakeMini()
+    device = reachy_audio(mini)
+    first, second = speech(QUEUED), speech(QUEUED)
+    device.play(first)
+    await asyncio.sleep(pause)
+
+    device.play(second)
+
+    assert len(mini.media.pushed) == 2
+    assert np.array_equal(mini.media.pushed[0], first.pcm)
+    assert np.array_equal(mini.media.pushed[1], second.pcm)
 
 
 async def test_frames_between_two_reads_carry_the_same_reading() -> None:
