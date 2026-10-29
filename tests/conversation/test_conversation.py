@@ -15,9 +15,11 @@ from ricky.conversation import Conversation, ConversationState
 from ricky.conversation.render import Renderer
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
-from ricky.llm.context import AgentContext
+from ricky.llm.context import AgentContext, ClosedSession
 from ricky.llm.storage import JsonlSessionStore, SessionStore
+from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
+from ricky.llm.urls import UrlAllowlist
 from ricky.robot import Activity
 from tests.fakes import FakeCompletion, FakeMotionDevice, FakeNotifier
 from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
@@ -26,6 +28,10 @@ TIMEOUT = 0.05
 
 
 RECORDED_ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="recorded")])
+INTERRUPTED_MESSAGE = Message(
+    role="user",
+    content=[Text(content="The user interrupted you here; you did not finish speaking.")],
+)
 
 
 class FakeAgent(Agent):
@@ -86,6 +92,14 @@ class FakeRenderer(Renderer):
         self.calls.append("done")
 
 
+class RecordingSummarizer(SessionSummarizer):
+    def __init__(self) -> None:
+        self.sessions: list[ClosedSession] = []
+
+    def schedule(self, session: ClosedSession) -> None:
+        self.sessions.append(session)
+
+
 class StallingRenderer(Renderer):
     def __init__(self) -> None:
         self.first_event_received = asyncio.Event()
@@ -105,6 +119,7 @@ class Harness:
     motion: FakeMotionDevice
     notifier: FakeNotifier
     config_store: ConfigStore
+    summarizer: RecordingSummarizer
 
 
 def build(
@@ -116,13 +131,14 @@ def build(
     storage: SessionStore | None = None,
 ) -> Harness:
     agent = FakeAgent(turns)
-    context = AgentContext(sections=(), storage=storage)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=storage)
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
     notifier = FakeNotifier()
     config_store = build_config_store(
         conversation=ConversationConfig(timeout=timeout, turn_grace=grace)
     )
+    summarizer = RecordingSummarizer()
     conversation = Conversation(
         agent,
         context,
@@ -130,8 +146,11 @@ def build(
         motion,
         config=config_store.conversation,
         alerts=notifier,
+        summarizer=summarizer,
     )
-    return Harness(conversation, agent, context, renderer, motion, notifier, config_store)
+    return Harness(
+        conversation, agent, context, renderer, motion, notifier, config_store, summarizer
+    )
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -450,6 +469,88 @@ async def test_ended_session_turn_closes_session() -> None:
     assert harness.context.messages() == ()
 
 
+async def test_a_session_ended_by_the_agent_is_summarized(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    harness = build(turns=[[EndSession()]], storage=store)
+
+    harness.conversation.submit("go to sleep")
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+
+    [metadata] = await store.list_sessions()
+    assert harness.summarizer.sessions == [
+        ClosedSession(metadata.id, (RECORDED_ASSISTANT_MESSAGE,), ())
+    ]
+
+
+async def test_a_session_that_timed_out_is_summarized(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    harness = build(storage=store)
+
+    harness.conversation.wake()
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+
+    [metadata] = await store.list_sessions()
+    assert harness.summarizer.sessions == [
+        ClosedSession(metadata.id, (RECORDED_ASSISTANT_MESSAGE,), ())
+    ]
+
+
+async def test_a_session_without_storage_is_not_summarized() -> None:
+    harness = build()
+
+    harness.conversation.wake()
+    await harness.context.add_message(RECORDED_ASSISTANT_MESSAGE)
+    await harness.conversation.sleep()
+
+    assert harness.summarizer.sessions == []
+
+
+async def test_a_wake_without_messages_is_not_summarized(tmp_path: Path) -> None:
+    harness = build(storage=JsonlSessionStore(tmp_path))
+
+    harness.conversation.wake()
+    await harness.conversation.sleep()
+
+    assert harness.summarizer.sessions == []
+
+
+async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    completion = FakeCompletion([[TextDelta(content="Let me check"), TextDelta(content=".")]])
+    summarizer = RecordingSummarizer()
+    conversation = Conversation(
+        Agent(completion, context, max_iterations=1, tool_timeout=60.0),
+        context,
+        StallingRenderer(),
+        FakeMotionDevice(),
+        config=build_config_store(
+            conversation=ConversationConfig(timeout=TIMEOUT, turn_grace=TIMEOUT)
+        ).conversation,
+        alerts=FakeNotifier(),
+        summarizer=summarizer,
+    )
+
+    conversation.submit("will it rain?")
+    await until(lambda: conversation.state is ConversationState.IDLE)
+
+    [metadata] = await store.list_sessions()
+    assert summarizer.sessions == [
+        ClosedSession(
+            metadata.id,
+            (
+                Message(role="user", content=[Text(content="will it rain?")]),
+                Message(role="assistant", content=[Text(content="Let me check")]),
+                INTERRUPTED_MESSAGE,
+            ),
+            (),
+        )
+    ]
+    assert context.session_id is None
+
+
 async def test_a_turn_the_renderer_stopped_reading_is_closed() -> None:
     events = [TextDelta(content="one"), TextDelta(content="two")]
     harness = build(turns=[events], stop_after=1)
@@ -674,9 +775,9 @@ async def test_a_failed_turn_is_traced_as_an_error(
 async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
     otel: RecordedTelemetry,
 ) -> None:
-    context = AgentContext(sections=())
+    context = AgentContext(sections=(), urls=UrlAllowlist())
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
-    agent = Agent(completion, context, [], max_iterations=1, tool_timeout=60.0)
+    agent = Agent(completion, context, max_iterations=1, tool_timeout=60.0)
     renderer = StallingRenderer()
     conversation = Conversation(
         agent,
@@ -685,6 +786,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
         FakeMotionDevice(),
         config=build_config_store().conversation,
         alerts=FakeNotifier(),
+        summarizer=RecordingSummarizer(),
     )
 
     conversation.submit("hello")

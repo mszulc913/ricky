@@ -8,6 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from opentelemetry.trace import StatusCode
+from pydantic import BaseModel, ConfigDict
 
 from ricky.llm.completion import CompletionError, Reasoning, Request
 from ricky.llm.providers.openrouter import OpenRouterCompletion
@@ -25,6 +26,13 @@ from ricky.llm.types import (
     Usage,
 )
 from tests.helpers import RecordedTelemetry, spans_named
+
+
+class Forecast(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rain: bool
+
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -316,6 +324,32 @@ async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None
         "model": "test-model",
         "messages": [{"role": "user", "content": "hi"}],
         "stream": True,
+    }
+
+
+async def test_a_response_format_asks_for_its_json_schema(harness: Harness) -> None:
+    request = Request([USER_MESSAGE], response_format=Forecast)
+
+    await harness.collect(request)
+
+    assert harness.requests[0].payload == {
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": True,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "Forecast",
+                "strict": True,
+                "schema": {
+                    "additionalProperties": False,
+                    "properties": {"rain": {"title": "Rain", "type": "boolean"}},
+                    "required": ["rain"],
+                    "title": "Forecast",
+                    "type": "object",
+                },
+            },
+        },
     }
 
 

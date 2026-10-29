@@ -26,6 +26,7 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.llm.urls import UrlAllowlist
 from tests.fakes import FakeCompletion
 from tests.helpers import RecordedTelemetry, point_count, recorded_points, spans_named, until
 
@@ -94,11 +95,12 @@ def build(
     storage: SessionStore | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
-    context = AgentContext(sections=(), storage=storage)
+    context = AgentContext(
+        sections=(), tools=tools or [Move(["nod"]), Sleep()], urls=UrlAllowlist(), storage=storage
+    )
     agent = Agent(
         completion,
         context,
-        tools or [Move(["nod"]), Sleep()],
         max_iterations=max_iterations,
         tool_timeout=tool_timeout,
     )
@@ -151,7 +153,7 @@ async def test_every_answer_is_stored_with_the_usage_it_cost(tmp_path: Path) -> 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
 
-    assert [(entry.message, entry.usage) for entry in session.entries] == [
+    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (Message(role="assistant", content=[tool_call]), replace(USAGE, model="fake/model")),
         (
@@ -174,7 +176,7 @@ async def test_an_answer_the_provider_never_priced_is_stored_without_usage(tmp_p
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
 
-    assert [(entry.message, entry.usage) for entry in session.entries] == [
+    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (Message(role="assistant", content=[Text(content="hi")]), None),
     ]
@@ -191,7 +193,7 @@ async def test_every_answer_is_stored_with_the_model_that_wrote_it(tmp_path: Pat
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
-    assert [(entry.message, entry.usage) for entry in session.entries] == [
+    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (
             Message(role="assistant", content=[Text(content="hi")]),
@@ -213,7 +215,7 @@ async def test_an_interrupted_answer_is_stored_with_its_model(tmp_path: Path) ->
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
-    assert [(entry.message, entry.usage) for entry in session.entries] == [
+    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (
             Message(role="assistant", content=[Text(content="hi ")]),
@@ -482,6 +484,25 @@ async def test_closing_the_turn_mid_answer_records_what_was_already_said() -> No
     assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[Text(content="hi ")]),
+        INTERRUPTED_MESSAGE,
+    )
+
+
+async def test_closing_the_turn_mid_tool_calls_answers_the_calls_already_made() -> None:
+    nod = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    sleep = ToolCall(name="sleep", id="call-2", arguments="{}")
+    harness = build([[nod, sleep]])
+    events = harness.agent.turn("hello")
+
+    assert await anext(events) == nod
+    await events.aclose()
+
+    assert harness.context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[nod]),
+        Message(
+            role="tool", content=[Text(content="Interrupted by the user.")], tool_call_id="call-1"
+        ),
         INTERRUPTED_MESSAGE,
     )
 

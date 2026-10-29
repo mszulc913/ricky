@@ -7,6 +7,7 @@ from typing import Self
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
+from pydantic import BaseModel
 
 from ricky.llm import metrics
 from ricky.llm.tools import Tool
@@ -60,6 +61,7 @@ class Request:
     tools: Sequence[Tool] = ()
     tool_choice: ToolChoice = "auto"
     reasoning: Reasoning | None = None
+    response_format: type[BaseModel] | None = None
 
 
 class CompletionStream:
@@ -200,6 +202,12 @@ class Completion(ABC):
 
     def stream(self, request: Request) -> CompletionStream:
         return CompletionStream(self._complete(request), model=self._model)
+
+    async def complete(self, request: Request) -> tuple[Message, Usage | None]:
+        async with self.stream(request) as stream:
+            async for _event in stream:
+                pass
+        return stream.message, stream.usage
 
     async def aclose(self) -> None:  # noqa: B027
         pass

@@ -6,6 +6,7 @@ from ricky.llm.storage.base import (
     SessionID,
     SessionMetadata,
     SessionStore,
+    SummaryEntry,
 )
 from ricky.llm.storage.jsonl import JsonlSessionStore
 
@@ -18,4 +19,5 @@ __all__ = [
     "SessionID",
     "SessionMetadata",
     "SessionStore",
+    "SummaryEntry",
 ]

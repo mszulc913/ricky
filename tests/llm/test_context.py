@@ -1,13 +1,14 @@
-import json
 from pathlib import Path
 
 import pytest
 from opentelemetry import trace
 
-from ricky.llm.context import AgentContext, UrlAllowlist
+from ricky.llm.context import AgentContext, ClosedSession
 from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
+from ricky.llm.tools import Sleep
 from ricky.llm.types import Message, Role, Text, Usage
+from ricky.llm.urls import UrlAllowlist
 
 USAGE = Usage(
     prompt_tokens=120,
@@ -34,7 +35,9 @@ line breaks: keep your whole answer on one line, however many sentences it has.
 
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     persona_path.write_text(persona, encoding="utf-8")
-    return AgentContext(sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)])
+    return AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
+    )
 
 
 class FailingOnceSection:
@@ -67,7 +70,8 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
         sections=[
             StaticSection(SYSTEM_PROMPT),
             EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")),
-        ]
+        ],
+        urls=UrlAllowlist(),
     )
 
     await context.add_message(USER_MESSAGE)
@@ -79,7 +83,9 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
 
 
 async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())])
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())], urls=UrlAllowlist()
+    )
 
     await context.add_message(USER_MESSAGE)
 
@@ -88,7 +94,8 @@ async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
 
 async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), FileSection(tmp_path / "RICKY.md")]
+        sections=[StaticSection(SYSTEM_PROMPT), FileSection(tmp_path / "RICKY.md")],
+        urls=UrlAllowlist(),
     )
 
     await context.add_message(USER_MESSAGE)
@@ -109,7 +116,9 @@ async def test_a_persona_path_that_is_a_directory_leaves_the_system_prompt_alone
 ) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.mkdir()
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)])
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
+    )
 
     await context.add_message(USER_MESSAGE)
 
@@ -119,7 +128,9 @@ async def test_a_persona_path_that_is_a_directory_leaves_the_system_prompt_alone
 async def test_a_persona_that_is_not_utf8_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_bytes(b"\xff")
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)])
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
+    )
 
     await context.add_message(USER_MESSAGE)
 
@@ -129,7 +140,7 @@ async def test_a_persona_that_is_not_utf8_leaves_the_system_prompt_alone(tmp_pat
 async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
-    context = AgentContext(sections=[FileSection(persona_path)])
+    context = AgentContext(sections=[FileSection(persona_path)], urls=UrlAllowlist())
 
     await context.add_message(USER_MESSAGE)
 
@@ -155,7 +166,7 @@ async def test_the_persona_is_read_at_the_start_of_each_session(tmp_path: Path) 
 
 
 async def test_the_system_prompt_heads_the_transcript() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)])
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
@@ -168,7 +179,7 @@ async def test_the_system_prompt_heads_the_transcript() -> None:
 
 
 async def test_an_empty_prompt_sends_no_system_message() -> None:
-    context = AgentContext(sections=())
+    context = AgentContext(sections=(), urls=UrlAllowlist())
 
     await context.add_message(USER_MESSAGE)
 
@@ -176,7 +187,7 @@ async def test_an_empty_prompt_sends_no_system_message() -> None:
 
 
 async def test_messages_are_a_snapshot_the_next_append_does_not_touch() -> None:
-    context = AgentContext(sections=())
+    context = AgentContext(sections=(), urls=UrlAllowlist())
     await context.add_message(USER_MESSAGE)
 
     snapshot = context.messages()
@@ -190,7 +201,7 @@ async def test_messages_are_a_snapshot_the_next_append_does_not_touch() -> None:
 
 
 async def test_closing_the_session_drops_the_transcript() -> None:
-    context = AgentContext(sections=())
+    context = AgentContext(sections=(), urls=UrlAllowlist())
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
 
@@ -199,8 +210,42 @@ async def test_closing_the_session_drops_the_transcript() -> None:
     assert context.messages() == ()
 
 
+async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    tools = (Sleep(),)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], tools=tools, urls=UrlAllowlist(), storage=store
+    )
+    await context.add_message(USER_MESSAGE)
+    await context.add_message(ASSISTANT_MESSAGE)
+
+    closed = await context.close_session()
+
+    [metadata] = await store.list_sessions()
+    assert closed == ClosedSession(
+        metadata.id, (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE), tools
+    )
+
+
+async def test_closing_an_unstored_session_returns_nothing() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    await context.add_message(USER_MESSAGE)
+
+    closed = await context.close_session()
+
+    assert closed is None
+
+
+async def test_closing_without_an_open_session_returns_nothing(tmp_path: Path) -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=JsonlSessionStore(tmp_path))
+
+    closed = await context.close_session()
+
+    assert closed is None
+
+
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)])
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
     await context.add_message(USER_MESSAGE)
     await context.close_session()
 
@@ -210,13 +255,14 @@ async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
 
 
 async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
-    context = AgentContext(sections=())
+    urls = UrlAllowlist()
+    context = AgentContext(sections=(), urls=urls)
 
     await context.add_message(
         Message(role="user", content=[Text(content="see https://example.com/page")])
     )
 
-    assert context.urls.allows("https://example.com/page") is True
+    assert urls.allows("https://example.com/page") is True
 
 
 @pytest.mark.parametrize(
@@ -224,103 +270,60 @@ async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
     ["system", "developer", "assistant"],
 )
 async def test_a_url_the_model_wrote_itself_stays_unfetchable(role: Role) -> None:
-    context = AgentContext(sections=())
+    urls = UrlAllowlist()
+    context = AgentContext(sections=(), urls=urls)
 
     await context.add_message(
         Message(role=role, content=[Text(content="see https://example.com/page")])
     )
 
-    assert context.urls.allows("https://example.com/page") is False
+    assert urls.allows("https://example.com/page") is False
 
 
 async def test_a_url_in_a_tool_result_stays_unfetchable() -> None:
-    context = AgentContext(sections=())
+    urls = UrlAllowlist()
+    context = AgentContext(sections=(), urls=urls)
 
     await context.add_message(
         Message(role="tool", content=[Text(content="see https://example.com/page")])
     )
 
-    assert context.urls.allows("https://example.com/page") is False
-
-
-def test_urls_are_read_out_of_json() -> None:
-    allowlist = UrlAllowlist()
-    content = json.dumps(
-        {"results": [{"url": "https://example.com/a"}, {"url": "https://example.com/b"}]}
-    )
-
-    allowlist.add_content(content)
-
-    assert allowlist.allows("https://example.com/a") is True
-    assert allowlist.allows("https://example.com/b") is True
-
-
-@pytest.mark.parametrize(
-    ("content", "url"),
-    [
-        pytest.param("go to https://example.com/page.", "https://example.com/page", id="full-stop"),
-        pytest.param("(see https://example.com/page)", "https://example.com/page", id="brackets"),
-        pytest.param("<https://example.com/page>", "https://example.com/page", id="angle-quoted"),
-        pytest.param("https://example.com/page?a=1", "https://example.com/page?a=1", id="query"),
-        pytest.param("https://example.com/a/", "https://example.com/a/", id="trailing-slash"),
-    ],
-)
-def test_a_url_is_trimmed_of_the_text_around_it(content: str, url: str) -> None:
-    allowlist = UrlAllowlist()
-
-    allowlist.add_content(content)
-
-    assert allowlist.allows(url) is True
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        pytest.param("https://example.com/page?ref=tracker", id="extra-query-parameter"),
-        pytest.param("https://example.com/page#section", id="appended-fragment"),
-        pytest.param("https://example.com/page/", id="trailing-slash"),
-        pytest.param("https://example.com/PAGE", id="case-change"),
-        pytest.param("https://attacker.example.com/page", id="different-host"),
-    ],
-)
-def test_the_allowlist_rejects_near_misses(url: str) -> None:
-    allowlist = UrlAllowlist()
-    allowlist.add_content("https://example.com/page")
-
-    assert allowlist.allows(url) is False
+    assert urls.allows("https://example.com/page") is False
 
 
 async def test_closing_the_session_forgets_the_urls_it_allowed() -> None:
-    context = AgentContext(sections=())
+    urls = UrlAllowlist()
+    context = AgentContext(sections=(), urls=urls)
     await context.add_message(USER_MESSAGE_WITH_URL)
 
     await context.close_session()
 
-    assert context.urls.allows("https://example.com/page") is False
+    assert urls.allows("https://example.com/page") is False
 
 
 async def test_the_allowlist_the_tools_hold_survives_the_session_it_was_cleared_in() -> None:
-    context = AgentContext(sections=())
-    allowlist = context.urls
+    urls = UrlAllowlist()
+    context = AgentContext(sections=(), urls=urls)
 
     await context.close_session()
     await context.add_message(USER_MESSAGE_WITH_URL)
 
-    assert allowlist is context.urls
-    assert allowlist.allows("https://example.com/page") is True
+    assert urls.allows("https://example.com/page") is True
 
 
 async def test_nothing_is_stored_before_the_first_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
 
-    AgentContext(sections=(), storage=store)
+    AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
     assert await store.list_sessions() == []
 
 
 async def test_the_stored_session_records_the_current_trace_id(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], storage=store)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+    )
 
     with trace.get_tracer(__name__).start_as_current_span("turn") as span:
         await context.add_message(USER_MESSAGE)
@@ -331,7 +334,7 @@ async def test_the_stored_session_records_the_current_trace_id(tmp_path: Path) -
 
 async def test_every_stored_message_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
     tracer = trace.get_tracer(__name__)
 
     with tracer.start_as_current_span("turn") as first:
@@ -342,7 +345,7 @@ async def test_every_stored_message_records_the_trace_it_was_added_in(tmp_path: 
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
-    assert [entry.trace_id for entry in session.entries] == [
+    assert [entry.trace_id for entry in session.message_entries] == [
         f"{first.get_span_context().trace_id:032x}",
         f"{second.get_span_context().trace_id:032x}",
         None,
@@ -351,7 +354,7 @@ async def test_every_stored_message_records_the_trace_it_was_added_in(tmp_path: 
 
 async def test_the_stored_session_is_named_after_the_first_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
@@ -364,7 +367,7 @@ async def test_the_stored_session_is_named_after_the_first_message(tmp_path: Pat
 
 async def test_a_long_first_message_is_cut_down_to_a_name(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
     await context.add_message(Message(role="user", content=[Text(content="w" * 150)]))
 
@@ -376,7 +379,7 @@ async def test_a_long_first_message_is_cut_down_to_a_name(tmp_path: Path) -> Non
 
 async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
@@ -384,19 +387,21 @@ async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
 
-    assert [entry.message for entry in session.entries] == [USER_MESSAGE, ASSISTANT_MESSAGE]
+    assert [entry.message for entry in session.message_entries] == [USER_MESSAGE, ASSISTANT_MESSAGE]
 
 
 async def test_the_system_prompt_is_stored_before_the_first_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], storage=store)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+    )
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE)
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
-    assert [entry.message for entry in session.entries] == [
+    assert [entry.message for entry in session.message_entries] == [
         SYSTEM_MESSAGE,
         USER_MESSAGE,
         ASSISTANT_MESSAGE,
@@ -405,7 +410,7 @@ async def test_the_system_prompt_is_stored_before_the_first_message(tmp_path: Pa
 
 async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
     await context.add_message(USER_MESSAGE)
     await context.add_message(ASSISTANT_MESSAGE, USAGE)
@@ -413,7 +418,7 @@ async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
 
-    assert [(entry.message, entry.usage) for entry in session.entries] == [
+    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (ASSISTANT_MESSAGE, USAGE),
     ]
@@ -421,7 +426,7 @@ async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
 
 async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
     await context.add_message(USER_MESSAGE)
 
     await context.close_session()
@@ -429,7 +434,7 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
 
     sessions = [await store.get_session(metadata.id) for metadata in await store.list_sessions()]
 
-    assert [[entry.message for entry in session.entries] for session in sessions] == [
+    assert [[entry.message for entry in session.message_entries] for session in sessions] == [
         [USER_MESSAGE],
         [ASSISTANT_MESSAGE],
     ]
@@ -437,7 +442,7 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
 
 async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=[FailingOnceSection()], storage=store)
+    context = AgentContext(sections=[FailingOnceSection()], urls=UrlAllowlist(), storage=store)
     with pytest.raises(OSError, match="disk unavailable"):
         await context.add_message(USER_MESSAGE)
 
@@ -446,4 +451,4 @@ async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
-    assert [entry.message for entry in session.entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
+    assert [entry.message for entry in session.message_entries] == [SYSTEM_MESSAGE, USER_MESSAGE]

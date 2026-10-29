@@ -1,47 +1,44 @@
-import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from opentelemetry import trace
 
 from ricky.llm.prompt import PromptSection
 from ricky.llm.storage import MessageEntry, SessionID, SessionStore
+from ricky.llm.tools import Tool
 from ricky.llm.types import Message, Text, Usage
+from ricky.llm.urls import UrlAllowlist
 
-_URL = re.compile(r"""https?://[^\s"'<>)\]},]+""")
-_TRAILING_PUNCTUATION = ".;:!?"
 _NAME_LENGTH = 100
 
 
-class UrlAllowlist:
-    def __init__(self) -> None:
-        self._urls: set[str] = set()
-
-    def add_content(self, content: str) -> None:
-        self._urls.update(url.rstrip(_TRAILING_PUNCTUATION) for url in _URL.findall(content))
-
-    def allows(self, url: str) -> bool:
-        return url in self._urls
-
-    def clear(self) -> None:
-        self._urls.clear()
+@dataclass(frozen=True)
+class ClosedSession:
+    id: SessionID
+    messages: tuple[Message, ...]
+    tools: tuple[Tool, ...]
 
 
 class AgentContext:
     def __init__(
         self,
         sections: Sequence[PromptSection],
+        tools: Sequence[Tool] = (),
+        *,
+        urls: UrlAllowlist,
         storage: SessionStore | None = None,
     ) -> None:
         self._sections = tuple(sections)
+        self._tools = tuple(tools)
         self._session_store = storage
         self._session_id: SessionID | None = None
         self._is_active_session = False
         self._messages: list[Message] = []
-        self._urls = UrlAllowlist()
+        self._urls = urls
 
     @property
-    def urls(self) -> UrlAllowlist:
-        return self._urls
+    def tools(self) -> tuple[Tool, ...]:
+        return self._tools
 
     @property
     def session_id(self) -> SessionID | None:
@@ -61,11 +58,17 @@ class AgentContext:
         if message.role == "user":
             self._urls.add_content(message.text)
 
-    async def close_session(self) -> None:
+    async def close_session(self) -> ClosedSession | None:
+        closed = (
+            None
+            if self._session_id is None
+            else ClosedSession(self._session_id, tuple(self._messages), self._tools)
+        )
         self._is_active_session = False
         self._session_id = None
         self._messages = []
         self._urls.clear()
+        return closed
 
     async def _start_session(self, first: Message) -> None:
         prompt = await _compose_prompt(self._sections)

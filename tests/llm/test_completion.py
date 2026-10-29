@@ -12,7 +12,7 @@ from ricky.llm.completion import (
     Request,
     RetryableCompletionError,
 )
-from ricky.llm.types import Event, TextDelta, Usage, UsageEvent
+from ricky.llm.types import Event, Message, Text, TextDelta, Usage, UsageEvent
 from tests.fakes import FakeCompletion
 from tests.helpers import RecordedTelemetry, point_count, recorded_points, spans_named
 
@@ -243,3 +243,19 @@ async def test_a_streamed_chat_operation_records_its_metrics(otel: RecordedTelem
         ("gen_ai.client.operation.time_to_first_chunk", frozenset(base.items()), 1),
         ("ricky.llm.cost", frozenset(base.items()), 0.25),
     }
+
+
+async def test_complete_returns_the_whole_message_and_its_usage() -> None:
+    completion = chat_completion("chat/model")
+
+    message, usage = await completion.complete(Request(messages=()))
+
+    assert message == Message(role="assistant", content=[Text(content="hibye")])
+    assert usage == Usage(
+        prompt_tokens=11,
+        cache_write_tokens=2,
+        cache_read_tokens=5,
+        completion_tokens=7,
+        cost=0.25,
+        model="chat/model",
+    )

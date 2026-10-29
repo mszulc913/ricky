@@ -15,6 +15,7 @@ from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
@@ -25,6 +26,8 @@ from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels
 
 logger = get_logger()
+
+_TASK_DRAIN_TIMEOUT = 10.0
 
 
 async def serve(
@@ -41,16 +44,19 @@ async def serve(
         motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
         alerts = Alerts(audio_device, config_store.alerts)
+        completion = await stack.enter_async_context(_build_completion(config_store))
+        tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
         assistant = build_assistant(
             config_store=config_store,
-            completion=await stack.enter_async_context(_build_completion(config_store)),
+            completion=completion,
             fetch=_build_fetch(config_store),
             motion=motion_device,
             search=_build_search(config_store),
             voice_io=await _build_voice_io(stack, config_store, audio_device),
             lines=None if lines is None else lines(),
             alerts=alerts,
+            tasks=tasks,
         )
         alerts.online()
         stack.enter_context(_control_signals(assistant))

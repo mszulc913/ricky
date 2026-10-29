@@ -6,6 +6,7 @@ import pytest
 from ricky.llm.context import AgentContext
 from ricky.llm.tools import ToolResult
 from ricky.llm.types import Message, Text
+from ricky.llm.urls import UrlAllowlist
 from ricky.memory import Memory, MemoryRefusedError
 
 
@@ -242,7 +243,7 @@ async def test_a_failed_write_of_the_memory_is_reported_to_the_model(
 async def test_an_edit_shows_in_the_next_session_and_not_the_current_one(tmp_path: Path) -> None:
     memory = Memory(tmp_path, max_length=100)
     [tool] = memory.tools
-    context = AgentContext(sections=[memory])
+    context = AgentContext(sections=[memory], urls=UrlAllowlist())
     hello = Message(role="user", content=[Text(content="hello")])
     empty_prompt = await memory.render()
     await context.add_message(hello)

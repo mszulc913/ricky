@@ -673,7 +673,7 @@ async function conversations() {
     ? data.sessions
         .map(
           (session) => `<button class="session-item" data-id="${esc(session.id)}" aria-selected="${state.session === session.id}">
-            <span class="session-title"><span class="session-mark"></span><strong>${esc(session.name)}</strong>${session.live ? '<span class="live">live</span>' : ""}</span>
+            <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.live ? '<span class="live">live</span>' : ""}</span>
             <small>${esc(date(session.timestamp))} / ${num(session.turns)} turns / ${Math.round(session.duration || 0)}s / ${num(session.tokens)} tok</small>
           </button>`,
         )
@@ -765,10 +765,11 @@ function renderSession(session) {
     return "";
   });
   return `<div class="detail-head">
-      <div class="detail-title"><h2>${esc(session.name)}</h2><span class="mono muted">${esc(session.id)}</span></div>
+      <div class="detail-title"><h2>${esc(session.summary?.title || session.name)}</h2>${session.summary ? `<p>${esc(session.name)}</p>` : ""}<span class="mono muted">${esc(session.id)}</span></div>
       <a class="action" href="/api/conversations/${encodeURIComponent(session.id)}/export">export .jsonl</a>
     </div>
     <div class="stats-grid">${stats.map(([key, value]) => `<div class="stat-cell"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
+    ${session.summary ? `<ul class="summary-points">${session.summary.points.map((point) => `<li>${esc(point)}</li>`).join("")}</ul>` : ""}
     <div class="filters"><span class="muted">show</span>
       <button type="button" data-filter="showTimings" aria-pressed="${state.showTimings}">timings</button>
       <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>

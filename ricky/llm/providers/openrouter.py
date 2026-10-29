@@ -189,6 +189,15 @@ def _build_payload(model: str, request: Request) -> dict[str, JsonValue]:
     if request.tools:
         payload["tools"] = _convert_tools(request.tools)
         payload["tool_choice"] = request.tool_choice
+    if request.response_format is not None:
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": request.response_format.__name__,
+                "strict": True,
+                "schema": request.response_format.model_json_schema(),
+            },
+        }
     if request.reasoning is not None:
         payload["reasoning"] = _reasoning_params(request.reasoning)
     return payload

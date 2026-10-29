@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import ValidationError
 
-from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionID
+from ricky.llm.storage import EntryID, JsonlSessionStore, MessageEntry, SessionID, SummaryEntry
 from ricky.llm.types import Image, Message, Text, Thinking, ToolCall, Usage
 
 TIMESTAMP = datetime(2026, 9, 12, 10, 30, tzinfo=UTC)
@@ -186,29 +186,60 @@ async def test_usage_round_trips(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     metadata = await store.create_session("errands")
 
-    await store.append(
-        metadata.id,
-        [
-            MessageEntry(message=USER_MESSAGE),
-            MessageEntry(message=ASSISTANT_MESSAGE, usage=USAGE),
-        ],
-    )
+    question = MessageEntry(message=USER_MESSAGE)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE, usage=USAGE)
 
-    entries = (await store.get_session(metadata.id)).entries
+    await store.append(metadata.id, [question, answer])
 
-    assert [(entry.message, entry.usage) for entry in entries] == [
-        (USER_MESSAGE, None),
-        (ASSISTANT_MESSAGE, USAGE),
-    ]
+    assert (await store.get_session(metadata.id)).entries == [question, answer]
+
+
+async def test_a_summary_is_written_as_its_own_line(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    summary = SummaryEntry(title="Errands", points=("Buy milk.",), usage=USAGE, timestamp=TIMESTAMP)
+
+    await store.append(metadata.id, summary)
+
+    [entry] = jsonl_records(tmp_path / f"{metadata.id}.jsonl")[1:]
+    assert entry == {
+        "type": "summary",
+        "id": str(summary.id),
+        "timestamp": "2026-09-12T10:30:00Z",
+        "title": "Errands",
+        "points": ["Buy milk."],
+        "usage": {
+            "prompt_tokens": 120,
+            "cache_write_tokens": 30,
+            "cache_read_tokens": 80,
+            "completion_tokens": 17,
+            "cost": 0.9,
+            "model": "test/model",
+        },
+    }
+
+
+async def test_a_summary_reads_back_after_the_messages(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    message = MessageEntry(message=USER_MESSAGE)
+    summary = SummaryEntry(title="Errands", points=("Buy milk.", "Call mom."), usage=USAGE)
+    await store.append(metadata.id, [message, summary])
+
+    session = await store.get_session(metadata.id)
+
+    assert session.entries == [message, summary]
+    assert session.message_entries == [message]
 
 
 async def test_a_session_written_before_usage_was_stored_still_reads(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     metadata = await store.create_session("errands")
+    entry_id = EntryID(uuid4())
     line = json.dumps(
         {
             "type": "message",
-            "id": str(uuid4()),
+            "id": str(entry_id),
             "timestamp": TIMESTAMP.isoformat(),
             "message": {
                 "role": "user",
@@ -220,10 +251,9 @@ async def test_a_session_written_before_usage_was_stored_still_reads(tmp_path: P
     with (tmp_path / f"{metadata.id}.jsonl").open("a", encoding="utf-8") as file:
         file.write(line + "\n")
 
-    [stored_entry] = (await store.get_session(metadata.id)).entries
+    entries = (await store.get_session(metadata.id)).entries
 
-    assert stored_entry.message == USER_MESSAGE
-    assert stored_entry.usage is None
+    assert entries == [MessageEntry(message=USER_MESSAGE, id=entry_id, timestamp=TIMESTAMP)]
 
 
 async def test_a_stored_message_is_given_an_id_and_a_timestamp(tmp_path: Path) -> None:
@@ -259,28 +289,25 @@ async def test_appending_a_list_writes_every_message(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     metadata = await store.create_session("errands")
 
-    await store.append(
-        metadata.id,
-        [MessageEntry(message=USER_MESSAGE), MessageEntry(message=ASSISTANT_MESSAGE)],
-    )
+    question = MessageEntry(message=USER_MESSAGE)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE)
 
-    [first_entry, second_entry] = (await store.get_session(metadata.id)).entries
+    await store.append(metadata.id, [question, answer])
 
-    assert first_entry.message == USER_MESSAGE
-    assert second_entry.message == ASSISTANT_MESSAGE
+    assert (await store.get_session(metadata.id)).entries == [question, answer]
 
 
 async def test_appends_accumulate_across_calls(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     metadata = await store.create_session("errands")
 
-    await store.append(metadata.id, MessageEntry(message=USER_MESSAGE))
-    await store.append(metadata.id, MessageEntry(message=ASSISTANT_MESSAGE))
+    question = MessageEntry(message=USER_MESSAGE)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE)
 
-    [first_entry, second_entry] = (await store.get_session(metadata.id)).entries
+    await store.append(metadata.id, question)
+    await store.append(metadata.id, answer)
 
-    assert first_entry.message == USER_MESSAGE
-    assert second_entry.message == ASSISTANT_MESSAGE
+    assert (await store.get_session(metadata.id)).entries == [question, answer]
 
 
 async def test_every_block_round_trips(tmp_path: Path) -> None:
@@ -302,11 +329,11 @@ async def test_every_block_round_trips(tmp_path: Path) -> None:
         ],
     )
 
-    await store.append(metadata.id, MessageEntry(message=message))
+    entry = MessageEntry(message=message)
 
-    [stored_entry] = (await store.get_session(metadata.id)).entries
+    await store.append(metadata.id, entry)
 
-    assert stored_entry.message == message
+    assert (await store.get_session(metadata.id)).entries == [entry]
 
 
 async def test_an_unknown_block_type_is_refused(tmp_path: Path) -> None:
@@ -336,24 +363,23 @@ async def test_a_tool_message_keeps_its_call_id(tmp_path: Path) -> None:
     metadata = await store.create_session("errands")
     message = Message(role="tool", content=[Text(content="done")], tool_call_id="call-1")
 
-    await store.append(metadata.id, MessageEntry(message=message))
+    entry = MessageEntry(message=message)
 
-    [stored_entry] = (await store.get_session(metadata.id)).entries
+    await store.append(metadata.id, entry)
 
-    assert stored_entry.message == message
+    assert (await store.get_session(metadata.id)).entries == [entry]
 
 
 async def test_a_reopened_store_reads_what_the_previous_one_wrote(tmp_path: Path) -> None:
     first = JsonlSessionStore(tmp_path)
     metadata = await first.create_session("errands")
-    await first.append(metadata.id, MessageEntry(message=USER_MESSAGE))
+    entry = MessageEntry(message=USER_MESSAGE)
+    await first.append(metadata.id, entry)
 
     session = await JsonlSessionStore(tmp_path).get_session(metadata.id)
 
-    [stored_entry] = session.entries
-
     assert session.metadata == metadata
-    assert stored_entry.message == USER_MESSAGE
+    assert session.entries == [entry]
 
 
 async def test_sessions_keep_separate_transcripts(tmp_path: Path) -> None:
@@ -361,17 +387,14 @@ async def test_sessions_keep_separate_transcripts(tmp_path: Path) -> None:
     errands = await store.create_session("errands")
     notes = await store.create_session("notes")
 
-    await store.append(errands.id, MessageEntry(message=USER_MESSAGE))
-    await store.append(notes.id, MessageEntry(message=ASSISTANT_MESSAGE))
+    question = MessageEntry(message=USER_MESSAGE)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE)
 
-    errands_session = await store.get_session(errands.id)
-    notes_session = await store.get_session(notes.id)
+    await store.append(errands.id, question)
+    await store.append(notes.id, answer)
 
-    [errands_entry] = errands_session.entries
-    [notes_entry] = notes_session.entries
-
-    assert errands_entry.message == USER_MESSAGE
-    assert notes_entry.message == ASSISTANT_MESSAGE
+    assert (await store.get_session(errands.id)).entries == [question]
+    assert (await store.get_session(notes.id)).entries == [answer]
 
 
 async def test_appending_to_an_unknown_session_is_refused(tmp_path: Path) -> None:

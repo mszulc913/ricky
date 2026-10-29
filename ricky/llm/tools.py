@@ -19,8 +19,8 @@ from ricky.config import (
 from ricky.integrations.meteo_gate import MeteoGate, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
-from ricky.llm.context import UrlAllowlist
 from ricky.llm.types import Effect, EndSession, PerformMove
+from ricky.llm.urls import UrlAllowlist
 
 # A fetched page stays in the conversation history for every later turn, so one huge
 # page must not eat the context budget. ≈1K tokens.

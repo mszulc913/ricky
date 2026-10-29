@@ -24,14 +24,13 @@ class Agent:
         self,
         completion: Completion,
         context: AgentContext,
-        tools: Sequence[Tool],
         *,
         max_iterations: int,
         tool_timeout: float,
     ) -> None:
         self._completion = completion
         self._context = context
-        self._tools = {tool.name: tool for tool in tools}
+        self._tools = {tool.name: tool for tool in context.tools}
         self._max_iterations = max_iterations
         self._tool_timeout = tool_timeout
 
@@ -41,7 +40,7 @@ class Agent:
         for remaining in reversed(range(self._max_iterations)):
             request = Request(
                 self._context.messages(),
-                tools=list(self._tools.values()),
+                tools=self._context.tools,
                 tool_choice="auto" if remaining else "none",
             )
             async with self._completion.stream(request) as stream:
@@ -52,6 +51,11 @@ class Agent:
                 # GeneratorExit when it was parked on a yield and the consumer closed it.
                 except (asyncio.CancelledError, GeneratorExit):
                     await self._context.add_message(stream.message, stream.usage)
+                    for block in stream.message.content:
+                        if isinstance(block, ToolCall):
+                            await self._context.add_message(
+                                _tool_message(block, _INTERRUPTED_TOOL_RESULT)
+                            )
                     await self._context.add_message(
                         Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
                     )
