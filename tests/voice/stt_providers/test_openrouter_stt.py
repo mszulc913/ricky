@@ -1,6 +1,4 @@
 import base64
-import io
-import wave
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -15,14 +13,12 @@ from structlog.testing import capture_logs
 from ricky.robot import AudioFrame
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
+from ricky.voice.wav import wav_bytes
 from tests.helpers import RecordedTelemetry, spans_named
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 SAMPLE_RATE = 16000
-
-# 0.5 * 32767 = 16383.5, and the int16 cast truncates toward zero
-HALF_SCALE = 16383
 
 
 def frame(*samples: float, sample_rate: int = SAMPLE_RATE) -> AudioFrame:
@@ -70,22 +66,6 @@ def dropped_connection() -> Reply:
 class Recorded:
     payload: dict[str, Any]
     headers: dict[str, str]
-
-
-@dataclass(frozen=True)
-class Decoded:
-    channels: int
-    sample_width: int
-    rate: int
-    samples: np.ndarray
-
-
-def decode_sent_audio(recorded: Recorded) -> Decoded:
-    raw = base64.b64decode(recorded.payload["input_audio"]["data"])
-    with wave.open(io.BytesIO(raw)) as wav_file:
-        params = wav_file.getparams()
-        samples = np.frombuffer(wav_file.readframes(params.nframes), dtype="<i2")
-    return Decoded(params.nchannels, params.sampwidth, params.framerate, samples)
 
 
 class Harness:
@@ -153,17 +133,18 @@ async def test_a_transcription_is_traced(harness: Harness, otel: RecordedTelemet
     assert span.status.status_code is StatusCode.UNSET
 
 
-async def test_audio_is_sent_as_mono_16khz_16bit_wav(harness: Harness) -> None:
-    await harness.transcribe([frame(0.0, 0.5, -0.5, 1.0, -1.0)])
+async def test_the_audio_is_sent_as_a_base64_wav(harness: Harness) -> None:
+    frames = [frame(0.0, 0.5), frame(-0.5, 1.0)]
+
+    await harness.transcribe(frames)
 
     recorded = harness.requests[0]
     assert recorded.payload["model"] == "test-model"
-    assert recorded.payload["input_audio"]["format"] == "wav"
+    assert recorded.payload["input_audio"] == {
+        "data": base64.b64encode(wav_bytes(frames)).decode("ascii"),
+        "format": "wav",
+    }
     assert recorded.headers["Authorization"] == "Bearer test-key"
-
-    audio = decode_sent_audio(recorded)
-    assert (audio.channels, audio.sample_width, audio.rate) == (1, 2, SAMPLE_RATE)
-    assert audio.samples.tolist() == [0, HALF_SCALE, -HALF_SCALE, 32767, -32767]
 
 
 @pytest.mark.parametrize(
@@ -182,27 +163,32 @@ async def test_the_language_hint_is_sent_only_when_set(
     assert {key: payload[key] for key in payload.keys() - {"model", "input_audio"}} == expected
 
 
-async def test_frames_are_concatenated_in_order(harness: Harness) -> None:
-    await harness.transcribe([frame(0.0, 0.5), frame(-0.5, 1.0)])
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        pytest.param(
+            {"text": "hello", "language": "ru", "usage": {"cost": 0.0004, "seconds": 1.5}},
+            {"language": "ru", "cost": 0.0004, "seconds": 1.5},
+            id="reported",
+        ),
+        pytest.param(
+            {"text": "hello"},
+            {"language": None, "cost": None, "seconds": None},
+            id="not-reported",
+        ),
+    ],
+)
+async def test_the_detected_language_and_usage_are_logged(
+    harness: Harness, reply: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    harness.replies = [body(reply)]
 
-    audio = decode_sent_audio(harness.requests[0])
+    with capture_logs() as logs:
+        await harness.transcribe([frame(0.5)])
 
-    assert audio.samples.tolist() == [0, HALF_SCALE, -HALF_SCALE, 32767]
-
-
-async def test_wav_rate_follows_the_frame_rate(harness: Harness) -> None:
-    await harness.transcribe([frame(0.5, sample_rate=8000)])
-
-    audio = decode_sent_audio(harness.requests[0])
-
-    assert audio.rate == 8000
-
-
-async def test_frames_with_mixed_rates_are_rejected(harness: Harness) -> None:
-    with pytest.raises(ValueError, match="mixed sample rates"):
-        await harness.transcribe([frame(0.5), frame(0.5, sample_rate=8000)])
-
-    assert harness.requests == []
+    assert [log for log in logs if log["event"] == "openrouter transcription"] == [
+        {"event": "openrouter transcription", "log_level": "info", **expected}
+    ]
 
 
 async def test_no_frames_skip_the_request(harness: Harness) -> None:

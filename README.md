@@ -88,9 +88,19 @@ See [docs/text-to-speech.md](docs/text-to-speech.md) to choose a provider and a 
 
 ## Dashboard
 
-The dashboard shows the wait to first sound, conversations, memory, machine health, and settings.
+The dashboard shows the wait to first sound, conversations, recordings, memory, machine health, and settings.
 The System tab samples CPU, memory, and temperature every 30 s and keeps the last
 24 hours in memory. Start it on the robot with `uv run ricky dashboard`.
+
+The Recordings tab plays the newest 200 utterances that the speech-to-text model transcribed,
+with their transcripts. Use it to find out why ricky misheard you. ricky records nothing until you set
+`stt.recordings.enabled` to true. With the `transcript` wake engine, it also keeps the
+utterances that it heard outside a conversation. It does not keep an utterance when the
+transcription fails. ricky writes a WAV and a JSON file for each recording to
+`$XDG_DATA_HOME/ricky/recordings`. When the recordings use more than
+`stt.recordings.max_megabytes`, ricky deletes the oldest. It always keeps the newest recording.
+In the Conversations tab, `play` next to a spoken message plays its recording, and `open`
+shows it in the Recordings tab.
 
 The first start writes a token to `settings.json`, and
 `ricky dashboard --show-token` prints it. Open `https://<robot-ip>:8080` from the

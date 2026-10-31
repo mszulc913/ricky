@@ -1,14 +1,13 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from opentelemetry import trace
-
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import PromptSection
 from ricky.llm.storage import HistoryEntry, MessageEntry, SessionID, SessionStore
 from ricky.llm.tools import Tool
 from ricky.llm.types import Message, Text, Usage
 from ricky.llm.urls import UrlAllowlist
+from ricky.tracing import current_trace_id
 
 _NAME_LENGTH = 100
 
@@ -53,7 +52,7 @@ class AgentContext:
         if not self._is_active_session:
             await self._start_session(message)
 
-        await self._record(MessageEntry(message=message, usage=usage, trace_id=_current_trace_id()))
+        await self._record(MessageEntry(message=message, usage=usage, trace_id=current_trace_id()))
 
         # Tool results can echo what the model wrote (notes, errors); the web tools fill the
         # allowlist themselves.
@@ -79,7 +78,7 @@ class AgentContext:
         if self._session_store is not None:
             session_id = (
                 await self._session_store.create_session(
-                    _session_name(first), trace_id=_current_trace_id()
+                    _session_name(first), trace_id=current_trace_id()
                 )
             ).id
 
@@ -88,19 +87,14 @@ class AgentContext:
         self._messages = []
         if prompt:
             system = Message(role="system", content=[Text(content=prompt)])
-            await self._record(MessageEntry(message=system, trace_id=_current_trace_id()))
+            await self._record(MessageEntry(message=system, trace_id=current_trace_id()))
         if history is not None:
-            await self._record(HistoryEntry(message=history, trace_id=_current_trace_id()))
+            await self._record(HistoryEntry(message=history, trace_id=current_trace_id()))
 
     async def _record(self, entry: MessageEntry | HistoryEntry) -> None:
         self._messages.append(entry.message)
         if self._session_id is not None and self._session_store is not None:
             await self._session_store.append(self._session_id, entry)
-
-
-def _current_trace_id() -> str | None:
-    context = trace.get_current_span().get_span_context()
-    return trace.format_trace_id(context.trace_id) if context.is_valid else None
 
 
 def _session_name(message: Message) -> str:

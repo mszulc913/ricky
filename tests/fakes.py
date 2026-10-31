@@ -17,7 +17,7 @@ from ricky.llm.types import Event
 from ricky.remote import RemoteError
 from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
 from ricky.voice.segmenter import HeardFrame, Utterance
-from ricky.voice.stt import SpeechToText
+from ricky.voice.stt import SpeechToTextProvider
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
 from ricky.voice.wake.detector import Wake, WakeDetector
@@ -145,7 +145,7 @@ class FakeMotionDevice(MotionDevice):
         self.activity_changes.append(("stop", activity))
 
 
-class FakeSpeechToText(SpeechToText):
+class FakeSpeechToText(SpeechToTextProvider):
     def __init__(self, transcripts: Sequence[str | Exception] = ()) -> None:
         super().__init__(model="fake", provider="fake", max_retries=0, backoff=0.0)
         self._transcripts = deque(transcripts)

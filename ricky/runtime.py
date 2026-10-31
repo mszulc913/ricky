@@ -19,6 +19,7 @@ from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
+from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import VAD, SileroVAD
@@ -160,9 +161,10 @@ def _build_completion(config_store: ConfigStore) -> Completion:
 
 def _build_stt(config_store: ConfigStore) -> SpeechToText:
     config = config_store.current
-    return OpenRouterSpeechToText(
+    provider = OpenRouterSpeechToText(
         config.api.key, config.stt.model, language=config.stt.language, base_url=config.api.url
     )
+    return RecordingSpeechToText(provider, config_store.stt)
 
 
 def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:

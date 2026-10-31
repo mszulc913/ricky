@@ -21,6 +21,29 @@ class RetryableTranscriptionError(TranscriptionError): ...
 
 
 class SpeechToText(ABC):
+    @abstractmethod
+    async def transcribe(self, frames: Sequence[AudioFrame]) -> str: ...
+
+    async def transcribe_or_none(self, frames: Sequence[AudioFrame]) -> str | None:
+        try:
+            text = await self.transcribe(frames)
+        except TranscriptionError:
+            logger.exception("transcription failed")
+            return None
+        logger.info("transcribed", content=text, duration=sum(frame.duration for frame in frames))
+        return text
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:  # noqa: B027
+        pass
+
+
+class SpeechToTextProvider(SpeechToText):
     def __init__(
         self, *, model: str, provider: str, max_retries: int = 2, backoff: float = 1.0
     ) -> None:
@@ -53,24 +76,6 @@ class SpeechToText(ABC):
             except TranscriptionError as e:
                 fail_span(span, e)
                 raise
-
-    async def transcribe_or_none(self, frames: Sequence[AudioFrame]) -> str | None:
-        try:
-            text = await self.transcribe(frames)
-        except TranscriptionError:
-            logger.exception("transcription failed")
-            return None
-        logger.info("transcribed", content=text, duration=sum(frame.duration for frame in frames))
-        return text
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *_exc_info: object) -> None:
-        await self.aclose()
-
-    async def aclose(self) -> None:  # noqa: B027
-        pass
 
     @abstractmethod
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str: ...

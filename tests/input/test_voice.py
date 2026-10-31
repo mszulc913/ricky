@@ -3,16 +3,19 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import ANY
 
 import pytest
-from opentelemetry.trace import SpanKind, StatusCode
+from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 
-from ricky.config import SttConfig
+from ricky.config import RecordingsConfig, SttConfig
 from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
+from ricky.recordings import RecordingStore
 from ricky.robot import AudioFrame, Doa
 from ricky.voice.stt import TranscriptionError
+from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
@@ -671,6 +674,50 @@ async def test_each_utterance_is_its_own_trace(otel: RecordedTelemetry) -> None:
         ("first", first.context),
         ("second", second.context),
     ]
+
+
+@pytest.mark.parametrize(
+    ("state", "transcript"),
+    [
+        pytest.param(ConversationState.LISTENING, "and the weather?", id="awake"),
+        pytest.param(ConversationState.IDLE, "hey ricky what time is it?", id="wake-sentence"),
+    ],
+)
+async def test_a_recording_shares_the_trace_of_its_submission(
+    otel: RecordedTelemetry, tmp_path: Path, state: ConversationState, transcript: str
+) -> None:
+    config_store = build_config_store(
+        stt=SttConfig(
+            preroll_seconds=PREROLL,
+            silence_seconds=SILENCE,
+            barge_in_seconds=BARGE_IN,
+            max_utterance_seconds=MAX_UTTERANCE,
+            recordings=RecordingsConfig(enabled=True, root=tmp_path),
+        ),
+    )
+    stt = RecordingSpeechToText(FakeSpeechToText([transcript]), config_store.stt)
+    conversation = FakeConversation(state)
+    voice = VoiceInput(
+        FakeAudioDevice([speech_frame()] * 3),
+        FakeVoiceActivityDetector(),
+        stt,
+        FakeMotionDevice(),
+        conversation,
+        wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
+        wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
+        config=config_store.stt,
+    )
+
+    async with stt:
+        await run_until(voice, lambda: len(conversation.submissions) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    [recording] = RecordingStore(tmp_path, max_bytes=1_000_000).recent(limit=10)
+    assert conversation.submissions == [(transcript, utterance.context)]
+    assert (recording.transcript, recording.trace_id) == (
+        transcript,
+        format_trace_id(utterance.context.trace_id),
+    )
 
 
 async def test_a_barge_in_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:

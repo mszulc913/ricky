@@ -20,6 +20,9 @@ from ricky.dashboard.auth import rotate_token, session_cookie, valid_session
 from ricky.dashboard.pages import PAGES, login, page
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
+from ricky.recordings import RecordingStore
+from tests.fakes import speech_frame
+from tests.helpers import build_recording
 
 TOKEN = "dashboard-token"
 VITALS = next(item for item in PAGES if item.name == "vitals")
@@ -387,6 +390,44 @@ async def test_a_stored_conversation_is_listed_shown_and_exported(
         f'attachment; filename="{path.name}"',
         path.read_bytes(),
     )
+
+
+async def test_a_saved_recording_is_listed_shown_and_played(
+    client: TestClient, store: ConfigStore
+) -> None:
+    root = store.current.stt.recordings.root
+    saved = build_recording()
+    RecordingStore(root, max_bytes=1_000_000).save(saved, [speech_frame()])
+
+    listed = await client.get("/api/recordings", headers=signed_in())
+    shown = await client.get(f"/api/recordings/{saved.id}", headers=signed_in())
+    played = await client.get(f"/api/recordings/{saved.id}/audio", headers=signed_in())
+
+    assert (listed.status, await listed.json()) == (
+        200,
+        {"enabled": False, "recordings": [saved.model_dump(mode="json")]},
+    )
+    assert (shown.status, await shown.json()) == (200, saved.model_dump(mode="json"))
+    assert (played.status, played.headers["Content-Type"], await played.read()) == (
+        200,
+        "audio/wav",
+        (root / f"{saved.id}.wav").read_bytes(),
+    )
+
+
+@pytest.mark.parametrize("identifier", [build_recording().id, "..%2Fsettings"])
+@pytest.mark.parametrize("suffix", ["", "/audio"])
+async def test_an_unknown_or_invalid_recording_is_not_found(
+    client: TestClient, store: ConfigStore, identifier: str, suffix: str
+) -> None:
+    root = store.current.stt.recordings.root
+    root.mkdir(parents=True)
+    (root.parent / "settings.wav").write_bytes(b"RIFF")
+    (root.parent / "settings.json").write_text(build_recording().model_dump_json())
+
+    response = await client.get(f"/api/recordings/{identifier}{suffix}", headers=signed_in())
+
+    assert (response.status, await response.json()) == (404, {"error": "recording not found"})
 
 
 async def test_the_memory_is_served(client: TestClient, store: ConfigStore) -> None:

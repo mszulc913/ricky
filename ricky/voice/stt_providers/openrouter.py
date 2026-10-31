@@ -1,23 +1,25 @@
 import base64
-import io
-import wave
 from collections.abc import Sequence
 
 import aiohttp
-import numpy as np
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
-from ricky.robot import Audio, AudioFrame
-from ricky.voice.stt import RetryableTranscriptionError, SpeechToText, TranscriptionError
+from ricky.robot import AudioFrame
+from ricky.voice.stt import (
+    RetryableTranscriptionError,
+    SpeechToTextProvider,
+    TranscriptionError,
+)
+from ricky.voice.wav import wav_bytes
 
 logger = get_logger()
 
 _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 
-class OpenRouterSpeechToText(SpeechToText):
+class OpenRouterSpeechToText(SpeechToTextProvider):
     def __init__(
         self,
         api_key: str,
@@ -46,7 +48,9 @@ class OpenRouterSpeechToText(SpeechToText):
         )
 
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
-        payload = _build_payload(self._model, self._language, _encode_audio(frames))
+        payload = _build_payload(
+            self._model, self._language, base64.b64encode(wav_bytes(frames)).decode("ascii")
+        )
         try:
             async with self._session.post("audio/transcriptions", json=payload) as response:
                 if response.status != 200:
@@ -64,12 +68,13 @@ class OpenRouterSpeechToText(SpeechToText):
         except ValidationError as e:
             raise TranscriptionError(f"unexpected response body: {body!r}") from e
 
-        if transcription.usage is not None:
-            logger.info(
-                "openrouter transcription usage",
-                cost=transcription.usage.cost,
-                seconds=transcription.usage.seconds,
-            )
+        usage = transcription.usage or _WireUsage()
+        logger.info(
+            "openrouter transcription",
+            language=transcription.language,
+            cost=usage.cost,
+            seconds=usage.seconds,
+        )
         return transcription.text
 
     async def aclose(self) -> None:
@@ -83,6 +88,7 @@ class _WireUsage(BaseModel):
 
 class _WireTranscription(BaseModel):
     text: str = ""
+    language: str | None = None
     usage: _WireUsage | None = None
 
 
@@ -94,26 +100,3 @@ def _build_payload(model: str, language: str, audio_b64: str) -> dict[str, JsonV
     if language:
         payload["language"] = language
     return payload
-
-
-def _encode_audio(frames: Sequence[AudioFrame]) -> str:
-    return base64.b64encode(_encode_wav(frames)).decode("ascii")
-
-
-def _encode_wav(frames: Sequence[AudioFrame]) -> bytes:
-    audio = _join(frames)
-    samples = (np.clip(audio.pcm, -1.0, 1.0) * 32767.0).astype("<i2")
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(1)
-        wav_file.setsampwidth(2)
-        wav_file.setframerate(audio.sample_rate)
-        wav_file.writeframes(samples.tobytes())
-    return buffer.getvalue()
-
-
-def _join(frames: Sequence[AudioFrame]) -> Audio:
-    rates = {frame.sample_rate for frame in frames}
-    if len(rates) > 1:
-        raise ValueError(f"frames with mixed sample rates: {sorted(rates)}")
-    return Audio(pcm=np.concatenate([frame.pcm for frame in frames]), sample_rate=rates.pop())

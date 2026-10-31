@@ -86,6 +86,10 @@ def _memory_root() -> Path:
     return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "memory"
 
 
+def _recordings_root() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "recordings"
+
+
 def _persona_path() -> Path:
     return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "RICKY.md"
 
@@ -155,6 +159,36 @@ class LlmConfig(_Model):
     )
 
 
+class RecordingsConfig(_Model):
+    enabled: bool = Field(
+        default=False,
+        description=(
+            "Keep the audio of every utterance the speech-to-text model transcribes, "
+            "with its transcript, for the dashboard to play back."
+        ),
+    )
+    max_megabytes: float = Field(
+        default=100.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Megabytes of disk space the recordings may use. "
+            "When they use more, ricky deletes the oldest."
+        ),
+    )
+    root: Annotated[Path, Detected()] = Field(
+        default_factory=_recordings_root,
+        description=(
+            "Directory where recordings are stored. Defaults to "
+            "$XDG_DATA_HOME/ricky/recordings, or ~/.local/share/ricky/recordings when unset."
+        ),
+    )
+
+    @property
+    def max_bytes(self) -> int:
+        return round(self.max_megabytes * 1_000_000)
+
+
 class SttConfig(_Model):
     model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
         default="",
@@ -207,6 +241,10 @@ class SttConfig(_Model):
         default=30.0,
         gt=0,
         description="Maximum length of one utterance in seconds.",
+    )
+    recordings: RecordingsConfig = Field(
+        default_factory=RecordingsConfig,
+        description="Settings that keep transcribed utterances for the dashboard.",
     )
 
     @model_validator(mode="after")

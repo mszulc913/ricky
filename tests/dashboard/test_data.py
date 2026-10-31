@@ -16,7 +16,7 @@ from ricky.llm.storage import (
 )
 from ricky.llm.types import Message, Text, Usage
 from ricky.span_store import Span, SpanStore
-from tests.helpers import write_session_header
+from tests.helpers import RECORDING_STARTED_AT, build_recording, write_session_header
 
 SYSTEM = Message(role="system", content=[Text(content="You are Ricky.")])
 
@@ -255,6 +255,7 @@ async def test_a_session_detail_contains_the_transcript() -> None:
             "total": 120,
         },
         "turns": [],
+        "recording_ids": {},
     }
 
 
@@ -314,6 +315,7 @@ async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None
             "total": 240,
         },
         "turns": [],
+        "recording_ids": {},
     }
 
 
@@ -386,6 +388,30 @@ async def test_a_session_detail_lists_the_turns_of_its_traces_once() -> None:
             "speech_seconds": None,
         }
     ]
+
+
+async def test_a_session_detail_links_its_traces_to_their_recordings() -> None:
+    config = Config()
+    start = datetime.now(UTC)
+    metadata = await stored_session(
+        config,
+        [
+            MessageEntry(message=USER, timestamp=start, trace_id="b" * 32),
+            MessageEntry(message=ASSISTANT, timestamp=start, trace_id="b" * 32),
+            MessageEntry(message=USER, timestamp=start, trace_id="c" * 32),
+        ],
+    )
+    root = config.stt.recordings.root
+    root.mkdir(parents=True)
+    heard = build_recording(RECORDING_STARTED_AT, trace_id="b" * 32)
+    other = build_recording(RECORDING_STARTED_AT, trace_id="d" * 32)
+    for saved in (heard, other):
+        (root / f"{saved.id}.json").write_text(saved.model_dump_json())
+
+    detail = await data.session_detail(config, str(metadata.id))
+
+    assert detail is not None
+    assert detail["recording_ids"] == {"b" * 32: heard.id}
 
 
 async def test_an_unknown_session_is_not_found() -> None:

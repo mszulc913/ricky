@@ -526,6 +526,10 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"tts.pause_seconds": "inf"},
         {"tts.pause_seconds": "nan"},
         {"stt.max_utterance_seconds": 0},
+        {"stt.recordings.max_megabytes": 0},
+        {"stt.recordings.max_megabytes": -1},
+        {"stt.recordings.max_megabytes": "inf"},
+        {"stt.recordings.max_megabytes": "nan"},
     ],
 )
 def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
@@ -681,6 +685,9 @@ def test_config_options_lists_every_setting() -> None:
         "stt.silence_seconds",
         "stt.barge_in_seconds",
         "stt.max_utterance_seconds",
+        "stt.recordings.enabled",
+        "stt.recordings.max_megabytes",
+        "stt.recordings.root",
         "tts.provider",
         "tts.piper.voice",
         "tts.piper.threads",
@@ -870,12 +877,14 @@ def test_the_options_resolved_from_this_machine_are_marked_detected(
 
     assert [option.path for option in config_options() if option.detected] == [
         "timezone",
+        "stt.recordings.root",
         "session_store.root",
         "persona.path",
         "memory.root",
     ]
     assert by_path["timezone"].annotation is ZoneInfo
     assert by_path["timezone"].default == ZoneInfo("Asia/Tokyo")
+    assert by_path["stt.recordings.root"].default == tmp_path / "ricky" / "recordings"
     assert by_path["session_store.root"].default == tmp_path / "ricky" / "sessions"
     assert by_path["memory.root"].default == tmp_path / "ricky" / "memory"
 

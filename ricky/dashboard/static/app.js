@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, recording: null, playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -739,13 +739,14 @@ function renderSession(session) {
   );
   const used = new Set();
   const turns = new Map((session.turns || []).map((item) => [item.trace_id, item]));
+  const recordingIds = session.recording_ids || {};
   const measured = new Set();
   const messages = session.entries.map((entry) => {
     const turn = turns.get(entry.trace_id) || null;
     if (entry.role === "user") {
-      const first = turn && !measured.has(entry.trace_id);
+      const first = !measured.has(entry.trace_id);
       if (first) measured.add(entry.trace_id);
-      return renderUserMessage(entry, first ? turn : null);
+      return renderUserMessage(entry, first ? turn : null, first ? recordingIds[entry.trace_id] : null);
     }
     if (entry.role === "assistant") {
       const calls = entry.blocks.filter((block) => block.type === "tool_call");
@@ -809,9 +810,15 @@ function messageShell(entry, body, roleClass, letter, label, meta = "") {
   </article>`;
 }
 
-function renderUserMessage(entry, turn) {
+function renderUserMessage(entry, turn, recordingId) {
   const meta = turn ? userMeta(turn) : "";
-  return messageShell(entry, `<p>${esc(entry.text)}</p>${meta}`, "user", "U", "You");
+  const controls = recordingId ? recordingControls(recordingId) : "";
+  return messageShell(entry, `<p>${esc(entry.text)}</p>${meta}`, "user", "U", "You", controls);
+}
+
+function recordingControls(recordingId) {
+  const active = state.playing === recordingId;
+  return `<button type="button" class="chip play" data-recording-id="${esc(recordingId)}" aria-pressed="${active}">${active ? "stop" : "play"}</button><a class="chip" href="/recordings#${encodeURIComponent(recordingId)}">open</a>`;
 }
 
 function userMeta(turn) {
@@ -891,6 +898,97 @@ function renderToolResult(entry) {
     </div>
   </article>`;
 }
+const player = new Audio();
+
+function togglePlayback(recordingId) {
+  if (state.playing === recordingId && !player.paused) {
+    player.pause();
+    state.playing = null;
+  } else {
+    player.src = `/api/recordings/${encodeURIComponent(recordingId)}/audio`;
+    player.play().catch(() => {
+      if (state.playing !== recordingId) return;
+      state.playing = null;
+      markPlaying();
+    });
+    state.playing = recordingId;
+  }
+  markPlaying();
+}
+
+function markPlaying() {
+  document.querySelectorAll("[data-recording-id]").forEach((button) => {
+    const active = button.dataset.recordingId === state.playing;
+    button.setAttribute("aria-pressed", String(active));
+    button.textContent = active ? "stop" : "play";
+  });
+}
+
+player.addEventListener("ended", () => {
+  state.playing = null;
+  markPlaying();
+});
+
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-recording-id]") : null;
+  if (button) togglePlayback(button.dataset.recordingId);
+});
+
+async function recordings() {
+  const data = await get("/api/recordings");
+  const list = document.getElementById("recording-list");
+  const listed = data.recordings;
+  const notice = data.enabled
+    ? ""
+    : `<div class="empty">Recording is off. Set stt.recordings.enabled to true to keep what the speech-to-text model hears.</div>`;
+  const rows = listed
+    .map(
+      (item) => `<button class="session-item" data-id="${esc(item.id)}" aria-selected="${state.recording === item.id}">
+        <span class="session-title"><span class="session-mark"></span><strong>${esc(item.transcript || "(empty transcript)")}</strong></span>
+        <small>${esc(moment(item.started_at))} / ${num(item.duration, 1)} s</small>
+      </button>`,
+    )
+    .join("");
+  updateView(list, notice + (rows || `<div class="empty">Nothing recorded yet.</div>`));
+  list.querySelectorAll("button[data-id]").forEach((button) => {
+    button.addEventListener("click", () => {
+      history.replaceState(null, "", `#${encodeURIComponent(button.dataset.id)}`);
+      showRecording(button.dataset.id);
+    });
+  });
+  if (state.recording) return;
+  const initial = decodeURIComponent(location.hash.slice(1)) || listed[0]?.id;
+  if (initial) await showRecording(initial);
+}
+
+async function showRecording(recordingId) {
+  state.recording = recordingId;
+  document.querySelectorAll("#recording-list button[data-id]").forEach((button) => {
+    button.setAttribute("aria-selected", String(button.dataset.id === recordingId));
+  });
+  const recording = await get(`/api/recordings/${encodeURIComponent(recordingId)}`).catch(() => null);
+  if (state.recording !== recordingId) return;
+  document.getElementById("recording-detail").innerHTML = recording
+    ? renderRecording(recording)
+    : `<div class="empty">Recording not found.</div>`;
+}
+
+function renderRecording(recording) {
+  const audio = `/api/recordings/${encodeURIComponent(recording.id)}/audio`;
+  const stats = [
+    ["Started", moment(recording.started_at)],
+    ["Duration", `${num(recording.duration, 2)} s`],
+  ];
+  return `<div class="detail-head">
+      <div class="detail-title"><h2>${esc(recording.transcript || "(empty transcript)")}</h2><span class="mono muted">${esc(recording.trace_id ? `trace ${recording.trace_id}` : recording.id)}</span></div>
+      <a class="action" href="${audio}" download="${esc(recording.id)}.wav">download .wav</a>
+    </div>
+    <div class="stats-grid">${stats.map(([key, value]) => `<div class="stat-cell"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
+    <div class="recording-body">
+      <audio class="recording-audio" controls preload="metadata" src="${audio}"></audio>
+    </div>`;
+}
+
 async function memory() {
   const data = await get("/api/memory");
   const root = document.getElementById("memory");
@@ -1222,7 +1320,7 @@ function renderErrorChip(logs) {
   ].filter(Boolean).join(" / ");
 }
 
-const renderers = { vitals, conversations, memory, system, config };
+const renderers = { vitals, conversations, recordings, memory, system, config };
 const render = renderers[page];
 
 if (render) {

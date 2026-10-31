@@ -51,6 +51,24 @@ PAGES = (
         ),
     ),
     Page(
+        name="recordings",
+        title="Recordings",
+        subtitle="What I heard, and what I made of it.",
+        icon=(
+            '<rect x="9" y="3" width="6" height="11" rx="3"/>'
+            '<path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>'
+        ),
+        body=(
+            '<div class="two-col">'
+            '<div class="list-pane">'
+            '<div class="session-list" id="recording-list"></div>'
+            "</div>"
+            '<div class="detail" id="recording-detail">'
+            '<div class="empty">Select a recording.</div></div>'
+            "</div>"
+        ),
+    ),
+    Page(
         name="memory",
         title="Memory",
         subtitle="Pinned lines are in my head on every turn. Notes I look up when they matter.",

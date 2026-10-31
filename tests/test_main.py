@@ -417,6 +417,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "silence_seconds": 1.0,
             "barge_in_seconds": 0.3,
             "max_utterance_seconds": 30.0,
+            "recordings": {"enabled": False, "max_megabytes": 100.0},
         },
         "tts": {
             "provider": "openrouter",

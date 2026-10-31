@@ -2284,3 +2284,26 @@ nav,
 }
 
 
+
+.recording-body {
+  padding: 18px;
+}
+
+.recording-audio {
+  width: 100%;
+}
+
+button.chip {
+  background: transparent;
+  cursor: pointer;
+}
+
+button.chip[aria-pressed="true"],
+a.chip:hover,
+button.chip:hover {
+  color: var(--text);
+}
+
+a.chip {
+  text-decoration: none;
+}

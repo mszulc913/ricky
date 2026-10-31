@@ -39,6 +39,7 @@ from ricky.config import (
 )
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
+from ricky.recordings import Recording
 
 POLL_LIMIT = 2000
 POLL_INTERVAL = 0.001
@@ -159,3 +160,14 @@ async def until(predicate: Callable[[], bool]) -> None:
 WAKE_DATA = Path(__file__).parent / "voice" / "wake" / "data"
 MELSPECTROGRAM_MODEL = WAKE_DATA / "melspectrogram.onnx"
 EMBEDDING_MODEL = WAKE_DATA / "embedding_model.onnx"
+
+
+RECORDING_STARTED_AT = datetime(2026, 10, 31, 15, 30, 12, 345678, tzinfo=UTC)
+
+
+def build_recording(
+    started_at: datetime = RECORDING_STARTED_AT, *, trace_id: str | None = "a" * 32
+) -> Recording:
+    return Recording.heard(
+        started_at=started_at, duration=0.064, transcript="and the weather?", trace_id=trace_id
+    )
