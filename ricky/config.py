@@ -705,6 +705,18 @@ def dashboard_dir() -> Path:
     return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "dashboard"
 
 
+LOG_BACKUPS = 3
+
+
+def log_path(service: str) -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "logs" / f"{service}.jsonl"
+
+
+def log_paths(service: str) -> list[Path]:
+    path = log_path(service)
+    return [path, *(Path(f"{path}.{index}") for index in range(1, LOG_BACKUPS + 1))]
+
+
 def check_config(config: Config, *, voice: bool) -> None:
     dump = config.model_dump(mode="json")
     missing = [

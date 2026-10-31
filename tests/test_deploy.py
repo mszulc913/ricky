@@ -180,7 +180,6 @@ def test_deploy_installs_both_services(project_root: Path) -> None:
         "root",
     )
     assert host.runs == [
-        (["usermod", "-aG", "systemd-journal", "pollen"], "root", None),
         (["systemctl", "daemon-reload"], "root", None),
         (["systemctl", "enable", "ricky", "ricky-dashboard"], "root", None),
         SETTINGS_DIRECTORIES,

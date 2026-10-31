@@ -3,6 +3,13 @@ from html import escape
 
 from ricky.config import Config
 
+LEVEL_FILTERS = (("all", "all"), ("warn", "warn+"), ("error", "errors"))
+_LEVEL_BUTTONS = "".join(
+    f'<button type="button" data-levels="{value}" '
+    f'aria-pressed="{str(value == "all").lower()}">{label}</button>'
+    for value, label in LEVEL_FILTERS
+)
+
 
 @dataclass(frozen=True)
 class Page:
@@ -65,6 +72,9 @@ PAGES = (
             '<div class="panel-tools">'
             '<label class="search"><input id="log-search" type="search" '
             'placeholder="Filter log lines"></label>'
+            '<div class="range" id="log-levels" role="group" aria-label="Log severity">'
+            f"{_LEVEL_BUTTONS}"
+            "</div>"
             '<button class="action" id="refresh-logs" type="button">refresh logs</button>'
             "</div>"
         ),
@@ -124,6 +134,11 @@ def page(config: Config, current: Page, *, host: str) -> str:
         for link in PAGES
     )
     name_value = escape(config.dashboard.robot_name)
+    error_chip = (
+        '<a class="error-chip" id="error-chip" href="/system?levels=warn#logs" hidden></a>'
+        if current.name == "vitals"
+        else ""
+    )
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -147,6 +162,7 @@ def page(config: Config, current: Page, *, host: str) -> str:
       <div class="crumbs"><span>{name_value}</span><span>/</span>
         <strong>{escape(current.title)}</strong></div>
       <div class="toolbar">
+        {error_chip}
         <span class="refresh-state" id="refresh-state" hidden>
           <span class="spinner"></span>refreshing</span>
         <span class="updated">updated every 10 s</span>

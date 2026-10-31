@@ -13,6 +13,7 @@ from structlog.testing import capture_logs
 
 from ricky.config import Config, ConfigStore, open_config_store, settings_path
 from ricky.dashboard import app as dashboard_app
+from ricky.dashboard import logs as dashboard_logs
 from ricky.dashboard import system
 from ricky.dashboard.app import _serve_redirects, create_app, run_dashboard
 from ricky.dashboard.auth import rotate_token, session_cookie, valid_session
@@ -276,7 +277,9 @@ async def test_the_system_report_includes_the_metrics_history(
         lambda _config, sample: {"cpu": None if sample is None else sample.cpu_percent},
     )
     monkeypatch.setattr(system, "system_state", lambda: {"assistant_service": None})
-    monkeypatch.setattr(system, "journal", lambda: {"available": False, "lines": []})
+    monkeypatch.setattr(
+        dashboard_logs, "log_entries", lambda _levels: {"available": False, "entries": []}
+    )
 
     request = make_mocked_request("GET", "/api/system", app=app)
     response = await dashboard_app._system(request)
@@ -301,9 +304,42 @@ async def test_the_system_report_includes_the_metrics_history(
                 ],
             },
             "system": {"assistant_service": None},
-            "logs": {"available": False, "lines": []},
+            "logs": {"available": False, "entries": []},
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        pytest.param("", None, id="all"),
+        pytest.param("?levels=warn", "warn", id="warn"),
+        pytest.param("?levels=error", "error", id="error"),
+        pytest.param("?levels=debug", None, id="invalid"),
+    ],
+)
+async def test_the_system_report_passes_only_a_known_severity_filter(
+    store: ConfigStore,
+    monkeypatch: pytest.MonkeyPatch,
+    query: str,
+    expected: str | None,
+) -> None:
+    requested: list[str | None] = []
+    app = create_app(store)
+    monkeypatch.setattr(system, "health", lambda _config, _sample: {})
+    monkeypatch.setattr(system, "system_state", dict)
+    monkeypatch.setattr(
+        dashboard_logs,
+        "log_entries",
+        lambda levels: requested.append(levels) or {"available": False, "entries": []},
+    )
+
+    request = make_mocked_request("GET", f"/api/system{query}", app=app)
+    response = await dashboard_app._system(request)
+
+    assert requested == [expected]
+    assert isinstance(response.body, bytes)
+    assert json.loads(response.body)["logs"] == {"available": False, "entries": []}
 
 
 async def test_the_status_reports_an_unknown_assistant_without_systemctl(
@@ -311,12 +347,20 @@ async def test_the_status_reports_an_unknown_assistant_without_systemctl(
 ) -> None:
     # The host running the tests may have systemctl and a real ricky service.
     monkeypatch.setattr(system.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        dashboard_logs, "counts", lambda: {"errors": 0, "warnings": 0, "available": True}
+    )
 
     response = await client.get("/api/status", headers=signed_in())
 
     assert (response.status, await response.json()) == (
         200,
-        {"online": False, "assistant_service": None, "telemetry_available": False},
+        {
+            "online": False,
+            "assistant_service": None,
+            "telemetry_available": False,
+            "logs": {"errors": 0, "warnings": 0, "available": True},
+        },
     )
 
 

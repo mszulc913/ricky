@@ -168,7 +168,6 @@ def system_state() -> dict[str, object]:
     return {
         "systemctl_available": systemctl_available,
         "assistant_service": service_state(RICKY_SERVICE) if systemctl_available else None,
-        "logs_available": shutil.which("journalctl") is not None,
     }
 
 
@@ -205,21 +204,6 @@ def _signal_assistant(signum: int) -> None:
         os.kill(pid, signum)
     except OSError as error:
         raise DashboardError(error.strerror or str(error)) from error
-
-
-def journal(limit: int = 200) -> dict[str, object]:
-    if shutil.which("journalctl") is None:
-        return {"available": False, "lines": []}
-    result = _run(
-        ["journalctl", "-u", RICKY_SERVICE, "-n", str(limit), "--no-pager", "-o", "short-iso"]
-    )
-    if result is None or result.returncode != 0:
-        return {
-            "available": False,
-            "lines": [],
-            "error": "journal is not available" if result is None else result.stderr.strip(),
-        }
-    return {"available": True, "lines": result.stdout.splitlines()}
 
 
 def _run(command: list[str]) -> subprocess.CompletedProcess[str] | None:

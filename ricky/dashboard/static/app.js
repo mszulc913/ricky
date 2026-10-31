@@ -1,5 +1,8 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
+const requestedLevels = new URLSearchParams(location.search).get("levels");
+if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
 let configSections = new Map();
 
 const icons = {
@@ -938,7 +941,8 @@ async function memory() {
 }
 
 async function system() {
-  const data = await get("/api/system");
+  const levels = state.logsLevel === "all" ? "" : `?levels=${state.logsLevel}`;
+  const data = await get(`/api/system${levels}`);
   const health = data.health;
   const service = data.system;
   const memory = health.memory;
@@ -970,16 +974,20 @@ async function system() {
         <button class="action danger" id="restart">restart assistant</button>
       </div><div class="muted" id="action-error"></div>`)}
     </div>
-    <div class="logs" id="logs">${(data.logs.lines || [])
-      .filter((line) => !state.logs || line.toLowerCase().includes(state.logs.toLowerCase()))
-      .map(renderLogLine)
-      .join("") || '<div class="log-line">No log lines.</div>'}</div>`;
+    <div class="logs" id="logs">${data.logs.failure ? `<div class="log-line error">${esc(data.logs.failure)}</div>` : ""}${(data.logs.entries || [])
+      .filter((entry) => !state.logs || `${entry.time} ${entry.level} ${entry.service} ${entry.message}`.toLowerCase().includes(state.logs.toLowerCase()))
+      .map(renderLogEntry)
+      .join("") || (data.logs.failure ? "" : '<div class="log-line">No log lines.</div>')}</div>`;
   const logs = document.getElementById("logs");
   if (logs) {
     logs.scrollTop = state.logsPinned ? logs.scrollHeight : previousScroll;
     logs.addEventListener("scroll", () => {
       state.logsPinned = logs.scrollHeight - logs.scrollTop - logs.clientHeight < 8;
     });
+    if (!state.logsScrolled && location.hash === "#logs") {
+      state.logsScrolled = true;
+      logs.scrollIntoView();
+    }
   }
   const command = async (path) => {
     const error = document.getElementById("action-error");
@@ -1059,49 +1067,15 @@ function renderHistory(history) {
   bindPlotTips();
 }
 
-function parseLogLine(line) {
-  const journal = line.match(/^(\S+)\s+\S+\s+([^:]+):\s?(.*)$/);
-  let time = "";
-  let message = line;
-  if (journal) {
-    time = journal[1].slice(11, 19);
-    message = journal[3];
-  }
-  const inner = message.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\s+\[([^\]]+)\]\s*(.*)$/);
-  let level = "";
-  if (inner) {
-    time = inner[2];
-    level = inner[3].trim().toLowerCase();
-    message = inner[4];
-  }
-  let source = "";
-  const tagged = message.match(/\s*\[([^\]]+)\]\s*$/);
-  if (tagged) {
-    source = tagged[1];
-    message = message.slice(0, tagged.index).trim();
-  }
-  if (!level) level = logLevel(message);
-  if (level === "warning") level = "warn";
-  return { time, level, message, source };
-}
-
-function renderLogLine(line) {
-  const parsed = parseLogLine(line);
-  const source = parsed.source ? parsed.source.split(".").pop().replace(/^_/, "") : "";
-  return `<div class="log-line ${parsed.level}">
-    <span class="log-time">${esc(parsed.time)}</span>
-    <span class="log-level">${esc(parsed.level || "info")}</span>
-    <span class="log-message">${esc(parsed.message)}</span>
-    ${source ? `<span class="log-source" title="${esc(parsed.source)}">${esc(source)}</span>` : ""}
+function renderLogEntry(entry) {
+  const source = entry.source ? entry.source.split(".").pop().replace(/^_/, "") : "";
+  return `<div class="log-line ${esc(entry.level)}">
+    <span class="log-time">${esc(entry.time)}</span>
+    <span class="log-level">${esc(entry.level || "info")}</span>
+    <span class="log-message">${esc(entry.message)}</span>
+    <span class="log-service">${esc(entry.service)}</span>
+    ${source ? `<span class="log-source" title="${esc(entry.source)}">${esc(source)}</span>` : ""}
   </div>`;
-}
-
-function logLevel(line) {
-  const text = line.toLowerCase();
-  if (/\b(error|fatal|critical|exception|traceback|failed|refused)\b/.test(text)) return "error";
-  if (/\b(warn|warning)\b/.test(text)) return "warn";
-  if (/\bdebug\b/.test(text)) return "debug";
-  return "";
 }
 
 async function config() {
@@ -1228,9 +1202,24 @@ async function status() {
     document.querySelectorAll(".status-card .dot").forEach((dot) => dot.classList.toggle("off", !data.online));
     const text = document.querySelector(".status-card .row > span:not(.dot):not(.host)");
     if (text) text.textContent = data.online ? "Online" : "Offline";
+    renderErrorChip(data.logs || {});
   } catch {
     /* the page already reports its own errors */
   }
+}
+
+function renderErrorChip(logs) {
+  const chip = document.getElementById("error-chip");
+  if (!chip) return;
+  const errors = Number(logs.errors || 0);
+  const warnings = Number(logs.warnings || 0);
+  chip.hidden = errors === 0 && warnings === 0;
+  chip.classList.toggle("has-errors", errors > 0);
+  chip.classList.toggle("has-warnings", errors === 0 && warnings > 0);
+  chip.textContent = [
+    errors ? `${errors} ${errors === 1 ? "error" : "errors"}` : "",
+    warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : "",
+  ].filter(Boolean).join(" / ");
 }
 
 const renderers = { vitals, conversations, memory, system, config };
@@ -1257,6 +1246,21 @@ search?.addEventListener("input", (event) => {
 document.getElementById("log-search")?.addEventListener("input", (event) => {
   state.logs = event.target.value;
   system();
+});
+
+levelButtons.forEach((button) => {
+  button.setAttribute("aria-pressed", String(button.dataset.levels === state.logsLevel));
+  button.addEventListener("click", () => {
+    state.logsLevel = button.dataset.levels;
+    levelButtons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+    const url = new URL(location.href);
+    if (state.logsLevel === "all") url.searchParams.delete("levels");
+    else url.searchParams.set("levels", state.logsLevel);
+    url.hash = "logs";
+    history.replaceState(null, "", url);
+    state.logsScrolled = false;
+    system();
+  });
 });
 
 document.getElementById("refresh-logs")?.addEventListener("click", system);

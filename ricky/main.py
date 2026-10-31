@@ -24,6 +24,7 @@ from ricky.reachy import RickyApp
 from ricky.remote import RemoteError, ShellHost
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
+from ricky.service import DASHBOARD_SERVICE, RICKY_LOCAL_SERVICE
 from ricky.voice.tts import TextToSpeechError
 from ricky.voice.wake.openwakeword import WakeModelError
 from ricky.wake_record.robot import record_wake_clips_on_robot
@@ -72,7 +73,7 @@ def main() -> None:
             case "default-config":
                 _print_default_config()
             case "dashboard":
-                setup_logging(level="debug" if args.debug else "info")
+                setup_logging(level="debug" if args.debug else "info", service=DASHBOARD_SERVICE)
                 store = _build_config_store(debug=args.debug)
                 if args.rotate_token:
                     sys.stdout.write(rotate_token(store) + "\n")
@@ -136,7 +137,7 @@ def _show_value(value: object | None, *, secret: bool) -> str:
 
 async def _run_local(config_store: ConfigStore, *, text: bool) -> None:
     config = config_store.current
-    setup_logging(level=config.log_level)
+    setup_logging(level=config.log_level, service=RICKY_LOCAL_SERVICE)
     logger.info(
         "starting ricky without a robot",
         model=config.llm.model,
