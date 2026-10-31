@@ -479,7 +479,7 @@ async def test_a_session_ended_by_the_agent_is_summarized(tmp_path: Path) -> Non
 
     [metadata] = await store.list_sessions()
     assert harness.summarizer.sessions == [
-        ClosedSession(metadata.id, (RECORDED_ASSISTANT_MESSAGE,), ())
+        ClosedSession(metadata.id, (RECORDED_ASSISTANT_MESSAGE,))
     ]
 
 
@@ -493,7 +493,7 @@ async def test_a_session_that_timed_out_is_summarized(tmp_path: Path) -> None:
 
     [metadata] = await store.list_sessions()
     assert harness.summarizer.sessions == [
-        ClosedSession(metadata.id, (RECORDED_ASSISTANT_MESSAGE,), ())
+        ClosedSession(metadata.id, (RECORDED_ASSISTANT_MESSAGE,))
     ]
 
 
@@ -545,7 +545,6 @@ async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path
                 Message(role="assistant", content=[Text(content="Let me check")]),
                 INTERRUPTED_MESSAGE,
             ),
-            (),
         )
     ]
     assert context.session_id is None

@@ -31,12 +31,18 @@ Always respond in English, no matter what.
 Most of the time you are asleep: your head is tucked into your body and you cannot hear \
 anything until a wake word wakes you. A conversation ends when the human is done with it, \
 and then you go back to sleep until the next wake word.
+
+A conversation can open with a <history> block: summaries of your earlier conversations, \
+oldest first, each marked with its date and time. It comes from the system that keeps a \
+record of your conversations, not from the human. Use it to recall what you and the human \
+talked about before.
 </session>
 """
 
 SUMMARY_PROMPT = """\
 The conversation is over. This message is not from the human: it comes from the system \
-that keeps a record of your conversations. Summarize the conversation above. Do not call \
+that keeps a record of your conversations. Summarize the conversation above. Ignore the \
+<history> block: it summarizes earlier conversations, not this one. Do not call \
 tools, do not use emotion tags, and ignore the rule about line breaks. Reply with exactly \
 this format and nothing else:
 
@@ -49,8 +55,9 @@ Write one to five points. Each point is one short sentence in English.\
 
 STRUCTURED_SUMMARY_PROMPT = """\
 The conversation is over. This message is not from the human: it comes from the system \
-that keeps a record of your conversations. Summarize the conversation above. Do not use \
-emotion tags. Reply with a JSON object. Set "title" to what the conversation was about, \
+that keeps a record of your conversations. Summarize the conversation above. Ignore the \
+<history> block: it summarizes earlier conversations, not this one. Do not use emotion \
+tags. Reply with a JSON object. Set "title" to what the conversation was about, \
 in at most eight words. Set "points" to one to five main points. Each point is one short \
 sentence in English.\
 """

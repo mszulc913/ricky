@@ -2,10 +2,11 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ricky.llm.completion import Completion, Request
+from ricky.llm.completion import Completion, CompletionError, Request
 from ricky.llm.context import ClosedSession
 from ricky.llm.prompt import STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
 from ricky.llm.storage import SessionStore, SummaryEntry
+from ricky.llm.tools import Tool
 from ricky.llm.types import Message, Text, ToolCall, Usage
 from ricky.logging import get_logger
 from ricky.tasks import BackgroundTasks
@@ -14,22 +15,44 @@ logger = get_logger()
 
 _TITLE_PREFIX = "TITLE:"
 _POINT_PREFIX = "- "
+_SWEEP_SESSIONS = 10
 
 
 class SessionSummarizer:
-    def __init__(self, completion: Completion, store: SessionStore, tasks: BackgroundTasks) -> None:
+    def __init__(
+        self,
+        completion: Completion,
+        store: SessionStore,
+        tasks: BackgroundTasks,
+        *,
+        tools: Sequence[Tool],
+    ) -> None:
         self._completion = completion
         self._store = store
         self._tasks = tasks
+        self._tools = tuple(tools)
 
     def schedule(self, session: ClosedSession) -> None:
         self._tasks.spawn(self.summarize(session), name="summarize session")
+
+    def schedule_sweep(self) -> None:
+        self._tasks.spawn(self.sweep(), name="sweep session summaries")
+
+    async def sweep(self) -> None:
+        async for session in self._store.recent_sessions(_SWEEP_SESSIONS):
+            if session.summary is not None:
+                continue
+            messages = tuple(entry.message for entry in session.message_entries)
+            try:
+                await self.summarize(ClosedSession(session.id, messages))
+            except (CompletionError, OSError, ValueError):
+                logger.exception("session summary failed", session_id=str(session.id))
 
     async def summarize(self, session: ClosedSession) -> None:
         # The agent's tools keep the cached prompt prefix valid.
         attempts = (
             (
-                Request(_with_prompt(session, SUMMARY_PROMPT), tools=session.tools),
+                Request(_with_prompt(session, SUMMARY_PROMPT), tools=self._tools),
                 _parse_text_summary,
             ),
             (

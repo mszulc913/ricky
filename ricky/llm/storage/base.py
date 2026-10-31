@@ -1,5 +1,5 @@
 import abc
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, NewType
@@ -39,7 +39,16 @@ class SummaryEntry:
     type: Literal["summary"] = "summary"
 
 
-SessionEntry = MessageEntry | SummaryEntry
+@dataclass(frozen=True)
+class HistoryEntry:
+    message: Message
+    trace_id: str | None = None
+    id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    type: Literal["history"] = "history"
+
+
+SessionEntry = MessageEntry | HistoryEntry | SummaryEntry
 
 
 @dataclass
@@ -54,6 +63,20 @@ class Session:
     @property
     def message_entries(self) -> list[MessageEntry]:
         return [entry for entry in self.entries if isinstance(entry, MessageEntry)]
+
+    @property
+    def summary(self) -> SummaryEntry | None:
+        return next(
+            (entry for entry in reversed(self.entries) if isinstance(entry, SummaryEntry)), None
+        )
+
+    @property
+    def usages(self) -> list[Usage]:
+        return [
+            entry.usage
+            for entry in self.entries
+            if isinstance(entry, MessageEntry | SummaryEntry) and entry.usage is not None
+        ]
 
 
 class SessionStore(abc.ABC):
@@ -72,3 +95,6 @@ class SessionStore(abc.ABC):
     async def append(
         self, session_id: SessionID, entries: SessionEntry | Sequence[SessionEntry]
     ) -> None: ...
+
+    @abc.abstractmethod
+    def recent_sessions(self, limit: int | None = None) -> AsyncIterator[Session]: ...

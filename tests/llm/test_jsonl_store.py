@@ -5,9 +5,11 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
+from structlog.testing import capture_logs
 
 from ricky.llm.storage import EntryID, JsonlSessionStore, MessageEntry, SessionID, SummaryEntry
 from ricky.llm.types import Image, Message, Text, Thinking, ToolCall, Usage
+from tests.helpers import write_session_header
 
 TIMESTAMP = datetime(2026, 9, 12, 10, 30, tzinfo=UTC)
 
@@ -404,3 +406,91 @@ async def test_appending_to_an_unknown_session_is_refused(tmp_path: Path) -> Non
         await JsonlSessionStore(tmp_path).append(session_id, MessageEntry(message=USER_MESSAGE))
 
     assert not (tmp_path / f"{session_id}.jsonl").exists()
+
+
+async def test_recent_sessions_come_newest_first(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    older = write_session_header(tmp_path, "older", TIMESTAMP)
+    newer = write_session_header(tmp_path, "newer", TIMESTAMP.replace(hour=11))
+    await store.append(newer, MessageEntry(message=USER_MESSAGE))
+
+    sessions = [session async for session in store.recent_sessions()]
+
+    assert sessions == [await store.get_session(newer), await store.get_session(older)]
+
+
+async def test_recent_sessions_stop_at_the_limit(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    write_session_header(tmp_path, "oldest", TIMESTAMP)
+    middle = write_session_header(tmp_path, "middle", TIMESTAMP.replace(hour=11))
+    newest = write_session_header(tmp_path, "newest", TIMESTAMP.replace(hour=12))
+
+    sessions = [session async for session in store.recent_sessions(limit=2)]
+
+    assert sessions == [await store.get_session(newest), await store.get_session(middle)]
+
+
+async def test_an_unreadable_session_is_skipped_among_recent_sessions(
+    tmp_path: Path,
+) -> None:
+    store = JsonlSessionStore(tmp_path)
+    readable = write_session_header(tmp_path, "readable", TIMESTAMP)
+    broken = write_session_header(tmp_path, "broken", TIMESTAMP.replace(hour=11))
+    with store.session_path(broken).open("a", encoding="utf-8") as file:
+        file.write("not json\n")
+
+    with capture_logs() as logs:
+        sessions = [session async for session in store.recent_sessions()]
+
+    assert sessions == [await store.get_session(readable)]
+    assert logs == [
+        {
+            "event": "could not read session",
+            "session_id": str(broken),
+            "error": logs[0]["error"],
+            "log_level": "warning",
+        }
+    ]
+    assert "not json" in logs[0]["error"]
+
+
+async def test_an_unreadable_session_does_not_count_toward_the_limit(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    write_session_header(tmp_path, "oldest", TIMESTAMP)
+    older = write_session_header(tmp_path, "older", TIMESTAMP.replace(hour=11))
+    broken = write_session_header(tmp_path, "broken", TIMESTAMP.replace(hour=12))
+    newest = write_session_header(tmp_path, "newest", TIMESTAMP.replace(hour=13))
+    with store.session_path(broken).open("a", encoding="utf-8") as file:
+        file.write("not json\n")
+
+    sessions = [session async for session in store.recent_sessions(limit=2)]
+
+    assert sessions == [await store.get_session(newest), await store.get_session(older)]
+
+
+async def test_a_session_reports_its_latest_summary(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session_id = write_session_header(tmp_path, "errands", TIMESTAMP)
+    latest = SummaryEntry(title="Errands", points=("Buy milk.", "Buy bread."))
+    await store.append(
+        session_id,
+        [
+            SummaryEntry(title="Milk", points=("Buy milk.",)),
+            MessageEntry(message=USER_MESSAGE),
+            latest,
+        ],
+    )
+
+    session = await store.get_session(session_id)
+
+    assert session.summary == latest
+
+
+async def test_a_session_without_a_summary_reports_none(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session_id = write_session_header(tmp_path, "errands", TIMESTAMP)
+    await store.append(session_id, MessageEntry(message=USER_MESSAGE))
+
+    session = await store.get_session(session_id)
+
+    assert session.summary is None
