@@ -18,6 +18,7 @@ from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
+from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
@@ -118,6 +119,7 @@ def build_assistant(
         ],
         urls=urls,
         storage=store,
+        history=SessionHistory(store, config_store.timezone),
     )
     agent = Agent(
         completion,
@@ -125,6 +127,8 @@ def build_assistant(
         max_iterations=config.llm.max_iterations,
         tool_timeout=config.llm.tool_timeout,
     )
+    summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
+    summarizer.schedule_sweep()
     conversation = Conversation(
         agent,
         context,
@@ -132,7 +136,7 @@ def build_assistant(
         motion,
         config=config_store.conversation,
         alerts=alerts,
-        summarizer=SessionSummarizer(completion, store, tasks),
+        summarizer=summarizer,
     )
     return Assistant(
         conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)

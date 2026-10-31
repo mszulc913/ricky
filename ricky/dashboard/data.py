@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from ricky.config import Config, ConfigOption, config_options
 from ricky.dashboard import queries
 from ricky.dashboard.usage import usage_totals
-from ricky.llm.storage import JsonlSessionStore, MessageEntry, Session, SessionID, SummaryEntry
+from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionID, SummaryEntry
 
 _TYPE_LABELS: dict[type, str] = {
     str: "string",
@@ -26,18 +26,15 @@ async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
     store = JsonlSessionStore(config.session_store.root)
     rows: list[dict[str, object]] = []
     needle = search.casefold().strip()
-    for metadata in reversed(await store.list_sessions()):
-        try:
-            session = await store.get_session(metadata.id)
-        except (OSError, ValueError):
-            continue
+    async for session in store.recent_sessions():
+        metadata = session.metadata
         transcript = [entry for entry in session.message_entries if entry.message.role != "system"]
         text = "\n".join(entry.message.text for entry in transcript)
-        summary = _latest_summary(session)
+        summary = session.summary
         searchable = [metadata.name, text, *((summary.title, *summary.points) if summary else ())]
         if needle and needle not in "\n".join(searchable).casefold():
             continue
-        amounts = usage_totals(entry.usage for entry in session.entries if entry.usage)
+        amounts = usage_totals(session.usages)
         turns = {entry.trace_id or entry.id for entry in transcript if entry.message.role == "user"}
         last = max((entry.timestamp for entry in transcript), default=metadata.timestamp)
         rows.append(
@@ -66,7 +63,7 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
     return {
         "id": str(session.metadata.id),
         "name": session.metadata.name,
-        "summary": _summary_json(_latest_summary(session)),
+        "summary": _summary_json(session.summary),
         "timestamp": session.metadata.timestamp.isoformat(),
         "trace_id": session.metadata.trace_id,
         "entries": [_entry(entry) for entry in message_entries if entry.message.role != "system"],
@@ -74,7 +71,7 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
             (entry.message.text for entry in message_entries if entry.message.role == "system"),
             "",
         ),
-        "usage": usage_totals(entry.usage for entry in session.entries if entry.usage),
+        "usage": usage_totals(session.usages),
         "turns": await asyncio.to_thread(
             queries.session_turns,
             list(dict.fromkeys(entry.trace_id for entry in message_entries if entry.trace_id)),
@@ -148,12 +145,6 @@ def _entry(entry: MessageEntry) -> dict[str, object]:
         "text": entry.message.text,
         "usage": asdict(entry.usage) if entry.usage is not None else None,
     }
-
-
-def _latest_summary(session: Session) -> SummaryEntry | None:
-    return next(
-        (entry for entry in reversed(session.entries) if isinstance(entry, SummaryEntry)), None
-    )
 
 
 def _summary_json(summary: SummaryEntry | None) -> dict[str, object] | None:

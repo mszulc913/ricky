@@ -1,4 +1,4 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,6 +9,7 @@ from pydantic import Field, TypeAdapter
 
 from ricky.llm.storage.base import (
     EntryID,
+    HistoryEntry,
     MessageEntry,
     Session,
     SessionEntry,
@@ -17,6 +18,9 @@ from ricky.llm.storage.base import (
     SessionStore,
     SummaryEntry,
 )
+from ricky.logging import get_logger
+
+logger = get_logger()
 
 
 class JsonlSessionStore(SessionStore):
@@ -51,6 +55,19 @@ class JsonlSessionStore(SessionStore):
             return _parse_session(
                 _RecordAdapter.validate_json(line) for line in file if line.strip()
             )
+
+    async def recent_sessions(self, limit: int | None = None) -> AsyncIterator[Session]:
+        read = 0
+        for metadata in reversed(await self.list_sessions()):
+            if read == limit:
+                return
+            try:
+                session = await self.get_session(metadata.id)
+            except (OSError, ValueError) as e:
+                logger.warning("could not read session", session_id=str(metadata.id), error=str(e))
+                continue
+            read += 1
+            yield session
 
     async def append(
         self, session_id: SessionID, entries: SessionEntry | Sequence[SessionEntry]
@@ -97,7 +114,7 @@ class _SessionHeader:
         )
 
 
-_Record = MessageEntry | SummaryEntry | _SessionHeader
+_Record = MessageEntry | HistoryEntry | SummaryEntry | _SessionHeader
 
 _RecordAdapter = TypeAdapter(Annotated[_Record, Field(discriminator="type")])
 

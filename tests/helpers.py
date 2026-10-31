@@ -1,7 +1,11 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.metrics import (
@@ -26,12 +30,14 @@ from ricky.config import (
     ApiConfig,
     Config,
     ConfigStore,
+    ConfigView,
     LlmConfig,
     OpenRouterTtsConfig,
     SttConfig,
     TtsConfig,
     config_dump,
 )
+from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
 
 POLL_LIMIT = 2000
@@ -101,6 +107,32 @@ def build_config(**overrides: Any) -> Config:
 
 def build_config_store(**overrides: Any) -> ConfigStore:
     return ConfigStore(config_dump(build_config(**overrides)))
+
+
+TIMEZONE: ConfigView[ZoneInfo] = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
+
+
+def write_session_header(root: Path, name: str, timestamp: datetime) -> SessionID:
+    session_id = SessionID(uuid4())
+    header = {
+        "type": "session",
+        "version": 1,
+        "name": name,
+        "session_id": str(session_id),
+        "id": str(uuid4()),
+        "timestamp": timestamp.isoformat(),
+    }
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"{session_id}.jsonl").write_text(json.dumps(header) + "\n", encoding="utf-8")
+    return session_id
+
+
+async def write_summarized_session(
+    store: SessionStore, root: Path, day: int, title: str, points: tuple[str, ...]
+) -> SessionID:
+    session_id = write_session_header(root, title, datetime(2026, 10, day, 17, 42, tzinfo=UTC))
+    await store.append(session_id, SummaryEntry(title=title, points=points))
+    return session_id
 
 
 async def stream[T](items: Sequence[T]) -> AsyncIterator[T]:

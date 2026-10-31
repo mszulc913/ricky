@@ -15,7 +15,7 @@ from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
 from ricky.llm.prompt import SUMMARY_PROMPT, SYSTEM_PROMPT
-from ricky.llm.storage import JsonlSessionStore, SummaryEntry
+from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
@@ -614,3 +614,39 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
         ],
         tools=agent_request.tools,
     )
+
+
+async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> None:
+    store = JsonlSessionStore(Config().session_store.root)
+    metadata = await store.create_session("will it rain")
+    question = Message(role="user", content=[Text(content="will it rain")])
+    await store.append(metadata.id, MessageEntry(message=question))
+    reply = "TITLE: Rain\n- It will rain."
+
+    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+        harness = build_typed([[TextDelta(content=reply)]], lines=[], tasks=tasks)
+
+    summary = (await store.get_session(metadata.id)).summary
+    assert summary is not None
+    assert summary == SummaryEntry(
+        title="Rain", points=("It will rain.",), id=summary.id, timestamp=summary.timestamp
+    )
+    [request] = harness.completion.requests
+    assert request == Request(
+        [question, Message(role="user", content=[Text(content=SUMMARY_PROMPT)])],
+        tools=request.tools,
+    )
+    assert [tool.name for tool in request.tools] == [
+        "web_search",
+        "web_fetch",
+        "weather",
+        "current_time",
+        "show_settings",
+        "change_setting",
+        "edit_memory",
+        "read_note",
+        "edit_note",
+        "rename_note",
+        "delete_note",
+        "sleep",
+    ]

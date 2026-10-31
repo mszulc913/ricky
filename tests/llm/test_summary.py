@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -7,12 +8,20 @@ from structlog.testing import capture_logs
 from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import ClosedSession
 from ricky.llm.prompt import STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
-from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionStore, SummaryEntry
+from ricky.llm.storage import (
+    HistoryEntry,
+    JsonlSessionStore,
+    MessageEntry,
+    SessionID,
+    SessionStore,
+    SummaryEntry,
+)
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tools import Sleep
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall, Usage, UsageEvent
 from ricky.tasks import BackgroundTasks
 from tests.fakes import FakeCompletion
+from tests.helpers import write_session_header
 
 DRAIN_TIMEOUT = 5.0
 USAGE = Usage(
@@ -36,7 +45,7 @@ STRUCTURED_REPLY = '{"title": "Rain", "points": ["It will rain."]}'
 
 async def closed_session(store: SessionStore) -> ClosedSession:
     metadata = await store.create_session("Will it rain today?")
-    return ClosedSession(metadata.id, TRANSCRIPT, TOOLS)
+    return ClosedSession(metadata.id, TRANSCRIPT)
 
 
 async def stored_summaries(store: SessionStore, session: ClosedSession) -> list[SummaryEntry]:
@@ -44,8 +53,22 @@ async def stored_summaries(store: SessionStore, session: ClosedSession) -> list[
     return [entry for entry in entries if isinstance(entry, SummaryEntry)]
 
 
+async def write_session(store: SessionStore, root: Path, day: int, question: str) -> SessionID:
+    session_id = write_session_header(root, question, datetime(2026, 10, day, tzinfo=UTC))
+    await store.append(
+        session_id,
+        [
+            MessageEntry(message=TRANSCRIPT[0]),
+            MessageEntry(message=Message(role="user", content=[Text(content=question)])),
+        ],
+    )
+    return session_id
+
+
 def summarizer(completion: FakeCompletion, store: SessionStore) -> SessionSummarizer:
-    return SessionSummarizer(completion, store, BackgroundTasks(drain_timeout=DRAIN_TIMEOUT))
+    return SessionSummarizer(
+        completion, store, BackgroundTasks(drain_timeout=DRAIN_TIMEOUT), tools=TOOLS
+    )
 
 
 async def test_the_summary_is_stored_in_the_session(tmp_path: Path) -> None:
@@ -72,7 +95,7 @@ async def test_scheduling_leaves_the_summary_to_the_background(tmp_path: Path) -
     completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
 
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        SessionSummarizer(completion, store, tasks).schedule(session)
+        SessionSummarizer(completion, store, tasks, tools=TOOLS).schedule(session)
         requested_before_drain = list(completion.requests)
 
     [summary] = await stored_summaries(store, session)
@@ -247,3 +270,142 @@ async def test_the_summary_follows_the_stored_messages(tmp_path: Path) -> None:
 
     [summary] = await stored_summaries(store, session)
     assert (await store.get_session(session.id)).entries == [message, summary]
+
+
+async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
+    tmp_path: Path,
+) -> None:
+    store = JsonlSessionStore(tmp_path)
+    older = await write_session(store, tmp_path, 20, "Will it rain?")
+    summarized = await write_session(store, tmp_path, 21, "What time is it?")
+    newer = await write_session(store, tmp_path, 22, "Any news?")
+    kept = SummaryEntry(title="Time", points=("It was noon.",))
+    await store.append(summarized, kept)
+    completion = FakeCompletion(
+        [[TextDelta(content="TITLE: News\n- No news.")], [TextDelta(content=VALID_REPLY)]]
+    )
+
+    await summarizer(completion, store).sweep()
+
+    newer_summary = (await store.get_session(newer)).summary
+    older_summary = (await store.get_session(older)).summary
+    assert newer_summary is not None
+    assert older_summary is not None
+    assert completion.requests == [
+        Request(
+            [
+                TRANSCRIPT[0],
+                Message(role="user", content=[Text(content=question)]),
+                SUMMARY_REQUEST,
+            ],
+            tools=TOOLS,
+        )
+        for question in ("Any news?", "Will it rain?")
+    ]
+    assert newer_summary == SummaryEntry(
+        title="News",
+        points=("No news.",),
+        id=newer_summary.id,
+        timestamp=newer_summary.timestamp,
+    )
+    assert older_summary == SummaryEntry(
+        title="Rain",
+        points=("It will rain.",),
+        id=older_summary.id,
+        timestamp=older_summary.timestamp,
+    )
+    assert (await store.get_session(summarized)).summary == kept
+
+
+async def test_the_sweep_leaves_the_stored_history_out_of_the_transcript(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session_id = await write_session(store, tmp_path, 20, "Will it rain?")
+    history = Message(role="user", content=[Text(content="<history>\n</history>")])
+    await store.append(session_id, HistoryEntry(message=history))
+    completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
+
+    await summarizer(completion, store).sweep()
+
+    assert completion.requests == [
+        Request(
+            [
+                TRANSCRIPT[0],
+                Message(role="user", content=[Text(content="Will it rain?")]),
+                SUMMARY_REQUEST,
+            ],
+            tools=TOOLS,
+        )
+    ]
+
+
+async def test_the_sweep_looks_at_the_ten_newest_sessions_only(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    oldest = await write_session(store, tmp_path, 1, "Question 1?")
+    summarized = await write_session(store, tmp_path, 2, "Question 2?")
+    kept = SummaryEntry(title="Kept", points=("Already summarized.",))
+    await store.append(summarized, kept)
+    newest = [await write_session(store, tmp_path, day, f"Question {day}?") for day in range(3, 12)]
+    completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]] * 10)
+
+    await summarizer(completion, store).sweep()
+
+    summaries = [(await store.get_session(session_id)).summary for session_id in newest]
+    assert completion.requests == [
+        Request(
+            [
+                TRANSCRIPT[0],
+                Message(role="user", content=[Text(content=f"Question {day}?")]),
+                SUMMARY_REQUEST,
+            ],
+            tools=TOOLS,
+        )
+        for day in range(11, 2, -1)
+    ]
+    assert [(summary.title, summary.points) if summary else None for summary in summaries] == [
+        ("Rain", ("It will rain.",))
+    ] * 9
+    assert (await store.get_session(summarized)).summary == kept
+    assert (await store.get_session(oldest)).summary is None
+
+
+@pytest.mark.parametrize(
+    "error", [CompletionError("down"), OSError("disk unavailable"), ValueError("bad transcript")]
+)
+async def test_a_failed_summary_does_not_stop_the_sweep(tmp_path: Path, error: Exception) -> None:
+    store = JsonlSessionStore(tmp_path)
+    older = await write_session(store, tmp_path, 20, "Will it rain?")
+    newer = await write_session(store, tmp_path, 21, "Any news?")
+    completion = FakeCompletion([[], []], error=error)
+
+    with capture_logs() as logs:
+        await summarizer(completion, store).sweep()
+
+    assert len(completion.requests) == 2
+    assert (await store.get_session(older)).summary is None
+    assert (await store.get_session(newer)).summary is None
+    assert [log for log in logs if log["log_level"] == "error"] == [
+        {
+            "session_id": str(session_id),
+            "event": "session summary failed",
+            "log_level": "error",
+            "exc_info": True,
+        }
+        for session_id in (newer, older)
+    ]
+
+
+async def test_scheduling_the_sweep_leaves_it_to_the_background(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session_id = await write_session(store, tmp_path, 20, "Will it rain?")
+    completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
+
+    async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
+        SessionSummarizer(completion, store, tasks, tools=TOOLS).schedule_sweep()
+        requested_before_drain = list(completion.requests)
+
+    summary = (await store.get_session(session_id)).summary
+    assert requested_before_drain == []
+    assert summary is not None
+    assert summary == SummaryEntry(
+        title="Rain", points=("It will rain.",), id=summary.id, timestamp=summary.timestamp
+    )

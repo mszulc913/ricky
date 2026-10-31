@@ -7,6 +7,7 @@ import pytest
 from ricky.config import Config, telemetry_path
 from ricky.dashboard import data
 from ricky.llm.storage import (
+    HistoryEntry,
     JsonlSessionStore,
     MessageEntry,
     SessionEntry,
@@ -15,10 +16,12 @@ from ricky.llm.storage import (
 )
 from ricky.llm.types import Message, Text, Usage
 from ricky.span_store import Span, SpanStore
+from tests.helpers import write_session_header
 
 SYSTEM = Message(role="system", content=[Text(content="You are Ricky.")])
 
 USER = Message(role="user", content=[Text(content="What is the weather?")])
+HISTORY = Message(role="user", content=[Text(content="<history>\n- Took an umbrella.\n</history>")])
 ASSISTANT = Message(role="assistant", content=[Text(content="Cool and wet.")])
 USAGE = Usage(
     prompt_tokens=100,
@@ -135,6 +138,33 @@ async def test_sessions_are_filtered_by_their_summary(search: str) -> None:
     rows = await data.sessions(config, search)
 
     assert [row["id"] for row in rows] == [str(metadata.id)]
+
+
+async def test_the_history_a_session_opened_with_is_not_searched() -> None:
+    config = Config()
+    start = datetime.now(UTC)
+    await stored_session(config, [HistoryEntry(message=HISTORY), *transcript(start)])
+
+    rows = await data.sessions(config, "umbrella")
+
+    assert rows == []
+
+
+async def test_a_session_detail_leaves_out_the_history() -> None:
+    config = Config()
+    entries = transcript(datetime.now(UTC))
+    plain = await stored_session(config, entries)
+    with_history = await stored_session(config, [HistoryEntry(message=HISTORY), *entries])
+
+    plain_detail = await data.session_detail(config, str(plain.id))
+    history_detail = await data.session_detail(config, str(with_history.id))
+
+    assert plain_detail is not None
+    assert history_detail == {
+        **plain_detail,
+        "id": str(with_history.id),
+        "timestamp": with_history.timestamp.isoformat(),
+    }
 
 
 async def test_the_latest_summary_is_shown() -> None:
@@ -284,12 +314,31 @@ async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None
     }
 
 
-async def test_a_broken_session_file_is_left_out_of_the_list() -> None:
+async def test_sessions_are_listed_newest_first() -> None:
+    config = Config()
+    root = config.session_store.root
+    older = write_session_header(root, "Older", datetime(2026, 10, 20, tzinfo=UTC))
+    newer = write_session_header(root, "Newer", datetime(2026, 10, 21, tzinfo=UTC))
+
+    rows = await data.sessions(config)
+
+    assert [row["id"] for row in rows] == [str(newer), str(older)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "content"),
+    [
+        pytest.param("w", "{not json\n", id="broken-header"),
+        pytest.param("a", "{not json\n", id="broken-entry"),
+    ],
+)
+async def test_a_broken_session_file_is_left_out_of_the_list(mode: str, content: str) -> None:
     config = Config()
     kept = await stored_session(config, transcript(datetime.now(UTC)))
     broken = await stored_session(config, transcript(datetime.now(UTC)))
     store = JsonlSessionStore(config.session_store.root)
-    store.session_path(broken.id).write_text("{not json\n", encoding="utf-8")
+    with store.session_path(broken.id).open(mode, encoding="utf-8") as file:
+        file.write(content)
 
     rows = await data.sessions(config)
 
