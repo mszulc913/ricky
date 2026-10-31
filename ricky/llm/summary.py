@@ -42,9 +42,8 @@ class SessionSummarizer:
         async for session in self._store.recent_sessions(_SWEEP_SESSIONS):
             if session.summary is not None:
                 continue
-            messages = tuple(entry.message for entry in session.message_entries)
             try:
-                await self.summarize(ClosedSession(session.id, messages))
+                await self.summarize(ClosedSession(session.id, tuple(session.messages)))
             except (CompletionError, OSError, ValueError):
                 logger.exception("session summary failed", session_id=str(session.id))
 

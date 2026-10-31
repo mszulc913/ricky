@@ -65,6 +65,14 @@ class Session:
         return [entry for entry in self.entries if isinstance(entry, MessageEntry)]
 
     @property
+    def messages(self) -> list[Message]:
+        return [
+            entry.message
+            for entry in self.entries
+            if isinstance(entry, MessageEntry | HistoryEntry)
+        ]
+
+    @property
     def summary(self) -> SummaryEntry | None:
         return next(
             (entry for entry in reversed(self.entries) if isinstance(entry, SummaryEntry)), None

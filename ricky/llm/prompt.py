@@ -31,12 +31,14 @@ Always respond in English, no matter what.
 Most of the time you are asleep: your head is tucked into your body and you cannot hear \
 anything until a wake word wakes you. A conversation ends when the human is done with it, \
 and then you go back to sleep until the next wake word.
-
-A conversation can open with a <history> block: summaries of your earlier conversations, \
-oldest first, each marked with its date and time. It comes from the system that keeps a \
-record of your conversations, not from the human. Use it to recall what you and the human \
-talked about before.
 </session>
+"""
+
+HISTORY_PREAMBLE = """\
+This message is not from the human: it comes from the system that keeps a record of your \
+conversations. It holds summaries of your most recent conversations, oldest first, each \
+marked with its date and time. Use them to recall what you and the human talked about \
+before.\
 """
 
 SUMMARY_PROMPT = """\

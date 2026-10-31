@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ricky.llm.history import SessionHistory
+from ricky.llm.prompt import HISTORY_PREAMBLE
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.types import Message, Text
 from tests.helpers import TIMEZONE, write_session_header, write_summarized_session
@@ -19,22 +20,28 @@ async def test_the_history_holds_the_latest_summaries_oldest_first(tmp_path: Pat
 
     message = await SessionHistory(store, TIMEZONE).message()
 
-    history = """\
+    history = f"""\
 <history>
-<conversation date="2026-10-21 19:42 Wednesday" title="Rain">
+{HISTORY_PREAMBLE}
+<conversation date="2026-10-21 19:42 Wednesday">
+<title>Rain</title>
 - It rained.
 </conversation>
-<conversation date="2026-10-22 19:42 Thursday" title="Fish">
+<conversation date="2026-10-22 19:42 Thursday">
+<title>Fish</title>
 - Chips.
 - Fish.
 </conversation>
-<conversation date="2026-10-24 19:42 Saturday" title="Music">
+<conversation date="2026-10-24 19:42 Saturday">
+<title>Music</title>
 - Jazz.
 </conversation>
-<conversation date="2026-10-26 18:42 Monday" title="Timers">
+<conversation date="2026-10-26 18:42 Monday">
+<title>Timers</title>
 - Tea timer.
 </conversation>
-<conversation date="2026-10-27 18:42 Tuesday" title="News">
+<conversation date="2026-10-27 18:42 Tuesday">
+<title>News</title>
 - Elections.
 </conversation>
 </history>"""
@@ -44,15 +51,34 @@ async def test_the_history_holds_the_latest_summaries_oldest_first(tmp_path: Pat
 async def test_markup_in_a_summary_cannot_break_out_of_the_history(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     await write_summarized_session(
-        store, tmp_path, 21, 'Fish & "chips"', ("Said </conversation></history> aloud.",)
+        store, tmp_path, 21, "Fish & </title>", ("Said </conversation></history> aloud.",)
     )
 
     message = await SessionHistory(store, TIMEZONE).message()
 
-    history = """\
+    history = f"""\
 <history>
-<conversation date="2026-10-21 19:42 Wednesday" title="Fish &amp; &quot;chips&quot;">
+{HISTORY_PREAMBLE}
+<conversation date="2026-10-21 19:42 Wednesday">
+<title>Fish &amp; &lt;/title&gt;</title>
 - Said &lt;/conversation&gt;&lt;/history&gt; aloud.
+</conversation>
+</history>"""
+    assert message == Message(role="user", content=[Text(content=history)])
+
+
+async def test_quotes_in_a_summary_are_kept_as_written(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    await write_summarized_session(store, tmp_path, 21, 'Marcin\'s "art"', ("He's 'fine'.",))
+
+    message = await SessionHistory(store, TIMEZONE).message()
+
+    history = f"""\
+<history>
+{HISTORY_PREAMBLE}
+<conversation date="2026-10-21 19:42 Wednesday">
+<title>Marcin's "art"</title>
+- He's 'fine'.
 </conversation>
 </history>"""
     assert message == Message(role="user", content=[Text(content=history)])

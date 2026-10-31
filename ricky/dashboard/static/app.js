@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
 let configSections = new Map();
 
 const icons = {
@@ -774,11 +774,25 @@ function renderSession(session) {
       <button type="button" data-filter="showTimings" aria-pressed="${state.showTimings}">timings</button>
       <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>
       <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
+      <button type="button" data-filter="showHistory" aria-pressed="${state.showHistory}">history</button>
     </div>
     <div class="transcript">
-      ${state.showSystem && session.system_prompt ? `<details class="system-prompt" data-key="system-prompt"><summary>system prompt</summary><pre data-scroll="system-prompt">${esc(session.system_prompt)}</pre></details>` : ""}
+      ${state.showSystem && session.system_prompt ? renderContext("system-prompt", "S", "System prompt", session.system_prompt) : ""}
+      ${state.showHistory && session.history ? renderContext("history", "H", "History", session.history) : ""}
       ${messages.join("")}
     </div>`;
+}
+
+function renderContext(kind, letter, label, text) {
+  const lines = text.split("\n").length;
+  const markup = esc(text).replace(/&lt;\/?[a-z_]+(?:(?!&gt;).)*&gt;/g, (tag) => `<span class="markup">${tag}</span>`);
+  return `<article class="message context ${kind}">
+    <div class="avatar-col"><span class="role">${letter}</span><span class="thread"></span></div>
+    <details class="message-body" data-key="${kind}">
+      <summary class="message-head"><strong>${esc(label)}</strong><span>${num(lines)} lines</span></summary>
+      <pre class="context-card">${markup}</pre>
+    </details>
+  </article>`;
 }
 
 
