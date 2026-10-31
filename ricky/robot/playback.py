@@ -1,4 +1,5 @@
 import asyncio
+import math
 import time
 from contextlib import suppress
 
@@ -23,7 +24,7 @@ class PlaybackClock:
 
     def underrun(self) -> float:
         if not self._playing_until:
-            return 0.0
+            return math.inf
         return max(0.0, time.monotonic() - self._playing_until)
 
     def clear(self) -> None:

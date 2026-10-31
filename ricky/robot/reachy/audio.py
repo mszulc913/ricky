@@ -23,6 +23,9 @@ _STALL_WARNING_AFTER = 1.0
 # audio pushed within this long of running dry is stamped right after the previous
 # push, in the past, where the mixer drops it as late.
 _CONTIGUOUS_GAP = 0.2
+# After a longer gap the SDK stamps the audio with the current running time, so it
+# reaches the mixer late and the mixer drops its start; a lead-in of silence takes the loss.
+LEAD_IN = 0.15
 
 
 class ReachyAudioDevice(AudioDevice):
@@ -65,12 +68,14 @@ class ReachyAudioDevice(AudioDevice):
         await asyncio.to_thread(self._drain)
 
     def _play(self, audio: Audio) -> int:
-        pcm = audio.pcm
-        if 0 < (underrun := self._playback.underrun()) <= _CONTIGUOUS_GAP:
-            silence = np.zeros(round(underrun * audio.sample_rate), dtype=np.float32)
-            pcm = np.concatenate([silence, pcm])
-        started = self._playback.add(audio.duration)
-        self._mini.media.push_audio_sample(pcm)
+        underrun = self._playback.underrun()
+        if underrun <= _CONTIGUOUS_GAP:
+            silence, delay = underrun, 0.0
+        else:
+            silence, delay = LEAD_IN, LEAD_IN
+        started = self._playback.add(delay + audio.duration) + delay
+        lead = np.zeros(round(silence * audio.sample_rate), dtype=np.float32)
+        self._mini.media.push_audio_sample(np.concatenate([lead, audio.pcm]))
         return wall_clock_ns(started)
 
     def stop(self) -> None:

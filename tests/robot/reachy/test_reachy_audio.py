@@ -11,7 +11,7 @@ import pytest
 from ricky.robot import Audio, Doa
 from ricky.robot.playback import PLAYBACK_MARGIN
 from ricky.robot.reachy import ReachyAudioDevice
-from ricky.robot.reachy.audio import FRAME_MILLISECONDS
+from ricky.robot.reachy.audio import FRAME_MILLISECONDS, LEAD_IN
 
 if TYPE_CHECKING:
     from reachy_mini import ReachyMini
@@ -123,7 +123,7 @@ async def test_played_audio_is_waited_on_for_its_duration_at_the_speaker_rate() 
     device.play(Audio(pcm=pcm, sample_rate=PLAYBACK_RATE))
     waited = await elapsed(device.wait_until_drained())
 
-    assert waited == pytest.approx(QUEUED + PLAYBACK_MARGIN, abs=TOLERANCE)
+    assert waited == pytest.approx(LEAD_IN + QUEUED + PLAYBACK_MARGIN, abs=TOLERANCE)
 
 
 def speech(seconds: float) -> Audio:
@@ -131,12 +131,29 @@ def speech(seconds: float) -> Audio:
     return Audio(pcm=pcm, sample_rate=PLAYBACK_RATE)
 
 
+def led_by_lead_in(audio: Audio) -> np.ndarray:
+    return np.concatenate([np.zeros(round(LEAD_IN * PLAYBACK_RATE), np.float32), audio.pcm])
+
+
+def test_audio_on_an_idle_speaker_is_led_by_silence_and_starts_after_it() -> None:
+    mini = FakeMini()
+    device = reachy_audio(mini)
+    first = speech(QUEUED)
+    before = time.time_ns()
+
+    started_ns = device.play(first)
+
+    assert (started_ns - before) / 1e9 == pytest.approx(LEAD_IN, abs=TOLERANCE)
+    assert len(mini.media.pushed) == 1
+    assert np.array_equal(mini.media.pushed[0], led_by_lead_in(first))
+
+
 async def test_audio_pushed_soon_after_the_speaker_ran_dry_is_led_by_silence_for_the_gap() -> None:
     mini = FakeMini()
     device = reachy_audio(mini)
     first, second = speech(QUEUED), speech(QUEUED)
     device.play(first)
-    await asyncio.sleep(QUEUED + SHORT_UNDERRUN)
+    await asyncio.sleep(LEAD_IN + QUEUED + SHORT_UNDERRUN)
 
     device.play(second)
 
@@ -146,19 +163,31 @@ async def test_audio_pushed_soon_after_the_speaker_ran_dry_is_led_by_silence_for
     assert np.array_equal(pushed, np.concatenate([np.zeros(lead, np.float32), second.pcm]))
 
 
-@pytest.mark.parametrize("pause", [0.0, QUEUED + LONG_UNDERRUN])
-async def test_audio_pushed_while_playing_or_long_after_is_pushed_as_is(pause: float) -> None:
+async def test_audio_pushed_while_playing_is_pushed_as_is() -> None:
     mini = FakeMini()
     device = reachy_audio(mini)
     first, second = speech(QUEUED), speech(QUEUED)
     device.play(first)
-    await asyncio.sleep(pause)
 
     device.play(second)
 
     assert len(mini.media.pushed) == 2
-    assert np.array_equal(mini.media.pushed[0], first.pcm)
+    assert np.array_equal(mini.media.pushed[0], led_by_lead_in(first))
     assert np.array_equal(mini.media.pushed[1], second.pcm)
+
+
+async def test_audio_pushed_long_after_the_speaker_ran_dry_is_led_by_silence() -> None:
+    mini = FakeMini()
+    device = reachy_audio(mini)
+    first, second = speech(QUEUED), speech(QUEUED)
+    device.play(first)
+    await asyncio.sleep(LEAD_IN + QUEUED + LONG_UNDERRUN)
+
+    device.play(second)
+
+    assert len(mini.media.pushed) == 2
+    assert np.array_equal(mini.media.pushed[0], led_by_lead_in(first))
+    assert np.array_equal(mini.media.pushed[1], led_by_lead_in(second))
 
 
 async def test_frames_between_two_reads_carry_the_same_reading() -> None:
