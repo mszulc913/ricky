@@ -1,7 +1,8 @@
 const page = document.body.dataset.page;
 const state = { trendAll: false, session: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
-if (requestedLevels === "warn" || requestedLevels === "error") state.logsLevel = requestedLevels;
+if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
 let configSections = new Map();
 
 const icons = {
@@ -973,10 +974,10 @@ async function system() {
         <button class="action danger" id="restart">restart assistant</button>
       </div><div class="muted" id="action-error"></div>`)}
     </div>
-    <div class="logs" id="logs">${(data.logs.entries || [])
+    <div class="logs" id="logs">${data.logs.failure ? `<div class="log-line error">${esc(data.logs.failure)}</div>` : ""}${(data.logs.entries || [])
       .filter((entry) => !state.logs || `${entry.time} ${entry.level} ${entry.service} ${entry.message}`.toLowerCase().includes(state.logs.toLowerCase()))
       .map(renderLogEntry)
-      .join("") || '<div class="log-line">No log lines.</div>'}</div>`;
+      .join("") || (data.logs.failure ? "" : '<div class="log-line">No log lines.</div>')}</div>`;
   const logs = document.getElementById("logs");
   if (logs) {
     logs.scrollTop = state.logsPinned ? logs.scrollHeight : previousScroll;
@@ -1247,16 +1248,17 @@ document.getElementById("log-search")?.addEventListener("input", (event) => {
   system();
 });
 
-document.querySelectorAll("#log-levels button[data-levels]").forEach((button) => {
+levelButtons.forEach((button) => {
   button.setAttribute("aria-pressed", String(button.dataset.levels === state.logsLevel));
   button.addEventListener("click", () => {
     state.logsLevel = button.dataset.levels;
-    document.querySelectorAll("#log-levels button[data-levels]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+    levelButtons.forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
     const url = new URL(location.href);
     if (state.logsLevel === "all") url.searchParams.delete("levels");
     else url.searchParams.set("levels", state.logsLevel);
     url.hash = "logs";
     history.replaceState(null, "", url);
+    state.logsScrolled = false;
     system();
   });
 });

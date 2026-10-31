@@ -149,7 +149,6 @@ def test_the_system_state_names_the_assistant_service(monkeypatch: pytest.Monkey
     assert system.system_state() == {
         "systemctl_available": True,
         "assistant_service": {"state": "active", "substate": "running"},
-        "logs_available": True,
     }
 
 

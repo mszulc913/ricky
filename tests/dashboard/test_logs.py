@@ -1,296 +1,375 @@
-import subprocess
-from datetime import datetime
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from ricky.config import LOG_BACKUPS
 from ricky.dashboard import logs
 
-START = "Wed 2026-10-31 10:00:00 CET"
 
-
-def completed(
-    command: list[str], stdout: str = "", stderr: str = "", returncode: int = 0
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess(command, returncode, stdout, stderr)
-
-
-def journal_line(stamp: str, message: str, ident: str = "ricky[1]") -> str:
-    return f"{stamp} host {ident}: {message}"
-
-
-def structured(stamp: str, level: str, message: str) -> str:
-    clock = stamp[11:19]
-    return journal_line(stamp, f"{stamp[:10]} {clock} [{level:<9}] {message}")
+def record(
+    event: str,
+    *,
+    level: str = "info",
+    logger: str = "ricky.app",
+    at: str = "2026-10-31T10:00:00+01:00",
+    **fields: object,
+) -> dict[str, object]:
+    return {
+        "event": event,
+        "level": level,
+        "logger": logger,
+        "timestamp": at,
+        **fields,
+    }
 
 
 def entry(
     service: str,
-    stamp: str,
+    at: str,
     level: str,
     message: str,
-    source: str = "",
+    *,
+    source: str = "ricky.app",
 ) -> dict[str, object]:
+    moment = datetime.fromisoformat(at)
     return {
         "service": service,
-        "at": datetime.fromisoformat(stamp).timestamp(),
-        "time": stamp[11:19],
+        "at": moment.timestamp(),
+        "time": moment.astimezone().strftime("%H:%M:%S"),
         "level": level,
         "message": message,
         "source": source,
     }
 
 
-def start_epoch(start: str = START) -> float:
-    return datetime.strptime(start[4:23], "%Y-%m-%d %H:%M:%S").astimezone().timestamp()
+def write_log(path: Path, *records: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
 
 
-def journal_command(unit: str, *, since: float | None = None) -> list[str]:
-    window = ["-n", "200"] if since is None else ["--since", f"@{int(since)}"]
-    return ["journalctl", "-u", unit, *window, "--no-pager", "-o", "short-iso"]
+def log_file(directory: Path, service: str) -> Path:
+    return directory / f"{service}.jsonl"
 
 
-def fake_journal(
-    monkeypatch: pytest.MonkeyPatch,
-    outputs: dict[str, str],
-    *,
-    start: str = START,
-) -> list[list[str]]:
-    commands: list[list[str]] = []
-
-    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
-        commands.append(command)
-        if command[0] == "systemctl":
-            return completed(command, stdout=f"{start}\n")
-        unit = command[command.index("-u") + 1]
-        return completed(command, stdout=outputs.get(unit, ""))
-
-    monkeypatch.setattr(logs.shutil, "which", lambda _name: "/usr/bin/journalctl")
-    monkeypatch.setattr(logs, "_run", run)
-    return commands
+def log_files(directory: Path, service: str) -> list[Path]:
+    path = log_file(directory, service)
+    return [path, *(Path(f"{path}.{index}") for index in range(1, LOG_BACKUPS + 1))]
 
 
 @pytest.fixture(autouse=True)
-def clear_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+def log_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(logs, "log_path", lambda service: log_file(tmp_path, service))
+    monkeypatch.setattr(logs, "log_paths", lambda service: log_files(tmp_path, service))
     monkeypatch.setattr(logs, "_CACHE", None)
+    return tmp_path
 
 
-def test_the_tail_merges_both_services_in_time_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    assistant = (
-        structured("2026-10-31T16:36:00+0100", "info", "dashboard ready")
-        + "\n"
-        + structured("2026-10-31T16:36:01+0100", "error", "response failed")
-        + "\n"
+def test_the_tail_merges_both_services_in_time_order(log_dir: Path) -> None:
+    write_log(
+        log_file(log_dir, "ricky"),
+        record("assistant later", at="2026-10-31T10:00:02+01:00"),
     )
-    dashboard = structured("2026-10-31T16:36:02+0100", "warning", "certificate expires") + "\n"
-    commands = fake_journal(monkeypatch, {"ricky": assistant, "ricky-dashboard": dashboard})
+    write_log(
+        log_file(log_dir, "ricky-dashboard"),
+        record("dashboard earlier", at="2026-10-31T10:00:01+01:00"),
+    )
 
-    result = logs.journal()
+    result = logs.log_entries()
 
     assert result == {
         "available": True,
         "entries": [
-            entry("assistant", "2026-10-31T16:36:00+0100", "info", "dashboard ready"),
-            entry("assistant", "2026-10-31T16:36:01+0100", "error", "response failed"),
-            entry("dashboard", "2026-10-31T16:36:02+0100", "warn", "certificate expires"),
+            entry("dashboard", "2026-10-31T10:00:01+01:00", "info", "dashboard earlier"),
+            entry("assistant", "2026-10-31T10:00:02+01:00", "info", "assistant later"),
         ],
     }
-    assert commands == [
-        journal_command("ricky"),
-        journal_command("ricky-dashboard"),
-    ]
 
 
-def test_a_trailing_source_tag_is_removed_from_the_message(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output = structured("2026-10-31T16:36:00+0100", "info", "dashboard ready [ricky.app]")
-    fake_journal(monkeypatch, {"ricky": output + "\n"})
+def test_the_message_carries_the_event_and_its_fields(log_dir: Path) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(
+        log_file(log_dir, "ricky"),
+        record(
+            "response failed",
+            level="error",
+            logger="ricky.llm.client",
+            at=at,
+            attempt=2,
+            **{"nested.key": "value"},
+        ),
+    )
 
-    result = logs.journal()
+    result = logs.log_entries()
 
     assert result == {
         "available": True,
         "entries": [
             entry(
                 "assistant",
-                "2026-10-31T16:36:00+0100",
-                "info",
-                "dashboard ready",
-                source="ricky.app",
-            )
-        ],
-    }
-
-
-def test_a_traceback_block_is_one_entry_and_one_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stamp = "2026-10-31T16:36:01+0100"
-    output = "\n".join(
-        [
-            structured(stamp, "error", "response failed"),
-            journal_line(stamp, "Traceback (most recent call last):"),
-            journal_line(stamp, '  File "x.py", line 1, in <module>'),
-            journal_line(stamp, "ValueError: boom"),
-            structured("2026-10-31T16:36:02+0100", "info", "recovered"),
-        ]
-    )
-    fake_journal(monkeypatch, {"ricky": output + "\n"})
-
-    result = logs.journal("warn")
-    report = logs.scan()
-
-    assert result == {
-        "available": True,
-        "entries": [
-            entry(
-                "assistant",
-                stamp,
+                at,
                 "error",
-                "response failed\n"
-                "Traceback (most recent call last):\n"
-                '  File "x.py", line 1, in <module>\n'
-                "ValueError: boom",
+                "response failed attempt=2 nested.key=value",
+                source="ricky.llm.client",
             )
         ],
-        "since": start_epoch(),
     }
-    assert (report.errors, report.warnings) == (1, 0)
 
 
-def test_unstructured_lines_fall_back_to_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
-    stamp = "2026-10-31T16:36:00+0100"
-    output = "\n".join(
-        [
-            journal_line(stamp, "provider refused the request"),
-            journal_line(stamp, "starting the assistant"),
-        ]
+def test_the_trace_context_is_not_part_of_the_message(log_dir: Path) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(
+        log_file(log_dir, "ricky"),
+        record("called", at=at, trace_id="a" * 32, span_id="b" * 16),
     )
-    fake_journal(monkeypatch, {"ricky": output + "\n"})
 
-    result = logs.journal()
+    assert logs.log_entries() == {
+        "available": True,
+        "entries": [entry("assistant", at, "info", "called")],
+    }
+
+
+def test_the_traceback_is_kept_in_the_message(log_dir: Path) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(
+        log_file(log_dir, "ricky"),
+        record(
+            "failed",
+            level="error",
+            at=at,
+            exception="Traceback (most recent call last):\nValueError: boom",
+        ),
+    )
+
+    assert logs.log_entries() == {
+        "available": True,
+        "entries": [
+            entry(
+                "assistant",
+                at,
+                "error",
+                "failed\nTraceback (most recent call last):\nValueError: boom",
+            )
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("level", "expected"),
+    [
+        pytest.param("warning", "warn", id="warning"),
+        pytest.param("warn", "warn", id="warn"),
+        pytest.param("critical", "error", id="critical"),
+        pytest.param("fatal", "error", id="fatal"),
+        pytest.param("info", "info", id="info"),
+        pytest.param("debug", "debug", id="debug"),
+    ],
+)
+def test_a_level_is_normalized(log_dir: Path, level: str, expected: str) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(log_file(log_dir, "ricky"), record("message", level=level, at=at))
+
+    result = logs.log_entries()
 
     assert result == {
         "available": True,
-        "entries": [
-            entry("assistant", stamp, "error", "provider refused the request"),
-            entry("assistant", stamp, "info", "starting the assistant"),
-        ],
+        "entries": [entry("assistant", at, expected, "message")],
     }
 
 
-def test_the_severity_filter_uses_the_since_start_window(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    warning_stamp = "2026-10-31T16:36:01+0100"
-    error_stamp = "2026-10-31T16:36:02+0100"
-    output = "\n".join(
-        [
-            structured("2026-10-31T16:36:00+0100", "info", "ready"),
-            structured(warning_stamp, "warning", "slow response"),
-            structured(error_stamp, "error", "response failed"),
-        ]
+@pytest.mark.parametrize("level", [None, 5], ids=["none", "number"])
+def test_a_non_string_level_defaults_to_info(log_dir: Path, level: object) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(
+        log_file(log_dir, "ricky"),
+        {"event": "message", "level": level, "logger": "ricky.app", "timestamp": at},
     )
-    fake_journal(monkeypatch, {"ricky": output + "\n"})
 
-    warnings = logs.journal("warn")
-    errors = logs.journal("error")
+    assert logs.log_entries() == {
+        "available": True,
+        "entries": [entry("assistant", at, "info", "message")],
+    }
+
+
+def test_the_severity_filter_keeps_only_problems(log_dir: Path) -> None:
+    write_log(
+        log_file(log_dir, "ricky"),
+        record("ready", at="2026-10-31T10:00:00+01:00"),
+        record("slow response", level="warning", at="2026-10-31T10:00:01+01:00"),
+        record("response failed", level="error", at="2026-10-31T10:00:02+01:00"),
+    )
+
+    warnings = logs.log_entries("warn")
+    errors = logs.log_entries("error")
 
     assert warnings == {
         "available": True,
         "entries": [
-            entry("assistant", warning_stamp, "warn", "slow response"),
-            entry("assistant", error_stamp, "error", "response failed"),
+            entry("assistant", "2026-10-31T10:00:01+01:00", "warn", "slow response"),
+            entry("assistant", "2026-10-31T10:00:02+01:00", "error", "response failed"),
         ],
-        "since": start_epoch(),
     }
     assert errors == {
         "available": True,
-        "entries": [entry("assistant", error_stamp, "error", "response failed")],
-        "since": start_epoch(),
+        "entries": [
+            entry("assistant", "2026-10-31T10:00:02+01:00", "error", "response failed"),
+        ],
     }
 
 
-def test_a_failed_service_does_not_hide_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
-    stamp = "2026-10-31T16:36:00+0100"
+def test_the_tail_keeps_the_newest_lines_per_service(log_dir: Path) -> None:
+    base = datetime.fromisoformat("2026-10-31T10:00:00+01:00")
+    for service in ("ricky", "ricky-dashboard"):
+        write_log(
+            log_file(log_dir, service),
+            *[
+                record(f"{service} {index}", at=(base + timedelta(seconds=index)).isoformat())
+                for index in range(250)
+            ],
+        )
 
-    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
-        if command[0] == "systemctl":
-            return completed(command, stdout=f"{START}\n")
-        if command[command.index("-u") + 1] == "ricky-dashboard":
-            return completed(command, stderr="no access", returncode=1)
-        return completed(command, stdout=structured(stamp, "error", "failed") + "\n")
+    result = logs.log_entries()
 
-    monkeypatch.setattr(logs.shutil, "which", lambda _name: "/usr/bin/journalctl")
-    monkeypatch.setattr(logs, "_run", run)
+    entries = result["entries"]
+    assert isinstance(entries, list)
+    assert len(entries) == 400
+    assert entries[0] == entry(
+        "assistant", (base + timedelta(seconds=50)).isoformat(), "info", "ricky 50"
+    )
+    assert entries[1] == entry(
+        "dashboard", (base + timedelta(seconds=50)).isoformat(), "info", "ricky-dashboard 50"
+    )
+    assert entries[-2]["message"] == "ricky 249"
+    assert entries[-1]["message"] == "ricky-dashboard 249"
 
-    result = logs.journal()
+
+def test_the_problem_view_keeps_the_newest_problems(log_dir: Path) -> None:
+    base = datetime.fromisoformat("2026-10-31T10:00:00+01:00")
+    write_log(
+        log_file(log_dir, "ricky"),
+        *[
+            record(
+                f"warning {index}",
+                level="warning",
+                at=(base + timedelta(seconds=index)).isoformat(),
+            )
+            for index in range(250)
+        ],
+    )
+
+    result = logs.log_entries("warn")
+
+    entries = result["entries"]
+    assert isinstance(entries, list)
+    assert len(entries) == 200
+    assert entries[0]["message"] == "warning 50"
+    assert entries[-1]["message"] == "warning 249"
+
+
+def test_the_counts_include_rotated_files(log_dir: Path) -> None:
+    current = log_file(log_dir, "ricky")
+    write_log(
+        current,
+        record("first failure", level="error", at="2026-10-31T10:00:00+01:00"),
+        record("slow response", level="warning", at="2026-10-31T10:00:01+01:00"),
+    )
+    write_log(
+        Path(f"{current}.1"),
+        record("older failure", level="error", at="2026-10-31T09:00:00+01:00"),
+    )
+
+    assert logs.counts() == {"errors": 2, "warnings": 1, "available": True}
+
+
+def test_the_counts_report_unavailable_logs() -> None:
+    assert logs.counts() == {"errors": 0, "warnings": 0, "available": False}
+
+
+def test_a_missing_file_does_not_hide_the_other(log_dir: Path) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(log_file(log_dir, "ricky-dashboard"), record("failed", level="error", at=at))
+
+    result = logs.log_entries()
 
     assert result == {
         "available": True,
-        "entries": [entry("assistant", stamp, "error", "failed")],
+        "entries": [entry("dashboard", at, "error", "failed")],
     }
 
 
-def test_the_journal_reports_why_it_has_no_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(logs.shutil, "which", lambda _name: None)
+def test_an_unreadable_file_does_not_hide_the_other(log_dir: Path) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    write_log(log_file(log_dir, "ricky"), record("failed", level="error", at=at))
+    log_file(log_dir, "ricky-dashboard").mkdir(parents=True)
 
-    assert logs.journal() == {
+    result = logs.log_entries()
+
+    assert result["available"] is True
+    assert result["entries"] == [entry("assistant", at, "error", "failed")]
+    assert result["failure"]
+
+
+def test_the_tail_uses_only_the_current_file(log_dir: Path) -> None:
+    current = log_file(log_dir, "ricky")
+    write_log(current, record("ready", at="2026-10-31T10:00:01+01:00"))
+    write_log(
+        Path(f"{current}.1"),
+        record("older failure", level="error", at="2026-10-31T10:00:00+01:00"),
+    )
+
+    tail = logs.log_entries()
+    errors = logs.log_entries("error")
+
+    assert tail == {
+        "available": True,
+        "entries": [entry("assistant", "2026-10-31T10:00:01+01:00", "info", "ready")],
+    }
+    assert errors == {
+        "available": True,
+        "entries": [
+            entry("assistant", "2026-10-31T10:00:00+01:00", "error", "older failure"),
+        ],
+    }
+
+
+def test_malformed_lines_are_skipped(log_dir: Path) -> None:
+    at = "2026-10-31T10:00:00+01:00"
+    path = log_file(log_dir, "ricky")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps(record("kept", at=at)),
+                "not json",
+                "[]",
+                json.dumps({"event": "no timestamp"}),
+                json.dumps({"event": "bad timestamp", "timestamp": "not-a-date"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert logs.log_entries() == {
+        "available": True,
+        "entries": [entry("assistant", at, "info", "kept")],
+    }
+
+
+def test_an_unreadable_file_is_reported(log_dir: Path) -> None:
+    log_file(log_dir, "ricky").mkdir(parents=True)
+
+    result = logs.log_entries()
+
+    assert result["available"] is False
+    assert result["entries"] == []
+    assert result["failure"]
+
+
+def test_the_logs_report_when_no_files_exist() -> None:
+    assert logs.log_entries() == {
         "available": False,
         "entries": [],
-        "error": "journal is not available",
+        "failure": "log files are not available",
     }
-
-
-def test_the_scan_is_cached_until_the_assistant_start_changes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    commands: list[list[str]] = []
-    starts = 0
-
-    def run(command: list[str]) -> subprocess.CompletedProcess[str]:
-        nonlocal starts
-        commands.append(command)
-        if command[0] == "systemctl":
-            starts += 1
-            start = START if starts <= 2 else "Wed 2026-10-31 11:00:00 CET"
-            return completed(command, stdout=f"{start}\n")
-        return completed(command, stdout="")
-
-    monkeypatch.setattr(logs.shutil, "which", lambda _name: "/usr/bin/journalctl")
-    monkeypatch.setattr(logs, "_run", run)
-
-    logs.scan()
-    logs.scan()
-
-    assert [command for command in commands if command[0] == "journalctl"] == [
-        journal_command("ricky", since=start_epoch()),
-        journal_command("ricky-dashboard", since=start_epoch()),
-    ]
-
-    logs.scan()
-
-    later = start_epoch("Wed 2026-10-31 11:00:00 CET")
-    assert [command for command in commands if command[0] == "journalctl"] == [
-        journal_command("ricky", since=start_epoch()),
-        journal_command("ricky-dashboard", since=start_epoch()),
-        journal_command("ricky", since=later),
-        journal_command("ricky-dashboard", since=later),
-    ]
-
-
-def test_the_assistant_start_is_read_from_systemctl(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(logs, "_run", lambda command: completed(command, stdout=f"{START}\n"))
-
-    assert logs._assistant_start() == start_epoch()
-
-
-def test_the_assistant_start_falls_back_to_one_day(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(logs, "_run", lambda command: completed(command, stdout=""))
-    monkeypatch.setattr(logs.time, "time", lambda: 1000.0)
-
-    assert logs._assistant_start() == 1000.0 - 24 * 60 * 60

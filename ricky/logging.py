@@ -1,18 +1,25 @@
 import dataclasses
 import enum
 import logging
+from io import TextIOWrapper
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any
 
 import structlog
 from opentelemetry.trace import format_span_id, format_trace_id, get_current_span
 from structlog.typing import EventDict, WrappedLogger
 
+from ricky.config import LOG_BACKUPS, log_path
+
+LOG_MAX_BYTES = 1_000_000
+
 
 def get_logger() -> structlog.BoundLogger:
     return structlog.get_logger()
 
 
-def setup_logging(level: int | str = logging.INFO) -> None:
+def setup_logging(level: int | str = logging.INFO, *, service: str | None = None) -> None:
     if isinstance(level, str):
         level = logging.getLevelNamesMapping()[level.upper()]
 
@@ -28,32 +35,75 @@ def setup_logging(level: int | str = logging.INFO) -> None:
         cache_logger_on_first_use=True,
     )
 
-    formatter = structlog.stdlib.ProcessorFormatter(
-        processors=[
-            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            structlog.dev.ConsoleRenderer(),
-        ],
-        foreign_pre_chain=[
-            structlog.stdlib.ExtraAdder(),
-            structlog.stdlib.add_log_level,
-            structlog.stdlib.add_logger_name,
-            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S"),
-            _add_trace_context,
-        ],
-    )
-
-    handler = logging.StreamHandler()
-    handler.setFormatter(formatter)
-
     root = logging.getLogger()
     root.handlers.clear()
-    root.addHandler(handler)
+    console = logging.StreamHandler()
+    console.setFormatter(_console_formatter())
+    root.addHandler(console)
     root.setLevel(level)
+    if service is not None:
+        _add_file_handler(root, service)
 
     logging.getLogger("websockets").setLevel(logging.WARNING)
     logging.getLogger("reachy_mini.media.audio_control_utils").setLevel(logging.WARNING)
     logging.getLogger("primp").setLevel(logging.WARNING)
     logging.getLogger("ddgs").setLevel(logging.WARNING)
+
+
+def _add_file_handler(root: logging.Logger, service: str) -> None:
+    path = log_path(service)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path.parent.chmod(0o700)
+        handler: logging.Handler = _PrivateRotatingFileHandler(
+            path,
+            maxBytes=LOG_MAX_BYTES,
+            backupCount=LOG_BACKUPS,
+            encoding="utf-8",
+        )
+        handler.setFormatter(_file_formatter())
+    except OSError as error:
+        get_logger().warning("log file is unavailable", service=service, error=str(error))
+        return
+    root.addHandler(handler)
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self) -> TextIOWrapper:
+        stream = super()._open()
+        Path(self.baseFilename).chmod(0o600)
+        return stream
+
+
+def _console_formatter() -> structlog.stdlib.ProcessorFormatter:
+    return structlog.stdlib.ProcessorFormatter(
+        processors=[
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            structlog.dev.ConsoleRenderer(),
+        ],
+        foreign_pre_chain=_pre_chain(structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S")),
+    )
+
+
+def _file_formatter() -> structlog.stdlib.ProcessorFormatter:
+    return structlog.stdlib.ProcessorFormatter(
+        processors=[
+            structlog.processors.format_exc_info,
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            structlog.processors.JSONRenderer(),
+        ],
+        foreign_pre_chain=_pre_chain(structlog.processors.TimeStamper(fmt="iso", utc=True)),
+    )
+
+
+def _pre_chain(timestamp: structlog.processors.TimeStamper) -> list[Any]:
+    return [
+        structlog.stdlib.ExtraAdder(),
+        structlog.stdlib.add_log_level,
+        structlog.stdlib.add_logger_name,
+        timestamp,
+        _add_trace_context,
+    ]
 
 
 def get_uvicorn_log_config(log_level: str) -> dict:

@@ -227,6 +227,10 @@ main {
   color: var(--red);
 }
 
+.error-chip[hidden] {
+  display: none;
+}
+
 .range {
   display: flex;
   border: 1px solid var(--line);

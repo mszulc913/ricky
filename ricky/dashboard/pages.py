@@ -3,6 +3,13 @@ from html import escape
 
 from ricky.config import Config
 
+LEVEL_FILTERS = (("all", "all"), ("warn", "warn+"), ("error", "errors"))
+_LEVEL_BUTTONS = "".join(
+    f'<button type="button" data-levels="{value}" '
+    f'aria-pressed="{str(value == "all").lower()}">{label}</button>'
+    for value, label in LEVEL_FILTERS
+)
+
 
 @dataclass(frozen=True)
 class Page:
@@ -66,9 +73,7 @@ PAGES = (
             '<label class="search"><input id="log-search" type="search" '
             'placeholder="Filter log lines"></label>'
             '<div class="range" id="log-levels" role="group" aria-label="Log severity">'
-            '<button type="button" data-levels="all" aria-pressed="true">all</button>'
-            '<button type="button" data-levels="warn" aria-pressed="false">warn+</button>'
-            '<button type="button" data-levels="error" aria-pressed="false">errors</button>'
+            f"{_LEVEL_BUTTONS}"
             "</div>"
             '<button class="action" id="refresh-logs" type="button">refresh logs</button>'
             "</div>"

@@ -168,7 +168,6 @@ def system_state() -> dict[str, object]:
     return {
         "systemctl_available": systemctl_available,
         "assistant_service": service_state(RICKY_SERVICE) if systemctl_available else None,
-        "logs_available": shutil.which("journalctl") is not None,
     }
 
 

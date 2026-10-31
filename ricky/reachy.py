@@ -9,6 +9,7 @@ from ricky.config import ConfigStore
 from ricky.logging import get_logger, setup_logging
 from ricky.robot.reachy import ReachyAudioDevice, ReachyMotionDevice
 from ricky.runtime import serve
+from ricky.service import RICKY_SERVICE
 
 logger = get_logger()
 
@@ -18,7 +19,7 @@ _STOP_POLL_INTERVAL = 0.1
 class RickyApp(ReachyMiniApp):
     def __init__(self, config_store: ConfigStore, running_on_wireless: bool = False) -> None:
         self._config_store = config_store
-        setup_logging(level=config_store.current.log_level)
+        setup_logging(level=config_store.current.log_level, service=RICKY_SERVICE)
         super().__init__(running_on_wireless)
 
     def run(self, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:

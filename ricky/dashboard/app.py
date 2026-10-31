@@ -229,14 +229,14 @@ async def _system(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     metrics = request.app[_METRICS]
     levels = request.query.get("levels")
-    levels = levels if levels in {"warn", "error"} else None
-    health, state, journal = await asyncio.gather(
+    levels = levels if levels in logs.PROBLEM_LEVELS else None
+    health, state, log_entries = await asyncio.gather(
         asyncio.to_thread(system.health, config, metrics.latest()),
         asyncio.to_thread(system.system_state),
-        asyncio.to_thread(logs.journal, levels),
+        asyncio.to_thread(logs.log_entries, levels),
     )
     return web.json_response(
-        {"health": health, "history": metrics.report(), "system": state, "logs": journal}
+        {"health": health, "history": metrics.report(), "system": state, "logs": log_entries}
     )
 
 

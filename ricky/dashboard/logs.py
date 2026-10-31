@@ -1,38 +1,26 @@
-import re
-import shutil
-import subprocess
+import json
 import threading
-import time
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
-from ricky.service import RICKY_SERVICE
+from ricky.config import log_path, log_paths
+from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 
 _TAIL_LINES = 200
-_CACHE_SECONDS = 30.0
-_FALLBACK_WINDOW_SECONDS = 24 * 60 * 60
-_TIMEOUT_SECONDS = 30
-_DASHBOARD_SERVICE = "ricky-dashboard"
-_UNITS = (("assistant", RICKY_SERVICE), ("dashboard", _DASHBOARD_SERVICE))
-_PROBLEM_LEVELS = frozenset({"warn", "error"})
-
-_JOURNAL = re.compile(r"^(?P<stamp>\S+)\s+\S+\s+[^:]+:\s?(?P<message>.*)$")
-_STRUCTURED = re.compile(
-    r"^(?P<date>\d{4}-\d{2}-\d{2}) (?P<time>\d{2}:\d{2}:\d{2})"
-    r"\s+\[(?P<level>[^\]]+)\]\s*(?P<message>.*)$"
-)
-_SOURCE = re.compile(r"\s*\[([^\]]+)\]\s*$")
-_EXCEPTION_TAIL = re.compile(r"^[A-Za-z_][\w.]*:\s")
-_ERROR_WORDS = re.compile(
-    r"\b(error|fatal|critical|exception|traceback|failed|refused)\b", re.IGNORECASE
-)
-_WARN_WORDS = re.compile(r"\b(warn|warning)\b", re.IGNORECASE)
-_CONTINUATIONS = (
-    "Traceback (most recent call last):",
-    "Caused by:",
-    "During handling",
-    "The above exception",
+PROBLEM_LEVELS = frozenset({"warn", "error"})
+_SERVICES = (("assistant", RICKY_SERVICE), ("dashboard", DASHBOARD_SERVICE))
+_RESERVED = frozenset(
+    {
+        "event",
+        "exception",
+        "level",
+        "logger",
+        "positional_args",
+        "span_id",
+        "stack_info",
+        "timestamp",
+        "trace_id",
+    }
 )
 
 
@@ -47,249 +35,176 @@ class LogEntry:
 
 
 @dataclass(frozen=True)
-class Report:
+class _Scan:
+    signature: tuple[tuple[str, int, int], ...]
+    entries: list[LogEntry]
     available: bool
-    entries: tuple[LogEntry, ...]
-    errors: int
-    warnings: int
-    since: float
-    error: str | None = None
+    failure: str | None
 
 
-@dataclass
-class _Block:
-    at: float
-    time: str
-    level: str
-    parts: list[str]
-    traceback: bool = False
-
-    def entry(self, service: str) -> LogEntry:
-        message = "\n".join(self.parts).rstrip()
-        source, message = _split_source(message)
-        return LogEntry(
-            service=service,
-            at=self.at,
-            time=self.time,
-            level=self.level,
-            message=message,
-            source=source,
-        )
+_CACHE: _Scan | None = None
+_CACHE_LOCK = threading.Lock()
 
 
-@dataclass(frozen=True)
-class _Cache:
-    since: float
-    at: float
-    report: Report
+def log_entries(levels: str | None = None) -> dict[str, object]:
+    if levels in PROBLEM_LEVELS:
+        entries, available, failure = _history()
+        entries = [entry for entry in entries if entry.level in PROBLEM_LEVELS]
+        if levels == "error":
+            entries = [entry for entry in entries if entry.level == "error"]
+        entries = entries[-_TAIL_LINES:]
+    else:
+        entries, available, failure = _entries(backups=False, tail=_TAIL_LINES)
+    return _response(entries, available, failure)
 
 
-_CACHE: _Cache | None = None
-_LOCK = threading.Lock()
+def counts() -> dict[str, object]:
+    entries, available, _ = _history()
+    return {
+        "errors": sum(entry.level == "error" for entry in entries),
+        "warnings": sum(entry.level == "warn" for entry in entries),
+        "available": available,
+    }
 
 
-def journal(levels: str | None = None) -> dict[str, object]:
-    if levels in _PROBLEM_LEVELS:
-        report = scan()
-        entries = tuple(
-            entry for entry in report.entries if levels == "warn" or entry.level == "error"
-        )
-        return _response(entries, report.available, report.error, since=report.since)
-    entries, available, error = _fetch(("-n", str(_TAIL_LINES)))
-    return _response(entries, available, error)
-
-
-def counts() -> dict[str, int]:
-    report = scan()
-    return {"errors": report.errors, "warnings": report.warnings}
-
-
-def scan() -> Report:
+def _history() -> tuple[list[LogEntry], bool, str | None]:
     global _CACHE
-    since = _assistant_start()
-    now = time.monotonic()
-    with _LOCK:
-        if _CACHE is not None and _CACHE.since == since and now - _CACHE.at < _CACHE_SECONDS:
-            return _CACHE.report
-        entries, available, error = _fetch(("--since", f"@{int(since)}"))
-        problems = tuple(entry for entry in entries if entry.level in _PROBLEM_LEVELS)
-        report = Report(
-            available=available,
-            entries=problems,
-            errors=sum(entry.level == "error" for entry in problems),
-            warnings=sum(entry.level == "warn" for entry in problems),
-            since=since,
-            error=error,
-        )
-        _CACHE = _Cache(since=since, at=now, report=report)
-        return report
+    signature = _signature()
+    with _CACHE_LOCK:
+        cached = _CACHE
+    if cached is not None and cached.signature == signature:
+        return cached.entries, cached.available, cached.failure
+    entries, available, failure = _entries(backups=True)
+    with _CACHE_LOCK:
+        _CACHE = _Scan(signature, entries, available, failure)
+    return entries, available, failure
+
+
+def _signature() -> tuple[tuple[str, int, int], ...]:
+    signature: list[tuple[str, int, int]] = []
+    for _, service in _SERVICES:
+        for path in log_paths(service):
+            try:
+                stat = path.stat()
+            except OSError:
+                signature.append((str(path), -1, -1))
+            else:
+                signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+    return tuple(signature)
 
 
 def _response(
-    entries: Iterable[LogEntry],
+    entries: list[LogEntry],
     available: bool,
-    error: str | None,
-    *,
-    since: float | None = None,
+    failure: str | None,
 ) -> dict[str, object]:
     response: dict[str, object] = {
         "available": available,
         "entries": [asdict(entry) for entry in entries],
     }
-    if since is not None:
-        response["since"] = since
-    if error is not None:
-        response["error"] = error
+    if failure is not None:
+        response["failure"] = failure
     return response
 
 
-def _fetch(args: tuple[str, ...]) -> tuple[list[LogEntry], bool, str | None]:
+def _entries(*, backups: bool, tail: int | None = None) -> tuple[list[LogEntry], bool, str | None]:
     entries: list[LogEntry] = []
     available = False
     failure: str | None = None
-    for service, unit in _UNITS:
-        result = _journal_lines(unit, *args)
-        if result is None or result.returncode != 0:
-            message = "journal is not available" if result is None else result.stderr.strip()
-            failure = failure or message
+    for label, service in _SERVICES:
+        found, service_available, service_failure = _service_entries(
+            label, service, backups=backups
+        )
+        entries.extend(found if tail is None else found[-tail:])
+        available = available or service_available
+        failure = failure or service_failure
+    entries.sort(key=lambda entry: entry.at)
+    if not available:
+        failure = failure or "log files are not available"
+    return entries, available, failure
+
+
+def _service_entries(
+    label: str, service: str, *, backups: bool
+) -> tuple[list[LogEntry], bool, str | None]:
+    entries: list[LogEntry] = []
+    available = False
+    failure: str | None = None
+    for path in log_paths(service) if backups else [log_path(service)]:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            failure = failure or error.strerror or str(error)
             continue
         available = True
-        entries.extend(_entries(service, result.stdout.splitlines()))
-    entries.sort(key=lambda entry: entry.at)
-    return entries, available, None if available else failure
+        entries.extend(_parse(label, lines))
+    return entries, available, failure
 
 
-def _journal_lines(unit: str, *args: str) -> subprocess.CompletedProcess[str] | None:
-    if shutil.which("journalctl") is None:
-        return None
-    return _run(["journalctl", "-u", unit, *args, "--no-pager", "-o", "short-iso"])
-
-
-def _run(command: list[str]) -> subprocess.CompletedProcess[str] | None:
-    try:
-        return subprocess.run(command, capture_output=True, text=True, timeout=_TIMEOUT_SECONDS)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _entries(service: str, lines: Iterable[str]) -> list[LogEntry]:
-    blocks: list[_Block] = []
-    current: _Block | None = None
+def _parse(label: str, lines: list[str]) -> list[LogEntry]:
+    entries: list[LogEntry] = []
     for line in lines:
-        if line.startswith("-- "):
-            current = _unstructured("", line)
-            blocks.append(current)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
             continue
-        journal = _JOURNAL.match(line)
-        if journal is None:
-            if current is None:
-                current = _unstructured("", line)
-                blocks.append(current)
-            else:
-                current.parts.append(line)
-            continue
-        stamp = journal.group("stamp")
-        message = journal.group("message")
-        structured = _STRUCTURED.match(message)
-        if structured is not None:
-            current = _structured(stamp, structured)
-            blocks.append(current)
-            continue
-        if current is not None and _continues(message, current):
-            current.parts.append(message)
-            current.traceback = current.traceback or message.startswith("Traceback")
-            continue
-        current = _unstructured(stamp, message)
-        blocks.append(current)
-    return [block.entry(service) for block in blocks]
+        if isinstance(record, dict):
+            entry = _entry(label, record)
+            if entry is not None:
+                entries.append(entry)
+    return entries
 
 
-def _structured(stamp: str, match: re.Match[str]) -> _Block:
-    return _Block(
-        at=_epoch(stamp),
-        time=match.group("time"),
-        level=_level(match.group("level").strip().lower()),
-        parts=[match.group("message")],
+def _entry(label: str, record: dict[str, object]) -> LogEntry | None:
+    moment = _moment(record.get("timestamp"))
+    if moment is None:
+        return None
+    source = record.get("logger")
+    return LogEntry(
+        service=label,
+        at=moment.timestamp(),
+        time=moment.astimezone().strftime("%H:%M:%S"),
+        level=_level(record.get("level")),
+        message=_message(record.get("event"), record),
+        source=source if isinstance(source, str) else "",
     )
 
 
-def _unstructured(stamp: str, message: str) -> _Block:
-    return _Block(
-        at=_epoch(stamp),
-        time=_clock(stamp),
-        level=_keyword_level(message),
-        parts=[message],
-        traceback=message.startswith("Traceback"),
-    )
+def _message(event: object, record: dict[str, object]) -> str:
+    parts = [] if event is None else [str(event)]
+    for key in sorted(record):
+        if key in _RESERVED or key.startswith("_"):
+            continue
+        parts.append(f"{key}={_render(record[key])}")
+    message = " ".join(parts).rstrip()
+    exception = record.get("exception")
+    return f"{message}\n{exception}" if isinstance(exception, str) else message
 
 
-def _continues(message: str, block: _Block) -> bool:
-    if message.startswith((" ", "\t")):
-        return True
-    if message.startswith(_CONTINUATIONS):
-        return True
-    return block.traceback and bool(_EXCEPTION_TAIL.match(message))
+def _render(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _level(value: str) -> str:
+def _level(value: object) -> str:
     match value:
         case "warning" | "warn":
             return "warn"
         case "error" | "critical" | "fatal":
             return "error"
-        case _:
+        case str():
             return value or "info"
+        case _:
+            return "info"
 
 
-def _keyword_level(message: str) -> str:
-    if _ERROR_WORDS.search(message):
-        return "error"
-    if _WARN_WORDS.search(message):
-        return "warn"
-    return "info"
-
-
-def _split_source(message: str) -> tuple[str, str]:
-    first, separator, rest = message.partition("\n")
-    match = _SOURCE.search(first)
-    if match is None:
-        return "", message
-    first = first[: match.start()].rstrip()
-    return match.group(1), first + (separator + rest if separator else "")
-
-
-def _epoch(stamp: str) -> float:
-    try:
-        return datetime.fromisoformat(stamp).timestamp()
-    except ValueError:
-        return 0.0
-
-
-def _clock(stamp: str) -> str:
-    try:
-        return datetime.fromisoformat(stamp).strftime("%H:%M:%S")
-    except ValueError:
-        return ""
-
-
-def _assistant_start() -> float:
-    result = _run(["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", RICKY_SERVICE])
-    if (
-        result is not None
-        and result.returncode == 0
-        and (start := _parse_start(result.stdout)) is not None
-    ):
-        return start
-    return time.time() - _FALLBACK_WINDOW_SECONDS
-
-
-def _parse_start(value: str) -> float | None:
-    text = value.strip()
-    if text.isdigit():
-        return float(text)
-    if len(text) < 23:
+def _moment(value: object) -> datetime | None:
+    if not isinstance(value, str):
         return None
     try:
-        return datetime.strptime(text[4:23], "%Y-%m-%d %H:%M:%S").astimezone().timestamp()
+        return datetime.fromisoformat(value)
     except ValueError:
         return None

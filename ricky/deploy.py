@@ -19,12 +19,11 @@ from ricky.config import (
 from ricky.dashboard.network import dashboard_urls
 from ricky.logging import get_logger
 from ricky.remote import ROOT_USER, Host, RemoteError
-from ricky.service import RICKY_SERVICE, RICKY_VENV
+from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE, RICKY_VENV
 
 logger = get_logger()
 
 _SERVICE_USER = "pollen"
-_DASHBOARD_SERVICE = "ricky-dashboard"
 
 _ASSETS_PACKAGE = "ricky.deploy_assets"
 _SYNCED_SOURCES = ("pyproject.toml", "uv.lock", ".python-version", "ricky")
@@ -36,7 +35,7 @@ _PERSONA_FILE = _SETTINGS_DIR / "RICKY.md"
 _INSTALL_ROOT = Path("/opt/ricky")
 _SYSTEMD_UNITS_DIR = Path("/etc/systemd/system")
 _RICKY_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{RICKY_SERVICE}.service"
-_DASHBOARD_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{_DASHBOARD_SERVICE}.service"
+_DASHBOARD_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{DASHBOARD_SERVICE}.service"
 _DASHBOARD_SUDOERS_FILE = Path("/etc/sudoers.d/ricky-dashboard")
 _MISSING = object()
 
@@ -91,7 +90,7 @@ def deploy(
     services = [RICKY_SERVICE]
     if dashboard_enabled:
         _install_dashboard(host)
-        services.append(_DASHBOARD_SERVICE)
+        services.append(DASHBOARD_SERVICE)
     else:
         _remove_dashboard(host)
     host.run(["systemctl", "daemon-reload"], user=ROOT_USER)
@@ -263,13 +262,12 @@ def _install_dashboard(host: Host) -> None:
 def _install_dashboard_permissions(host: Host) -> None:
     logger.info("granting dashboard restart permission")
     host.write(_DASHBOARD_SUDOERS_FILE, _sudoers_rule(), mode=0o440, owner=ROOT_USER)
-    host.run(["usermod", "-aG", "systemd-journal", _SERVICE_USER], user=ROOT_USER)
 
 
 def _remove_dashboard(host: Host) -> None:
     logger.info("removing dashboard service")
     script = (
-        f"systemctl disable --now {_DASHBOARD_SERVICE} 2>/dev/null || true; "
+        f"systemctl disable --now {DASHBOARD_SERVICE} 2>/dev/null || true; "
         f"rm -f {_DASHBOARD_UNIT_FILE} {_DASHBOARD_SUDOERS_FILE}"
     )
     host.run(["sh", "-c", script], user=ROOT_USER)

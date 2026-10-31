@@ -1,8 +1,12 @@
 import dataclasses
 import enum
+import json
 import logging
 import re
+import stat
 from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,11 +14,17 @@ import structlog
 from opentelemetry import _logs, trace
 from opentelemetry._logs import SeverityNumber
 
+from ricky.dashboard import logs
 from ricky.logging import get_logger, setup_logging
+from ricky.service import RICKY_SERVICE
 from ricky.telemetry import otel_log_handler
 from tests.helpers import RecordedTelemetry, spans_named
 
 tracer = trace.get_tracer(__name__)
+
+
+def read_records(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +34,8 @@ def restore_logging() -> Iterator[None]:
     handlers, level = list(root.handlers), root.level
     yield
     structlog.configure(**config)
+    for handler in root.handlers:
+        handler.close()
     root.handlers.clear()
     for handler in handlers:
         root.addHandler(handler)
@@ -182,3 +194,159 @@ def test_the_console_shows_the_active_trace(capsys: pytest.CaptureFixture[str]) 
     assert f"span_id={context.span_id:016x}" in inside
     assert "trace_id" not in outside
     assert "span_id" not in outside
+
+
+def test_a_service_writes_json_lines_to_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+    setup_logging("INFO", service="ricky")
+    logger = get_logger()
+
+    logger.info("hello", answer=42)
+    logger.error("broken", reason="boom")
+
+    first, second = read_records(path)
+    first_timestamp = first.pop("timestamp")
+    assert datetime.fromisoformat(first_timestamp).tzinfo is not None
+    assert first == {"event": "hello", "answer": 42, "level": "info", "logger": __name__}
+    second_timestamp = second.pop("timestamp")
+    assert datetime.fromisoformat(second_timestamp).tzinfo is not None
+    assert second == {
+        "event": "broken",
+        "level": "error",
+        "logger": __name__,
+        "reason": "boom",
+    }
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_a_service_creates_a_private_log_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "state" / "logs" / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+    setup_logging("INFO", service="ricky")
+
+    get_logger().info("hello")
+
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+def test_a_service_rotates_its_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+    monkeypatch.setattr("ricky.logging.LOG_MAX_BYTES", 1)
+    setup_logging("INFO", service="ricky")
+    logger = get_logger()
+
+    logger.info("first")
+    logger.info("second")
+
+    current = [json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines()]
+    previous = [
+        json.loads(line)["event"]
+        for line in Path(f"{path}.1").read_text(encoding="utf-8").splitlines()
+    ]
+    assert (previous, current) == (["first"], ["second"])
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(Path(f"{path}.1").stat().st_mode) == 0o600
+
+
+def test_a_service_file_keeps_the_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+    setup_logging("INFO", service="ricky")
+    logger = get_logger()
+
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        logger.exception("failed")
+
+    [record] = read_records(path)
+    timestamp = record.pop("timestamp")
+    exception = record.pop("exception")
+    assert datetime.fromisoformat(timestamp).tzinfo is not None
+    assert record == {"event": "failed", "level": "error", "logger": __name__}
+    assert exception.startswith("Traceback")
+    assert "ValueError: boom" in exception
+
+
+def test_a_foreign_logger_writes_the_same_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+    setup_logging("INFO", service="ricky")
+
+    logging.getLogger("uvicorn.error").warning("foreign")
+
+    [record] = read_records(path)
+    timestamp = record.pop("timestamp")
+    assert datetime.fromisoformat(timestamp).tzinfo is not None
+    assert record == {"event": "foreign", "level": "warning", "logger": "uvicorn.error"}
+
+
+def test_the_file_round_trips_through_the_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda service: tmp_path / f"{service}.jsonl")
+    monkeypatch.setattr(
+        "ricky.dashboard.logs.log_path", lambda service: tmp_path / f"{service}.jsonl"
+    )
+    setup_logging("INFO", service=RICKY_SERVICE)
+
+    get_logger().info("hello", answer=42)
+
+    [raw] = read_records(path)
+    moment = datetime.fromisoformat(raw["timestamp"])
+    assert logs.log_entries() == {
+        "available": True,
+        "entries": [
+            {
+                "service": "assistant",
+                "at": moment.timestamp(),
+                "time": moment.astimezone().strftime("%H:%M:%S"),
+                "level": "info",
+                "message": "hello answer=42",
+                "source": __name__,
+            }
+        ],
+    }
+
+
+def test_a_service_starts_without_its_log_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr("ricky.logging._PrivateRotatingFileHandler", refuse)
+    setup_logging("INFO", service="ricky")
+
+    get_logger().info("hello")
+
+    assert "log file is unavailable" in capsys.readouterr().err
+    assert not path.exists()
+
+
+def test_logging_without_a_service_writes_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ricky.jsonl"
+    monkeypatch.setattr("ricky.logging.log_path", lambda _service: path)
+    setup_logging("INFO")
+
+    get_logger().info("hello")
+
+    assert not path.exists()
