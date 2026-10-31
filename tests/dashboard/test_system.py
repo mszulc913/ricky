@@ -126,47 +126,6 @@ def test_a_refused_signal_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         system.sleep_assistant()
 
 
-def test_logs_are_unavailable_without_journalctl(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system.shutil, "which", lambda _name: None)
-
-    assert system.journal() == {"available": False, "lines": []}
-
-
-@pytest.mark.parametrize(
-    ("result", "expected"),
-    [
-        pytest.param(
-            completed("line one\nline two\n"),
-            {"available": True, "lines": ["line one", "line two"]},
-            id="read",
-        ),
-        pytest.param(
-            completed(stderr="no access\n", returncode=1),
-            {"available": False, "lines": [], "error": "no access"},
-            id="refused",
-        ),
-        pytest.param(
-            None,
-            {"available": False, "lines": [], "error": "journal is not available"},
-            id="not-run",
-        ),
-    ],
-)
-def test_the_journal_reports_its_lines_or_why_it_has_none(
-    monkeypatch: pytest.MonkeyPatch,
-    result: subprocess.CompletedProcess[str] | None,
-    expected: dict[str, object],
-) -> None:
-    commands = []
-    monkeypatch.setattr(system.shutil, "which", lambda _name: "/usr/bin/journalctl")
-    monkeypatch.setattr(system, "_run", lambda command: commands.append(command) or result)
-
-    journal = system.journal(limit=2)
-
-    assert journal == expected
-    assert commands == [["journalctl", "-u", "ricky", "-n", "2", "--no-pager", "-o", "short-iso"]]
-
-
 def test_service_state_is_unknown_when_systemctl_does_not_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

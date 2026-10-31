@@ -7,7 +7,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 
 from ricky.config import ConfigError, ConfigStore, DashboardConfig, dashboard_dir, telemetry_path
-from ricky.dashboard import data, pages, queries, system
+from ricky.dashboard import data, logs, pages, queries, system
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,
     LoginLimiter,
@@ -169,7 +169,10 @@ async def _logout(_request: web.Request) -> web.StreamResponse:
 
 
 async def _status(_request: web.Request) -> web.Response:
-    state = await asyncio.to_thread(system.system_state)
+    state, counts = await asyncio.gather(
+        asyncio.to_thread(system.system_state),
+        asyncio.to_thread(logs.counts),
+    )
     service = state.get("assistant_service")
     online = isinstance(service, dict) and service.get("state") == "active"
     return web.json_response(
@@ -177,6 +180,7 @@ async def _status(_request: web.Request) -> web.Response:
             "online": online,
             "assistant_service": service,
             "telemetry_available": telemetry_path().is_file(),
+            "logs": counts,
         }
     )
 
@@ -224,13 +228,15 @@ async def _config(request: web.Request) -> web.Response:
 async def _system(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     metrics = request.app[_METRICS]
-    health, state, logs = await asyncio.gather(
+    levels = request.query.get("levels")
+    levels = levels if levels in {"warn", "error"} else None
+    health, state, journal = await asyncio.gather(
         asyncio.to_thread(system.health, config, metrics.latest()),
         asyncio.to_thread(system.system_state),
-        asyncio.to_thread(system.journal),
+        asyncio.to_thread(logs.journal, levels),
     )
     return web.json_response(
-        {"health": health, "history": metrics.report(), "system": state, "logs": logs}
+        {"health": health, "history": metrics.report(), "system": state, "logs": journal}
     )
 
 
