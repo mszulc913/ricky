@@ -10,7 +10,13 @@ from zoneinfo import ZoneInfo
 from ricky.config import Config, ConfigOption, config_options
 from ricky.dashboard import queries
 from ricky.dashboard.usage import usage_totals
-from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionID, SummaryEntry
+from ricky.llm.storage import (
+    HistoryEntry,
+    JsonlSessionStore,
+    MessageEntry,
+    SessionID,
+    SummaryEntry,
+)
 
 _TYPE_LABELS: dict[type, str] = {
     str: "string",
@@ -69,6 +75,10 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
         "entries": [_entry(entry) for entry in message_entries if entry.message.role != "system"],
         "system_prompt": next(
             (entry.message.text for entry in message_entries if entry.message.role == "system"),
+            "",
+        ),
+        "history": next(
+            (entry.message.text for entry in session.entries if isinstance(entry, HistoryEntry)),
             "",
         ),
         "usage": usage_totals(session.usages),

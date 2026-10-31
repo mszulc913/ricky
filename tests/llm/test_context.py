@@ -6,7 +6,13 @@ from opentelemetry import trace
 
 from ricky.llm.context import AgentContext, ClosedSession
 from ricky.llm.history import SessionHistory
-from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
+from ricky.llm.prompt import (
+    HISTORY_PREAMBLE,
+    SYSTEM_PROMPT,
+    EmotionTagsSection,
+    FileSection,
+    StaticSection,
+)
 from ricky.llm.storage import HistoryEntry, JsonlSessionStore, MessageEntry
 from ricky.llm.tools import Sleep
 from ricky.llm.types import Message, Role, Text, Usage
@@ -29,9 +35,11 @@ RAIN_HISTORY = Message(
     role="user",
     content=[
         Text(
-            content="""\
+            content=f"""\
 <history>
-<conversation date="2026-10-21 19:42 Wednesday" title="Rain">
+{HISTORY_PREAMBLE}
+<conversation date="2026-10-21 19:42 Wednesday">
+<title>Rain</title>
 - It rained.
 </conversation>
 </history>"""

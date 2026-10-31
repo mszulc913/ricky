@@ -317,11 +317,21 @@ async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
     assert (await store.get_session(summarized)).summary == kept
 
 
-async def test_the_sweep_leaves_the_stored_history_out_of_the_transcript(tmp_path: Path) -> None:
+async def test_the_sweep_sends_the_stored_history_where_the_session_had_it(
+    tmp_path: Path,
+) -> None:
     store = JsonlSessionStore(tmp_path)
-    session_id = await write_session(store, tmp_path, 20, "Will it rain?")
+    session_id = write_session_header(tmp_path, "Will it rain?", datetime(2026, 10, 20, tzinfo=UTC))
     history = Message(role="user", content=[Text(content="<history>\n</history>")])
-    await store.append(session_id, HistoryEntry(message=history))
+    question = Message(role="user", content=[Text(content="Will it rain?")])
+    await store.append(
+        session_id,
+        [
+            MessageEntry(message=TRANSCRIPT[0]),
+            HistoryEntry(message=history),
+            MessageEntry(message=question),
+        ],
+    )
     completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
 
     await summarizer(completion, store).sweep()
@@ -330,7 +340,8 @@ async def test_the_sweep_leaves_the_stored_history_out_of_the_transcript(tmp_pat
         Request(
             [
                 TRANSCRIPT[0],
-                Message(role="user", content=[Text(content="Will it rain?")]),
+                history,
+                question,
                 SUMMARY_REQUEST,
             ],
             tools=TOOLS,

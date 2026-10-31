@@ -150,7 +150,7 @@ async def test_the_history_a_session_opened_with_is_not_searched() -> None:
     assert rows == []
 
 
-async def test_a_session_detail_leaves_out_the_history() -> None:
+async def test_a_session_detail_shows_the_history_apart_from_the_transcript() -> None:
     config = Config()
     entries = transcript(datetime.now(UTC))
     plain = await stored_session(config, entries)
@@ -164,6 +164,7 @@ async def test_a_session_detail_leaves_out_the_history() -> None:
         **plain_detail,
         "id": str(with_history.id),
         "timestamp": with_history.timestamp.isoformat(),
+        "history": "<history>\n- Took an umbrella.\n</history>",
     }
 
 
@@ -244,6 +245,7 @@ async def test_a_session_detail_contains_the_transcript() -> None:
             },
         ],
         "system_prompt": "You are Ricky.",
+        "history": "",
         "usage": {
             "input": 100,
             "output": 20,
@@ -302,6 +304,7 @@ async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None
             },
         ],
         "system_prompt": "You are Ricky.",
+        "history": "",
         "usage": {
             "input": 200,
             "output": 40,

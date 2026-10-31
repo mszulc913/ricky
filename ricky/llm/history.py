@@ -2,6 +2,7 @@ import html
 from zoneinfo import ZoneInfo
 
 from ricky.config import ConfigView
+from ricky.llm.prompt import HISTORY_PREAMBLE
 from ricky.llm.storage import Session, SessionStore, SummaryEntry
 from ricky.llm.types import Message, Text
 
@@ -28,16 +29,16 @@ class SessionHistory:
         conversations = "\n".join(
             _render_summary(session, summary, timezone) for session, summary in reversed(summarized)
         )
-        return Message(
-            role="user", content=[Text(content=f"<history>\n{conversations}\n</history>")]
-        )
+        content = f"<history>\n{HISTORY_PREAMBLE}\n{conversations}\n</history>"
+        return Message(role="user", content=[Text(content=content)])
 
 
 def _render_summary(session: Session, summary: SummaryEntry, timezone: ZoneInfo) -> str:
     date = session.metadata.timestamp.astimezone(timezone).strftime(_DATE_FORMAT)
-    points = "\n".join(f"- {html.escape(point)}" for point in summary.points)
+    points = "\n".join(f"- {html.escape(point, quote=False)}" for point in summary.points)
     return (
-        f'<conversation date="{date}" title="{html.escape(summary.title)}">\n'
+        f'<conversation date="{date}">\n'
+        f"<title>{html.escape(summary.title, quote=False)}</title>\n"
         f"{points}\n"
         "</conversation>"
     )
