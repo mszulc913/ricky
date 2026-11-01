@@ -89,7 +89,7 @@ async def test_the_default_engine_keeps_false_wakes_within_the_configured_megaby
 ) -> None:
     stt = stt_config(tmp_path, false_wakes_max_megabytes=0.000_001)
     stream = segmented(spoken("hey_ricky.wav"), stt)
-    transcripts = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
+    transcripts = FakeSpeechToText(["Hey, tricky.", "tricky", "Hey, sticky.", "sticky"])
 
     async with Recorder(stt) as recorder:
         detector = build_detector(WakeConfig(), transcripts, lambda: feature_models, recorder)
@@ -97,7 +97,7 @@ async def test_the_default_engine_keeps_false_wakes_within_the_configured_megaby
             await sentences(detector, stream)
 
     kept = RecordingStore.false_wakes(stt.read().recordings).recent(limit=10)
-    assert [false_wake.transcript for false_wake in kept] == ["Hey, sticky."]
+    assert [false_wake.transcript for false_wake in kept] == ["sticky"]
 
 
 def test_the_openwakeword_engine_refuses_a_missing_model_file(

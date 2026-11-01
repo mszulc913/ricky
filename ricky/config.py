@@ -517,7 +517,7 @@ class WakeConfig(_Model):
         ),
     )
     phrases: Annotated[PhraseList, ModelVisible()] = Field(
-        default=("hej ricky", "hej riki", "hey ricky"),
+        default=("hej ricky", "hej riki", "hey ricky", "hi ricky"),
         description=(
             "Phrases the assistant listens for: the transcript and openwakeword+transcript "
             "engines match them, wake-record asks for them, and the openwakeword engine checks "

@@ -13,6 +13,7 @@ from ricky.voice.wake.engines import HEY_RICKY_MODEL
 from ricky.voice.wake.openwakeword import (
     FeatureModels,
     OpenWakeWordDetector,
+    Scored,
     WakeModelError,
     WakeScorer,
 )
@@ -26,6 +27,7 @@ PREROLL_SECONDS = 1.5
 FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
 PADDING_SECONDS = 1.0
 HEY_RICKY_SECONDS = 0.928
+HEARD_SAMPLES = 480 + 25 * MODEL_CHUNK_SAMPLES
 
 
 @pytest.fixture
@@ -76,7 +78,7 @@ def segmented(
 
 
 def score_all(scorer: WakeScorer, stream: list[AudioFrame]) -> list[float]:
-    return [score for frame in stream for score in scorer.score(frame)]
+    return [scored.score for frame in stream for scored in scorer.score(frame)]
 
 
 async def heard(detector: OpenWakeWordDetector, stream: list[HeardFrame]) -> bool:
@@ -102,7 +104,7 @@ class CountingScorer(WakeScorer):
         super().reset()
         self.resets += 1
 
-    def score(self, frame: AudioFrame) -> list[float]:
+    def score(self, frame: AudioFrame) -> list[Scored]:
         self.scored_seconds += frame.duration
         return super().score(frame)
 
@@ -154,6 +156,56 @@ def test_the_scores_do_not_depend_on_the_frame_size(
 
     assert len(reference) == len(pcm) // MODEL_CHUNK_SAMPLES
     assert scores == reference
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        pytest.param(0, id="first-chunk"),
+        pytest.param(24, id="window-not-yet-full"),
+        pytest.param(25, id="window-full"),
+        pytest.param(35, id="window-sliding"),
+    ],
+)
+def test_each_score_carries_the_audio_the_model_scored(
+    index: int, feature_models: FeatureModels
+) -> None:
+    pcm = spoken("hey_ricky.wav")
+    scorer = WakeScorer(HEY_RICKY_MODEL, feature_models)
+
+    scores = [scored for frame in frames(pcm) for scored in scorer.score(frame)]
+
+    end = (index + 1) * MODEL_CHUNK_SAMPLES
+    assert np.array_equal(scores[index].audio, pcm[max(0, end - HEARD_SAMPLES) : end])
+
+
+def test_a_reset_scorer_forgets_the_audio_it_heard(feature_models: FeatureModels) -> None:
+    scorer = WakeScorer(HEY_RICKY_MODEL, feature_models)
+    score_all(scorer, frames(spoken("hey_ricky.wav")))
+    scorer.reset()
+    pcm = spoken("weather_question.wav")
+
+    [first, *_] = [scored for frame in frames(pcm) for scored in scorer.score(frame)]
+
+    assert np.array_equal(first.audio, pcm[:MODEL_CHUNK_SAMPLES])
+
+
+async def test_the_detector_fires_with_the_score_and_the_audio_it_scored(
+    feature_models: FeatureModels,
+) -> None:
+    stream = frames(spoken("hey_ricky.wav"))
+    reference = WakeScorer(HEY_RICKY_MODEL, feature_models)
+    scores = [scored for frame in stream for scored in reference.score(frame)]
+    peak = max(scores, key=lambda scored: scored.score)
+    detector = OpenWakeWordDetector(
+        WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=peak.score
+    )
+
+    fired = [await detector.fire(frame, None) for frame in as_speech(stream)]
+
+    [scored] = [scored for scored in fired if scored is not None]
+    assert scored.score == peak.score
+    assert np.array_equal(scored.audio, peak.audio)
 
 
 def test_a_reset_scorer_scores_like_a_fresh_one(feature_models: FeatureModels) -> None:

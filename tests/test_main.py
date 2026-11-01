@@ -353,7 +353,10 @@ def test_the_config_command_lists_options_with_defaults_and_descriptions(
     assert "url str" in rows
     assert "    Base URL of the OpenAI-compatible API" in out
     assert "The RICKY_API_URL environment variable takes precedence over the settings file." in out
-    assert "phrases tuple[str, ...] default: ('hej ricky', 'hej riki', 'hey ricky')" in rows
+    assert (
+        "phrases tuple[str, ...] default: ('hej ricky', 'hej riki', 'hey ricky', 'hi ricky')"
+        in rows
+    )
     assert "model str" in rows
     assert "exa_api_key str" in rows
     assert "default: ''" not in out
@@ -458,7 +461,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
         "memory": {},
         "wake": {
             "engine": "openwakeword+transcript",
-            "phrases": ["hej ricky", "hej riki", "hey ricky"],
+            "phrases": ["hej ricky", "hej riki", "hey ricky", "hi ricky"],
             "min_remainder_len": 2,
             "model": None,
             "threshold": 0.55,

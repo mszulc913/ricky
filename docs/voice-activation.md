@@ -70,8 +70,12 @@ selects it:
   closes, it sends the utterance to the speech-to-text model and matches `wake.phrases`,
   like `TranscriptWakeDetector`. The utterance does not go into the Recordings tab. A
   failed transcription sounds the error alert. A transcript without a phrase is a false
-  wake: the detector logs it with the model score, and `Recorder` keeps the audio in the
-  `false-wakes` store for the dashboard. The `stt.silence_seconds` limit of
+  wake. The detector keeps only the audio of the peak model score: the last 2 s that the
+  model scored, not the full utterance. It sends this audio to the speech-to-text model.
+  Then it logs the result with the utterance transcript and the score, and `Recorder`
+  keeps the audio and its transcript in the `false-wakes` store for the dashboard. If
+  this second transcription fails, the detector logs a warning and keeps nothing. The
+  `stt.silence_seconds` limit of
   `OpenWakeWordDetector` also applies here.
 
 ## Interrupting and ending

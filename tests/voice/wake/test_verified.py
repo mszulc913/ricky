@@ -10,12 +10,12 @@ from structlog.testing import capture_logs
 
 from ricky.config import ConfigStore, RecordingsConfig, SttConfig
 from ricky.recordings import FalseWake, Recorder, RecordingStore
-from ricky.robot import AudioFrame
+from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.voice.segmenter import HeardFrame
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.wake.detector import Wake
 from ricky.voice.wake.engines import HEY_RICKY_MODEL
-from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, WakeScorer
+from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, Scored, WakeScorer
 from ricky.voice.wake.transcript import WakePhrases
 from ricky.voice.wake.verified import VerifiedWakeDetector
 from tests.fakes import FakeSpeechToText, silence_frame, speech_frame
@@ -33,8 +33,8 @@ class ScriptedScorer(WakeScorer):
         super().__init__(HEY_RICKY_MODEL, features)
         self._scores = deque(scores)
 
-    def score(self, frame: AudioFrame) -> list[float]:  # noqa: ARG002
-        return [self._scores.popleft() if self._scores else 0.0]
+    def score(self, frame: AudioFrame) -> list[Scored]:
+        return [Scored(self._scores.popleft() if self._scores else 0.0, frame.pcm)]
 
 
 def config_store(root: Path, *, recordings_enabled: bool = True) -> ConfigStore:
@@ -49,10 +49,10 @@ def openwakeword(
     return OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=threshold)
 
 
-async def peak_score(feature_models: FeatureModels, stream: SegmentedStream) -> float:
+async def peak(feature_models: FeatureModels, stream: SegmentedStream) -> Scored:
     detector = openwakeword(feature_models, threshold=0.0)
-    verdicts = [await detector.detect(frame, utterance) for frame, utterance in stream]
-    return max(verdict.score for verdict in verdicts if verdict is not None and verdict.score)
+    fired = [await detector.fire(frame, utterance) for frame, utterance in stream]
+    return max((scored for scored in fired if scored is not None), key=lambda s: s.score)
 
 
 async def detect_all(detector: VerifiedWakeDetector, stream: SegmentedStream) -> list[Wake | None]:
@@ -86,7 +86,7 @@ async def test_a_model_wake_confirmed_by_the_transcript_wakes_when_the_utterance
     store = config_store(tmp_path)
     stream = segmented(spoken("hey_ricky.wav"), store.stt)
     stt = FakeSpeechToText([transcript])
-    expected_score = await peak_score(feature_models, stream)
+    expected_score = (await peak(feature_models, stream)).score
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
@@ -101,23 +101,20 @@ async def test_a_model_wake_confirmed_by_the_transcript_wakes_when_the_utterance
     assert saved_false_wakes(store) == []
 
 
-async def test_a_model_wake_without_a_phrase_in_the_transcript_is_a_saved_false_wake(
+async def test_a_model_wake_without_a_phrase_in_the_transcript_saves_the_audio_the_model_fired_on(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
     store = config_store(tmp_path)
     stream = segmented(spoken("hey_ricky.wav"), store.stt)
-    expected_score = await peak_score(feature_models, stream)
-    frames = closing_frames(stream)
-    duration = round(sum(frame.duration for frame in frames), 3)
+    expected = await peak(feature_models, stream)
+    duration = len(expected.audio) / SAMPLE_RATE
+    stt = FakeSpeechToText(["Hey, tricky, how are you?", "Hey, tricky."])
     before = datetime.now(UTC)
 
     with capture_logs() as logs, tracer.start_as_current_span("utterance") as span:
         async with Recorder(store.stt) as recorder:
             detector = VerifiedWakeDetector(
-                openwakeword(feature_models),
-                FakeSpeechToText(["Hey, tricky."]),
-                PHRASES,
-                recorder=recorder,
+                openwakeword(feature_models), stt, PHRASES, recorder=recorder
             )
             woken = await detect_all(detector, stream)
 
@@ -126,25 +123,48 @@ async def test_a_model_wake_without_a_phrase_in_the_transcript_is_a_saved_false_
     [false_wake] = saved_false_wakes(store)
     root = store.current.stt.recordings.false_wakes_root
     assert woken == [None] * len(stream)
+    assert stt.transcribed == [len(closing_frames(stream)), 1]
     assert false_wake == FalseWake(
         id=f"{false_wake.started_at:%Y%m%dT%H%M%S%f}Z-{trace_id}",
         started_at=false_wake.started_at,
-        duration=duration,
+        duration=round(duration, 3),
         transcript="Hey, tricky.",
         trace_id=trace_id,
-        score=expected_score,
+        score=expected.score,
     )
     held = timedelta(seconds=duration)
     assert before - held <= false_wake.started_at <= after - held
-    assert soundfile.info(root / f"{false_wake.id}.wav").frames == sum(
-        len(frame.pcm) for frame in frames
-    )
+    saved, _ = soundfile.read(root / f"{false_wake.id}.wav", dtype="float32")
+    assert saved == pytest.approx(expected.audio, abs=1 / 32767)
     assert {
         "event": "false wake",
         "log_level": "info",
         "content": "Hey, tricky.",
-        "score": expected_score,
+        "utterance": "Hey, tricky, how are you?",
+        "score": expected.score,
     } in logs
+    assert logged_errors(logs) == []
+
+
+async def test_a_false_wake_whose_audio_cannot_be_transcribed_is_not_saved(
+    feature_models: FeatureModels, tmp_path: Path
+) -> None:
+    store = config_store(tmp_path)
+    stream = segmented(spoken("hey_ricky.wav"), store.stt)
+    stt = FakeSpeechToText(["Hey, tricky.", TranscriptionError("connection lost")])
+
+    with capture_logs() as logs:
+        async with Recorder(store.stt) as recorder:
+            detector = VerifiedWakeDetector(
+                openwakeword(feature_models), stt, PHRASES, recorder=recorder
+            )
+            woken = await detect_all(detector, stream)
+
+    assert woken == [None] * len(stream)
+    assert saved_false_wakes(store) == []
+    assert [log["event"] for log in logs if log["log_level"] == "warning"] == [
+        "could not transcribe a false wake"
+    ]
     assert logged_errors(logs) == []
 
 
@@ -175,7 +195,7 @@ async def test_the_next_utterance_does_not_inherit_the_score_of_a_false_wake(
 ) -> None:
     store = config_store(tmp_path)
     stream = segmented(spoken("hey_ricky.wav") + spoken("weather_question.wav"), store.stt)
-    stt = FakeSpeechToText(["Hey, tricky.", "Hey Ricky, what's the weather?"])
+    stt = FakeSpeechToText(["Hey, tricky.", "tricky", "Hey Ricky, what's the weather?"])
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
@@ -184,8 +204,8 @@ async def test_the_next_utterance_does_not_inherit_the_score_of_a_false_wake(
         woken = await detect_all(detector, stream)
 
     assert woken == [None] * len(stream)
-    assert stt.transcribed == [len(closing_frames(stream))]
-    assert [false_wake.transcript for false_wake in saved_false_wakes(store)] == ["Hey, tricky."]
+    assert stt.transcribed == [len(closing_frames(stream)), 1]
+    assert [false_wake.transcript for false_wake in saved_false_wakes(store)] == ["tricky"]
 
 
 async def test_a_false_wake_is_saved_only_while_recordings_are_on(
@@ -193,7 +213,7 @@ async def test_a_false_wake_is_saved_only_while_recordings_are_on(
 ) -> None:
     store = config_store(tmp_path, recordings_enabled=False)
     stream = segmented(spoken("hey_ricky.wav"), store.stt)
-    stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
+    stt = FakeSpeechToText(["Hey, tricky.", "tricky", "Hey, sticky.", "sticky"])
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
@@ -203,7 +223,7 @@ async def test_a_false_wake_is_saved_only_while_recordings_are_on(
         store.apply({"stt.recordings.enabled": True})
         await detect_all(detector, stream)
 
-    assert [false_wake.transcript for false_wake in saved_false_wakes(store)] == ["Hey, sticky."]
+    assert [false_wake.transcript for false_wake in saved_false_wakes(store)] == ["sticky"]
 
 
 async def test_a_false_wake_that_cannot_be_saved_is_logged(

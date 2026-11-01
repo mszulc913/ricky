@@ -755,7 +755,7 @@ def test_an_option_has_an_annotation_default_and_description() -> None:
     emotion_tags = by_path["tts.emotion_tags"]
 
     assert wake_phrases.annotation == tuple[str, ...]
-    assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky")
+    assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky", "hi ricky")
     assert search_provider.annotation == Literal["ddgs", "exa"]
     assert search_provider.default == "ddgs"
     assert max_results.annotation is int

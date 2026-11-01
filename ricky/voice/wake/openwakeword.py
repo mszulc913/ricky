@@ -1,4 +1,5 @@
 import asyncio
+import math
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ _RELEASE_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.
 _CHUNK_SAMPLES = 1280
 # the melspectrogram window reaches three 160-sample hops back into the previous chunk
 _CONTEXT_SAMPLES = 480
+_MEL_HOP_SAMPLES = 160
 _MEL_BANDS = 32
 # openWakeWord rescales the melspectrogram to the range its embedding model was trained on
 _MEL_DIVISOR = 10
@@ -29,6 +31,12 @@ _PREROLL_SECONDS = 1.5
 
 
 class WakeModelError(Exception): ...
+
+
+@dataclass(frozen=True)
+class Scored:
+    score: float
+    audio: PCM
 
 
 @dataclass(frozen=True)
@@ -63,26 +71,38 @@ class WakeScorer:
             raise WakeModelError(f"wake model has an unsupported input shape: {shape}")
         self._classifier_input = classifier_input.name
         self._features_shape = tuple(shape[1:])
+        heard_chunks = (
+            self._features_shape[0]
+            - 1
+            + math.ceil(_EMBEDDING_FRAMES * _MEL_HOP_SAMPLES / _CHUNK_SAMPLES)
+        )
+        self._heard_samples = _CONTEXT_SAMPLES + heard_chunks * _CHUNK_SAMPLES
         self.reset()
 
     def reset(self) -> None:
         self._samples = np.zeros(_CONTEXT_SAMPLES, dtype=np.float32)
+        self._heard = np.zeros(0, dtype=np.float32)
         self._mel = np.ones((_EMBEDDING_FRAMES, _MEL_BANDS), dtype=np.float32)
         self._features = np.zeros(self._features_shape, dtype=np.float32)
         self._scored = 0
 
-    def score(self, frame: AudioFrame) -> list[float]:
+    def score(self, frame: AudioFrame) -> list[Scored]:
         if frame.sample_rate != SAMPLE_RATE:
             raise ValueError(f"wake model needs {SAMPLE_RATE} Hz audio, got {frame.sample_rate}")
-        self._samples = np.concatenate([self._samples, frame.pcm * _INT16_SCALE])
+        self._samples = np.concatenate([self._samples, frame.pcm])
         scores = []
         while len(self._samples) >= _CONTEXT_SAMPLES + _CHUNK_SAMPLES:
-            scores.append(self._score_window(self._samples[: _CONTEXT_SAMPLES + _CHUNK_SAMPLES]))
+            window = self._samples[: _CONTEXT_SAMPLES + _CHUNK_SAMPLES]
+            self._heard = np.concatenate([self._heard, window[_CONTEXT_SAMPLES:]])[
+                -self._heard_samples :
+            ]
+            scores.append(Scored(self._score_window(window), self._heard))
             self._samples = self._samples[_CHUNK_SAMPLES:]
         return scores
 
     def _score_window(self, window: PCM) -> float:
-        [mel] = self._melspectrogram.run(None, {"input": window[np.newaxis, :]})
+        samples = window[np.newaxis, :] * _INT16_SCALE
+        [mel] = self._melspectrogram.run(None, {"input": samples})
         new_mel = np.asarray(mel).reshape(-1, _MEL_BANDS) / _MEL_DIVISOR + _MEL_OFFSET
         self._mel = np.vstack([self._mel, new_mel])[-_EMBEDDING_FRAMES:]
         mel_image = self._mel[np.newaxis, :, :, np.newaxis]
@@ -100,18 +120,22 @@ class OpenWakeWordDetector(WakeDetector):
         self._gate = _UtteranceGate()
 
     async def detect(self, heard: HeardFrame, utterance: Utterance | None) -> Wake | None:
+        fired = await self.fire(heard, utterance)
+        return None if fired is None else Wake(score=fired.score)
+
+    async def fire(self, heard: HeardFrame, utterance: Utterance | None) -> Scored | None:
         admitted = self._gate.admit(heard, closes=utterance is not None)
         if not admitted.frames:
             return None
         scores = await asyncio.to_thread(self._score, admitted.frames, fresh=admitted.opened)
-        score = max(scores, default=0.0)
-        return Wake(score=score) if score >= self._threshold else None
+        peak = max(scores, key=lambda scored: scored.score, default=None)
+        return peak if peak is not None and peak.score >= self._threshold else None
 
     def reset(self) -> None:
         self._scorer.reset()
         self._gate.reset()
 
-    def _score(self, frames: list[AudioFrame], *, fresh: bool) -> list[float]:
+    def _score(self, frames: list[AudioFrame], *, fresh: bool) -> list[Scored]:
         if fresh:
             self._scorer.reset()
         return [score for frame in frames for score in self._scorer.score(frame)]
