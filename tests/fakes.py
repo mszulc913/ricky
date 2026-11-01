@@ -19,7 +19,7 @@ from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, Moti
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToTextProvider
 from ricky.voice.tts import TextToSpeech
-from ricky.voice.vad import CHUNK_SAMPLES, VAD
+from ricky.voice.vad import CHUNK_SAMPLES, VAD, VoiceActivity
 from ricky.voice.wake.detector import Wake, WakeDetector
 
 if TYPE_CHECKING:
@@ -174,8 +174,11 @@ class FakeVoiceActivityDetector(VAD):
     def __init__(self, threshold: float = 0.01) -> None:
         self._threshold = threshold
 
-    async def is_speech(self, frame: AudioFrame) -> bool:
-        return bool(np.max(np.abs(frame.pcm)) > self._threshold)
+    async def detect(self, frame: AudioFrame) -> VoiceActivity:
+        is_speech = bool(np.max(np.abs(frame.pcm)) > self._threshold)
+        return VoiceActivity(
+            probability=float(is_speech), is_speech=is_speech, threshold=0.5, release_threshold=0.5
+        )
 
     def reset(self) -> None: ...
 

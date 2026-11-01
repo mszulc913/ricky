@@ -1,8 +1,11 @@
 import asyncio
+import time
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 import numpy as np
 
+from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.logging import get_logger
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.onnx import download_model, load_session
@@ -21,12 +24,45 @@ _SILERO_MODEL_URL = (
 _LEVEL_REPORT_EVERY = 2.0
 
 
+@dataclass(frozen=True)
+class VoiceActivity:
+    probability: float
+    is_speech: bool
+    threshold: float
+    release_threshold: float
+
+
 class VAD(ABC):
     @abstractmethod
-    async def is_speech(self, frame: AudioFrame) -> bool: ...
+    async def detect(self, frame: AudioFrame) -> VoiceActivity: ...
 
     @abstractmethod
     def reset(self) -> None: ...
+
+
+class PublishedVAD(VAD):
+    def __init__(self, vad: VAD, publisher: ListeningPublisher) -> None:
+        self._vad = vad
+        self._publisher = publisher
+
+    async def detect(self, frame: AudioFrame) -> VoiceActivity:
+        activity = await self._vad.detect(frame)
+        self._publisher.publish(
+            ListeningSample(
+                at_ns=time.time_ns(),
+                probability=activity.probability,
+                rms=float(np.sqrt(np.mean(np.square(frame.pcm)))),
+                is_speech=activity.is_speech,
+                threshold=activity.threshold,
+                release_threshold=activity.release_threshold,
+                speaker_yaw_from_head=None if frame.doa is None else frame.doa.yaw_from_head,
+                head_yaw=None if frame.doa is None else frame.doa.head_yaw,
+            )
+        )
+        return activity
+
+    def reset(self) -> None:
+        self._vad.reset()
 
 
 class SileroVAD(VAD):
@@ -39,7 +75,7 @@ class SileroVAD(VAD):
         self._since_report = 0.0
         self.reset()
 
-    async def is_speech(self, frame: AudioFrame) -> bool:
+    async def detect(self, frame: AudioFrame) -> VoiceActivity:
         probability = await asyncio.to_thread(self._score_frame, frame.pcm)
         rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
         self._report_level(probability, rms, frame.duration)
@@ -51,7 +87,12 @@ class SileroVAD(VAD):
             logger.debug(event, probability=round(probability, 3), rms=round(rms, 4))
             self._was_speech = is_speech
 
-        return is_speech
+        return VoiceActivity(
+            probability=probability,
+            is_speech=is_speech,
+            threshold=self._threshold,
+            release_threshold=self._release_threshold,
+        )
 
     def reset(self) -> None:
         self._state = np.zeros(_STATE_SHAPE, dtype=np.float32)

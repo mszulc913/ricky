@@ -51,7 +51,7 @@ class VoiceInput(Input):
         try:
             while True:
                 frame = await self._audio.read_frame()
-                is_speech = await self._vad.is_speech(frame)
+                is_speech = (await self._vad.detect(frame)).is_speech
 
                 if is_speech and frame.doa is not None and frame.doa != self._last_doa:
                     self._motion.track_speaker(frame.doa)
