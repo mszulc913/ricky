@@ -1,5 +1,6 @@
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -95,8 +96,9 @@ def test_unreadable_attributes_read_as_empty(tmp_path: Path, attributes: str | N
     store = SpanStore(path)
     store.write([span()])
     store.close()
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         connection.execute("UPDATE spans SET attributes = ?", (attributes,))
+        connection.commit()
 
     [read] = stored_spans(path)
 
