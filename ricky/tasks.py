@@ -48,6 +48,11 @@ async def _guarded(coroutine: Coroutine[object, object, None], name: str) -> Non
     try:
         await coroutine
     except Exception:
-        logger.exception("background task failed", task=name, duration=time.monotonic() - started)
+        logger.warning(
+            "background task failed",
+            task=name,
+            duration=time.monotonic() - started,
+            exc_info=True,
+        )
     else:
         logger.info("background task finished", task=name, duration=time.monotonic() - started)

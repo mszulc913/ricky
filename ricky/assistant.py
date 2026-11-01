@@ -3,7 +3,6 @@ import sys
 from collections.abc import AsyncIterable, Iterable, Sequence
 from dataclasses import dataclass
 
-from ricky.alerts import Notifier
 from ricky.config import ConfigStore, ConfigView, TtsConfig
 from ricky.conversation import Conversation
 from ricky.conversation.render import (
@@ -82,7 +81,6 @@ def build_assistant(
     motion: MotionDevice,
     search: SearchEngine,
     voice_io: VoiceIO | None,
-    alerts: Notifier,
     tasks: BackgroundTasks,
     lines: AsyncIterable[str] | None = None,
 ) -> Assistant:
@@ -134,14 +132,13 @@ def build_assistant(
     conversation = Conversation(
         agent,
         context,
-        _build_renderer(motion, voice_io, config_store.tts, alerts),
+        _build_renderer(motion, voice_io, config_store.tts),
         motion,
         config=config_store.conversation,
-        alerts=alerts,
         summarizer=summarizer,
     )
     return Assistant(
-        conversation, _build_inputs(conversation, motion, voice_io, lines, config_store, alerts)
+        conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)
     )
 
 
@@ -149,12 +146,11 @@ def _build_renderer(
     motion: MotionDevice,
     voice_io: VoiceIO | None,
     config: ConfigView[TtsConfig],
-    alerts: Notifier,
 ) -> Renderer:
     speech = []
     if voice_io is not None:
         speech.append(SpeechRenderer(voice_io.tts, voice_io.audio, config, motion))
-    return BroadcastRenderer([*speech, MotionRenderer(motion)], alerts=alerts)
+    return BroadcastRenderer([*speech, MotionRenderer(motion)])
 
 
 def _build_inputs(
@@ -163,7 +159,6 @@ def _build_inputs(
     voice_io: VoiceIO | None,
     lines: AsyncIterable[str] | None,
     config_store: ConfigStore,
-    alerts: Notifier,
 ) -> Sequence[Input]:
     inputs: list[Input] = []
     if voice_io is not None:
@@ -177,7 +172,6 @@ def _build_inputs(
                 wake_detector=voice_io.wake_detector,
                 wake_phrases=WakePhrases.from_config(config_store.current.wake),
                 config=config_store.stt,
-                alerts=alerts,
             )
         )
     if lines is not None:

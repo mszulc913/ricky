@@ -27,7 +27,6 @@ from tests.fakes import (
     FakeAudioDevice,
     FakeConversation,
     FakeMotionDevice,
-    FakeNotifier,
     FakeSpeechToText,
     FakeVoiceActivityDetector,
     FakeWakeDetector,
@@ -38,6 +37,7 @@ from tests.fakes import (
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
+    logged_errors,
     spans_named,
     spoken,
     until,
@@ -69,7 +69,6 @@ class Harness:
     stt: FakeSpeechToText
     conversation: FakeConversation
     motion: FakeMotionDevice
-    alerts: FakeNotifier
 
 
 def build(
@@ -100,7 +99,6 @@ def build(
     )
     if wake_detector is None:
         wake_detector = TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2))
-    alerts = FakeNotifier()
     voice = VoiceInput(
         audio,
         FakeVoiceActivityDetector(),
@@ -110,9 +108,8 @@ def build(
         wake_detector=wake_detector,
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
-        alerts=alerts,
     )
-    return Harness(voice, audio, stt, conversation, motion, alerts)
+    return Harness(voice, audio, stt, conversation, motion)
 
 
 class GatedAudio(FakeAudioDevice):
@@ -214,23 +211,25 @@ async def test_an_empty_transcript_submits_nothing() -> None:
         frames=[speech_frame()] * 3, transcripts=[""], state=ConversationState.LISTENING
     )
 
-    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+    with capture_logs() as logs:
+        await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(keep_alives=2)
-    assert harness.alerts.sounded == []
+    assert logged_errors(logs) == []
 
 
-async def test_a_failed_transcription_in_a_session_sounds_the_error_alert() -> None:
+async def test_a_failed_transcription_in_a_session_logs_an_error() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("status 429: rate limited")],
         state=ConversationState.LISTENING,
     )
 
-    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+    with capture_logs() as logs:
+        await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(keep_alives=2)
-    assert harness.alerts.sounded == ["error"]
+    assert logged_errors(logs) == ["transcription failed"]
 
 
 async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -> None:
@@ -450,7 +449,6 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
-        alerts=FakeNotifier(),
     )
     task = asyncio.create_task(voice.run())
     try:
@@ -473,14 +471,15 @@ async def test_a_failed_idle_transcription_is_dropped_quietly_and_listening_cont
     transcripts = [TranscriptionError("stt is down"), "hey ricky go"]
     harness = build(frames=frames, transcripts=transcripts)
 
-    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 2)
+    with capture_logs() as logs:
+        await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 2)
 
     assert harness.stt.transcribed == [
         1 + 2 + SILENCE_FRAMES,
         PREROLL_FRAMES + 2 + SILENCE_FRAMES,
     ]
     assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
-    assert harness.alerts.sounded == []
+    assert logged_errors(logs) == []
 
 
 async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it() -> None:
@@ -530,17 +529,18 @@ async def test_a_pause_after_a_heard_wake_word_does_not_submit_the_wake_word() -
     )
 
 
-async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_sounds_the_error() -> None:
+async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_logs_an_error() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("stt is down")],
         wake_detector=FakeWakeDetector(heard_at={0}),
     )
 
-    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+    with capture_logs() as logs:
+        await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
-    assert harness.alerts.sounded == ["error"]
+    assert logged_errors(logs) == ["transcription failed"]
 
 
 async def test_idle_speech_without_a_heard_wake_word_is_not_transcribed() -> None:
@@ -733,7 +733,6 @@ async def test_a_recording_shares_the_trace_of_its_submission(
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
-        alerts=FakeNotifier(),
     )
 
     async with recorder:
@@ -769,12 +768,10 @@ async def test_the_verified_engine_submits_the_whole_transcript_when_the_utteran
                     detector,
                     stt,
                     WakePhrases(PHRASES, min_remainder_len=2),
-                    alerts=FakeNotifier(),
                     recorder=recorder,
                 ),
                 wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
                 config=config_store.stt,
-                alerts=FakeNotifier(),
             )
             await run_until(voice, lambda: len(conversation.submissions) == 1)
 

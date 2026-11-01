@@ -27,6 +27,7 @@ from opentelemetry.sdk.metrics.export import (
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.util.types import AttributeValue
+from structlog.typing import EventDict
 
 from ricky.config import (
     ApiConfig,
@@ -98,6 +99,10 @@ def point_summary(
 def point_count(summary: tuple[int, float, float] | float) -> int:
     assert isinstance(summary, tuple)
     return summary[0]
+
+
+def logged_errors(logs: list[EventDict]) -> list[str]:
+    return [log["event"] for log in logs if log["log_level"] == "error"]
 
 
 def build_config(**overrides: Any) -> Config:

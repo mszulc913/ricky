@@ -3,7 +3,7 @@ import signal
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager, suppress
 
-from ricky.alerts import Alerts
+from ricky.alerts import Alerts, sounding_logged_errors
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import ConfigError, ConfigStore, check_config
 from ricky.integrations.web.fetch import PageFetcher
@@ -46,6 +46,7 @@ async def serve(
         motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
         alerts = Alerts(audio_device, config_store.alerts)
+        stack.enter_context(sounding_logged_errors(alerts))
         completion = await stack.enter_async_context(_build_completion(config_store))
         tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
@@ -55,9 +56,8 @@ async def serve(
             fetch=_build_fetch(config_store),
             motion=motion_device,
             search=_build_search(config_store),
-            voice_io=await _build_voice_io(stack, config_store, audio_device, alerts),
+            voice_io=await _build_voice_io(stack, config_store, audio_device),
             lines=None if lines is None else lines(),
-            alerts=alerts,
             tasks=tasks,
         )
         alerts.online()
@@ -135,7 +135,7 @@ def _stop_signals(stop_event: asyncio.Event) -> Iterator[None]:
 
 
 async def _build_voice_io(
-    stack: AsyncExitStack, config_store: ConfigStore, audio: AudioDevice | None, alerts: Alerts
+    stack: AsyncExitStack, config_store: ConfigStore, audio: AudioDevice | None
 ) -> VoiceIO | None:
     if audio is None:
         return None
@@ -150,7 +150,6 @@ async def _build_voice_io(
             config_store.current.wake,
             stt,
             features=FeatureModels.download,
-            alerts=alerts,
             recorder=recorder,
         ),
     )

@@ -142,7 +142,7 @@ class MetricsHistory:
             try:
                 self.record()
             except Exception:
-                logger.exception("metrics sample failed")
+                logger.warning("metrics sample failed", exc_info=True)
             await asyncio.sleep(self._interval)
 
 

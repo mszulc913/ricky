@@ -1,11 +1,10 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
-from ricky.alerts import Notifier
 from ricky.logging import get_logger
 from ricky.recordings import Recorder
 from ricky.voice.segmenter import HeardFrame, Utterance
-from ricky.voice.stt import SpeechToText
+from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.wake.detector import Wake, WakeDetector
 from ricky.voice.wake.openwakeword import OpenWakeWordDetector
 from ricky.voice.wake.transcript import WakePhrases
@@ -20,13 +19,11 @@ class VerifiedWakeDetector(WakeDetector):
         stt: SpeechToText,
         phrases: WakePhrases,
         *,
-        alerts: Notifier,
         recorder: Recorder,
     ) -> None:
         self._detector = detector
         self._stt = stt
         self._phrases = phrases
-        self._alerts = alerts
         self._recorder = recorder
         self._peak_score: float | None = None
 
@@ -40,9 +37,10 @@ class VerifiedWakeDetector(WakeDetector):
         if score is None:
             return None
         ended_at = datetime.now(UTC)
-        transcript = await self._stt.transcribe_or_none(utterance.frames)
-        if transcript is None:
-            self._alerts.error()
+        try:
+            transcript = await self._stt.transcribe(utterance.frames)
+        except TranscriptionError:
+            logger.exception("transcription failed")
             return None
         wake = self._phrases.wake(transcript)
         if wake is None:

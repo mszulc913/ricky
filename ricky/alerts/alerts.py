@@ -1,7 +1,10 @@
+import asyncio
+import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
 
 import miniaudio
 import numpy as np
@@ -20,14 +23,6 @@ class Alert(StrEnum):
     ONLINE = "online"
     OFFLINE = "offline"
     ERROR = "error"
-
-
-class Notifier(Protocol):
-    def online(self) -> None: ...
-
-    def offline(self) -> None: ...
-
-    def error(self) -> None: ...
 
 
 class Alerts:
@@ -61,9 +56,30 @@ class Alerts:
         try:
             self._audio.play(self._sounds[alert])
         except Exception:
-            logger.exception("alert failed", alert=alert.value)
+            logger.warning("alert failed", alert=alert.value, exc_info=True)
             return
         logger.info("alert sounded", alert=alert.value)
+
+
+@contextmanager
+def sounding_logged_errors(alerts: Alerts) -> Iterator[None]:
+    handler = _ErrorSoundHandler(alerts, asyncio.get_running_loop())
+    package_logger = logging.getLogger("ricky")
+    package_logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        package_logger.removeHandler(handler)
+
+
+class _ErrorSoundHandler(logging.Handler):
+    def __init__(self, alerts: Alerts, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(level=logging.ERROR)
+        self._alerts = alerts
+        self._loop = loop
+
+    def emit(self, record: logging.LogRecord) -> None:  # noqa: ARG002
+        self._loop.call_soon_threadsafe(self._alerts.error)
 
 
 def _load(path: Path, sample_rate: int) -> Audio:

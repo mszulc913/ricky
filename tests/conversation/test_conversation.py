@@ -21,8 +21,14 @@ from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
 from ricky.llm.urls import UrlAllowlist
 from ricky.robot import Activity
-from tests.fakes import FakeCompletion, FakeMotionDevice, FakeNotifier
-from tests.helpers import RecordedTelemetry, build_config_store, spans_named, until
+from tests.fakes import FakeCompletion, FakeMotionDevice
+from tests.helpers import (
+    RecordedTelemetry,
+    build_config_store,
+    logged_errors,
+    spans_named,
+    until,
+)
 
 TIMEOUT = 0.05
 
@@ -117,7 +123,6 @@ class Harness:
     context: AgentContext
     renderer: FakeRenderer
     motion: FakeMotionDevice
-    notifier: FakeNotifier
     config_store: ConfigStore
     summarizer: RecordingSummarizer
 
@@ -134,7 +139,6 @@ def build(
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=storage)
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
-    notifier = FakeNotifier()
     config_store = build_config_store(
         conversation=ConversationConfig(timeout=timeout, turn_grace=grace)
     )
@@ -145,12 +149,9 @@ def build(
         renderer,
         motion,
         config=config_store.conversation,
-        alerts=notifier,
         summarizer=summarizer,
     )
-    return Harness(
-        conversation, agent, context, renderer, motion, notifier, config_store, summarizer
-    )
+    return Harness(conversation, agent, context, renderer, motion, config_store, summarizer)
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -529,7 +530,6 @@ async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path
         config=build_config_store(
             conversation=ConversationConfig(timeout=TIMEOUT, turn_grace=TIMEOUT)
         ).conversation,
-        alerts=FakeNotifier(),
         summarizer=summarizer,
     )
 
@@ -590,11 +590,12 @@ async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
     harness = build()
     harness.renderer.failure = failure
 
-    harness.conversation.submit("hello")
-    await until(lambda: harness.conversation.state is ConversationState.LISTENING)
+    with capture_logs() as logs:
+        harness.conversation.submit("hello")
+        await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
     assert harness.motion.awake
-    assert harness.notifier.sounded == ["error"]
+    assert logged_errors(logs) == ["response failed"]
 
     harness.renderer.failure = None
     harness.conversation.submit("again")
@@ -633,13 +634,14 @@ async def test_a_refused_request_is_logged_as_its_message_alone(failure: Excepti
     await harness.conversation.aclose()
 
 
-async def test_a_successful_turn_sounds_nothing() -> None:
+async def test_a_successful_turn_logs_no_error() -> None:
     harness = build([[TextDelta(content="hi")]])
 
-    harness.conversation.submit("hello")
-    await harness.conversation.wait_until_responded()
+    with capture_logs() as logs:
+        harness.conversation.submit("hello")
+        await harness.conversation.wait_until_responded()
 
-    assert harness.notifier.sounded == []
+    assert logged_errors(logs) == []
 
     await harness.conversation.aclose()
 
@@ -784,7 +786,6 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
         renderer,
         FakeMotionDevice(),
         config=build_config_store().conversation,
-        alerts=FakeNotifier(),
         summarizer=RecordingSummarizer(),
     )
 

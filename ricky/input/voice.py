@@ -5,7 +5,6 @@ from contextlib import AbstractContextManager, contextmanager
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind
 
-from ricky.alerts import Notifier
 from ricky.config import ConfigView, SttConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
@@ -13,7 +12,7 @@ from ricky.logging import get_logger
 from ricky.robot import AudioDevice, Doa, MotionDevice
 from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_span
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
-from ricky.voice.stt import SpeechToText
+from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.transcript import WakePhrases
@@ -34,7 +33,6 @@ class VoiceInput(Input):
         wake_detector: WakeDetector,
         wake_phrases: WakePhrases,
         config: ConfigView[SttConfig],
-        alerts: Notifier,
     ) -> None:
         self._audio = audio
         self._vad = vad
@@ -44,7 +42,6 @@ class VoiceInput(Input):
         self._wake_detector = wake_detector
         self._wake_phrases = wake_phrases
         self._config = config
-        self._alerts = alerts
         self._segmenter = Segmenter(config)
         self._recording: _Recording | None = None
         self._was_listening_for_wake = False
@@ -113,9 +110,10 @@ class VoiceInput(Input):
                 if recording.awaiting_sentence:
                     logger.debug("no sentence after the wake word")
                     return
-                transcript = await self._stt.transcribe_or_none(utterance.frames)
-                if transcript is None:
-                    self._alerts.error()
+                try:
+                    transcript = await self._stt.transcribe(utterance.frames)
+                except TranscriptionError:
+                    logger.exception("transcription failed")
                     return
                 if not transcript:
                     return

@@ -45,7 +45,7 @@ class SessionSummarizer:
             try:
                 await self.summarize(ClosedSession(session.id, tuple(session.messages)))
             except (CompletionError, OSError, ValueError):
-                logger.exception("session summary failed", session_id=str(session.id))
+                logger.warning("session summary failed", session_id=str(session.id), exc_info=True)
 
     async def summarize(self, session: ClosedSession) -> None:
         # The agent's tools keep the cached prompt prefix valid.

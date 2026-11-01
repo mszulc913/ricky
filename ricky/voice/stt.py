@@ -24,15 +24,6 @@ class SpeechToText(ABC):
     @abstractmethod
     async def transcribe(self, frames: Sequence[AudioFrame]) -> str: ...
 
-    async def transcribe_or_none(self, frames: Sequence[AudioFrame]) -> str | None:
-        try:
-            text = await self.transcribe(frames)
-        except TranscriptionError:
-            logger.exception("transcription failed")
-            return None
-        logger.info("transcribed", content=text, duration=sum(frame.duration for frame in frames))
-        return text
-
     async def __aenter__(self) -> Self:
         return self
 
@@ -72,10 +63,12 @@ class SpeechToTextProvider(SpeechToText):
             set_status_on_exception=False,
         ) as span:
             try:
-                return await self._retry.run(self._attempt, frames)
+                text = await self._retry.run(self._attempt, frames)
             except TranscriptionError as e:
                 fail_span(span, e)
                 raise
+        logger.info("transcribed", content=text, duration=sum(frame.duration for frame in frames))
+        return text
 
     @abstractmethod
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str: ...

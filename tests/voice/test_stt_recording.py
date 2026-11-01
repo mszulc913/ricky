@@ -98,7 +98,7 @@ async def test_an_empty_transcript_is_kept(tmp_path: Path) -> None:
     stt = RecordingSpeechToText(FakeSpeechToText([""]), recorder)
 
     async with recorder:
-        transcript = await stt.transcribe_or_none(FRAMES)
+        transcript = await stt.transcribe(FRAMES)
 
     [recording] = saved_recordings(tmp_path)
     assert transcript == ""
@@ -112,30 +112,38 @@ async def test_an_empty_transcript_is_kept(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("enabled", "frames", "transcript", "expected"),
+    ("enabled", "frames", "expected"),
     [
-        pytest.param(False, FRAMES, "hello", "hello", id="recording-off"),
-        pytest.param(True, (), "hello", "", id="no-audio"),
-        pytest.param(
-            True, FRAMES, TranscriptionError("stt is down"), None, id="transcription-failed"
-        ),
+        pytest.param(False, FRAMES, "hello", id="recording-off"),
+        pytest.param(True, (), "", id="no-audio"),
     ],
 )
 async def test_nothing_is_kept_unless_the_model_transcribed_audio(
     tmp_path: Path,
     enabled: bool,
     frames: Sequence[AudioFrame],
-    transcript: str | Exception,
-    expected: str | None,
+    expected: str,
 ) -> None:
     root = tmp_path / "recordings"
     recorder = Recorder(recording_config_store(root, enabled=enabled).stt)
-    stt = RecordingSpeechToText(FakeSpeechToText([transcript]), recorder)
+    stt = RecordingSpeechToText(FakeSpeechToText(["hello"]), recorder)
 
     async with recorder:
-        returned = await stt.transcribe_or_none(frames)
+        returned = await stt.transcribe(frames)
 
     assert (returned, root.exists()) == (expected, False)
+
+
+async def test_a_failed_transcription_keeps_nothing(tmp_path: Path) -> None:
+    root = tmp_path / "recordings"
+    recorder = Recorder(recording_config_store(root).stt)
+    stt = RecordingSpeechToText(FakeSpeechToText([TranscriptionError("stt is down")]), recorder)
+
+    async with recorder:
+        with pytest.raises(TranscriptionError, match="stt is down"):
+            await stt.transcribe(FRAMES)
+
+    assert not root.exists()
 
 
 async def test_recording_follows_the_live_setting(tmp_path: Path) -> None:
@@ -185,7 +193,7 @@ async def test_a_failed_save_is_logged_and_later_saves_still_work(tmp_path: Path
             store.apply({"stt.recordings.root": str(root)})
             await stt.transcribe(FRAMES)
 
-    assert [log["event"] for log in logs if log["log_level"] == "error"] == [
+    assert [log["event"] for log in logs if log["log_level"] == "warning"] == [
         "could not save a recording"
     ]
     assert [recording.transcript for recording in saved_recordings(root)] == ["kept"]

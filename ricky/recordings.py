@@ -178,4 +178,4 @@ def _save[R: Recording](
     try:
         store.save(recording, frames)
     except Exception:
-        logger.exception("could not save a recording", id=recording.id)
+        logger.warning("could not save a recording", id=recording.id, exc_info=True)

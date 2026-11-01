@@ -25,7 +25,6 @@ from tests.fakes import (
     FakeAudioDevice,
     FakeCompletion,
     FakeMotionDevice,
-    FakeNotifier,
     FakePageFetcher,
     FakeSearchEngine,
     FakeSpeechToText,
@@ -102,7 +101,6 @@ def build(
         fetch=FakePageFetcher(),
         motion=motion,
         search=FakeSearchEngine(),
-        alerts=FakeNotifier(),
         tasks=BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=VoiceIO(
             audio=audio,
@@ -137,7 +135,6 @@ def build_typed(
         fetch=fetch or FakePageFetcher(),
         motion=motion,
         search=search or FakeSearchEngine(),
-        alerts=FakeNotifier(),
         tasks=tasks or BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=None,
         lines=stream(lines),

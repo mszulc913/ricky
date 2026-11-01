@@ -9,7 +9,7 @@ from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.wake.detector import Wake, WakeDetector
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels, WakeModelError
-from tests.fakes import FakeNotifier, FakeSpeechToText, silence_frame, speech_frame
+from tests.fakes import FakeSpeechToText, silence_frame, speech_frame
 from tests.helpers import SegmentedStream, build_config_store, segmented, spoken
 
 
@@ -35,7 +35,7 @@ def build_detector(
     features: Callable[[], FeatureModels],
     recorder: Recorder,
 ) -> WakeDetector:
-    return build_wake_detector(config, stt, features, alerts=FakeNotifier(), recorder=recorder)
+    return build_wake_detector(config, stt, features, recorder=recorder)
 
 
 async def sentences(detector: WakeDetector, stream: SegmentedStream) -> list[str]:

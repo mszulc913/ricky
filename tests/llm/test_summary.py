@@ -394,11 +394,11 @@ async def test_a_failed_summary_does_not_stop_the_sweep(tmp_path: Path, error: E
     assert len(completion.requests) == 2
     assert (await store.get_session(older)).summary is None
     assert (await store.get_session(newer)).summary is None
-    assert [log for log in logs if log["log_level"] == "error"] == [
+    assert [log for log in logs if log["log_level"] == "warning"] == [
         {
             "session_id": str(session_id),
             "event": "session summary failed",
-            "log_level": "error",
+            "log_level": "warning",
             "exc_info": True,
         }
         for session_id in (newer, older)

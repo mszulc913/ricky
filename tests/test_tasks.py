@@ -70,7 +70,7 @@ async def test_a_failed_task_is_logged_and_does_not_stop_the_others() -> None:
             "task": "broken",
             "duration": ANY,
             "event": "background task failed",
-            "log_level": "error",
+            "log_level": "warning",
             "exc_info": True,
         },
         {"task": "healthy", "event": "background task started", "log_level": "info"},

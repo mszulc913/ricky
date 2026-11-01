@@ -116,7 +116,7 @@ class Agent:
                 try:
                     result = await tool.run(arguments)
                 except Exception as e:
-                    logger.exception("tool failed", tool=tool_call.name)
+                    logger.warning("tool failed", tool=tool_call.name, exc_info=True)
                     return ToolResult.error(f"Tool '{tool_call.name}' failed: {e}")
         except TimeoutError:
             logger.warning("tool timed out", tool=tool_call.name, timeout=timeout)

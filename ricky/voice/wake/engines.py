@@ -1,7 +1,6 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from ricky.alerts import Notifier
 from ricky.config import WakeConfig
 from ricky.recordings import Recorder
 from ricky.voice.stt import SpeechToText
@@ -19,7 +18,6 @@ def build_wake_detector(
     stt: SpeechToText,
     features: Callable[[], FeatureModels],
     *,
-    alerts: Notifier,
     recorder: Recorder,
 ) -> WakeDetector:
     match config.engine:
@@ -34,7 +32,6 @@ def build_wake_detector(
                 _openwakeword_detector(config, features),
                 stt,
                 WakePhrases.from_config(config),
-                alerts=alerts,
                 recorder=recorder,
             )
 

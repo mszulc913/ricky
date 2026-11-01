@@ -18,8 +18,8 @@ from ricky.voice.wake.engines import HEY_RICKY_MODEL
 from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, WakeScorer
 from ricky.voice.wake.transcript import WakePhrases
 from ricky.voice.wake.verified import VerifiedWakeDetector
-from tests.fakes import FakeNotifier, FakeSpeechToText, silence_frame, speech_frame
-from tests.helpers import SegmentedStream, build_config_store, segmented, spoken
+from tests.fakes import FakeSpeechToText, silence_frame, speech_frame
+from tests.helpers import SegmentedStream, build_config_store, logged_errors, segmented, spoken
 
 THRESHOLD = 0.5
 SILENCE_SECONDS = 1.0
@@ -90,7 +90,7 @@ async def test_a_model_wake_confirmed_by_the_transcript_wakes_when_the_utterance
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
-            openwakeword(feature_models), stt, PHRASES, alerts=FakeNotifier(), recorder=recorder
+            openwakeword(feature_models), stt, PHRASES, recorder=recorder
         )
         woken = await detect_all(detector, stream)
 
@@ -106,7 +106,6 @@ async def test_a_model_wake_without_a_phrase_in_the_transcript_is_a_saved_false_
 ) -> None:
     store = config_store(tmp_path)
     stream = segmented(spoken("hey_ricky.wav"), store.stt)
-    alerts = FakeNotifier()
     expected_score = await peak_score(feature_models, stream)
     frames = closing_frames(stream)
     duration = round(sum(frame.duration for frame in frames), 3)
@@ -118,7 +117,6 @@ async def test_a_model_wake_without_a_phrase_in_the_transcript_is_a_saved_false_
                 openwakeword(feature_models),
                 FakeSpeechToText(["Hey, tricky."]),
                 PHRASES,
-                alerts=alerts,
                 recorder=recorder,
             )
             woken = await detect_all(detector, stream)
@@ -147,7 +145,7 @@ async def test_a_model_wake_without_a_phrase_in_the_transcript_is_a_saved_false_
         "content": "Hey, tricky.",
         "score": expected_score,
     } in logs
-    assert alerts.sounded == []
+    assert logged_errors(logs) == []
 
 
 async def test_the_peak_score_of_the_utterance_goes_with_the_wake(
@@ -163,7 +161,6 @@ async def test_the_peak_score_of_the_utterance_goes_with_the_wake(
             OpenWakeWordDetector(scorer, threshold=THRESHOLD),
             FakeSpeechToText(["Hey Ricky."]),
             PHRASES,
-            alerts=FakeNotifier(),
             recorder=recorder,
         )
         woken = await detect_all(detector, stream)
@@ -182,7 +179,7 @@ async def test_the_next_utterance_does_not_inherit_the_score_of_a_false_wake(
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
-            openwakeword(feature_models), stt, PHRASES, alerts=FakeNotifier(), recorder=recorder
+            openwakeword(feature_models), stt, PHRASES, recorder=recorder
         )
         woken = await detect_all(detector, stream)
 
@@ -200,7 +197,7 @@ async def test_a_false_wake_is_saved_only_while_recordings_are_on(
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
-            openwakeword(feature_models), stt, PHRASES, alerts=FakeNotifier(), recorder=recorder
+            openwakeword(feature_models), stt, PHRASES, recorder=recorder
         )
         await detect_all(detector, stream)
         store.apply({"stt.recordings.enabled": True})
@@ -224,36 +221,34 @@ async def test_a_false_wake_that_cannot_be_saved_is_logged(
                 openwakeword(feature_models),
                 FakeSpeechToText(["Hey, tricky."]),
                 PHRASES,
-                alerts=FakeNotifier(),
                 recorder=recorder,
             )
             woken = await detect_all(detector, stream)
 
     assert woken == [None] * len(stream)
-    assert [log["event"] for log in logs if log["log_level"] == "error"] == [
+    assert [log["event"] for log in logs if log["log_level"] == "warning"] == [
         "could not save a recording"
     ]
 
 
-async def test_a_failed_transcription_stays_asleep_and_sounds_the_error(
+async def test_a_failed_transcription_stays_asleep_and_logs_an_error(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
     store = config_store(tmp_path)
     stream = segmented(spoken("hey_ricky.wav"), store.stt)
-    alerts = FakeNotifier()
 
-    async with Recorder(store.stt) as recorder:
-        detector = VerifiedWakeDetector(
-            openwakeword(feature_models),
-            FakeSpeechToText([TranscriptionError("connection lost")]),
-            PHRASES,
-            alerts=alerts,
-            recorder=recorder,
-        )
-        woken = await detect_all(detector, stream)
+    with capture_logs() as logs:
+        async with Recorder(store.stt) as recorder:
+            detector = VerifiedWakeDetector(
+                openwakeword(feature_models),
+                FakeSpeechToText([TranscriptionError("connection lost")]),
+                PHRASES,
+                recorder=recorder,
+            )
+            woken = await detect_all(detector, stream)
 
     assert woken == [None] * len(stream)
-    assert alerts.sounded == ["error"]
+    assert logged_errors(logs) == ["transcription failed"]
     assert saved_false_wakes(store) == []
 
 
@@ -266,7 +261,7 @@ async def test_an_utterance_the_model_does_not_fire_on_is_not_transcribed(
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
-            openwakeword(feature_models), stt, PHRASES, alerts=FakeNotifier(), recorder=recorder
+            openwakeword(feature_models), stt, PHRASES, recorder=recorder
         )
         woken = await detect_all(detector, stream)
 
@@ -284,7 +279,7 @@ async def test_a_reset_forgets_a_model_wake_in_the_open_utterance(
 
     async with Recorder(store.stt) as recorder:
         detector = VerifiedWakeDetector(
-            openwakeword(feature_models), stt, PHRASES, alerts=FakeNotifier(), recorder=recorder
+            openwakeword(feature_models), stt, PHRASES, recorder=recorder
         )
         await detect_all(detector, stream[:closed_at])
         detector.reset()

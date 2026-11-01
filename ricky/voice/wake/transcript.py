@@ -4,7 +4,7 @@ from typing import Self
 from ricky.config import WakeConfig
 from ricky.logging import get_logger
 from ricky.voice.segmenter import HeardFrame, Utterance
-from ricky.voice.stt import SpeechToText
+from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.wake.detector import Wake, WakeDetector
 
 logger = get_logger()
@@ -50,7 +50,11 @@ class TranscriptWakeDetector(WakeDetector):
     ) -> Wake | None:
         if utterance is None:
             return None
-        transcript = await self._stt.transcribe_or_none(utterance.frames) or ""
+        try:
+            transcript = await self._stt.transcribe(utterance.frames)
+        except TranscriptionError:
+            logger.warning("transcription failed", exc_info=True)
+            return None
         wake = self._phrases.wake(transcript)
         if wake is None:
             logger.debug("no wake word")
