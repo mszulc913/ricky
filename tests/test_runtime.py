@@ -5,9 +5,8 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from ricky.config import ConfigError, TtsConfig
-from ricky.runtime import _build_stt, _build_tts, _control_signals
+from ricky.runtime import _build_tts, _control_signals
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
-from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.tts_providers.piper import PiperTextToSpeech
 from tests.fakes import FakeAudioDevice
@@ -42,15 +41,6 @@ async def test_the_configured_text_to_speech_provider_is_built(
 
     try:
         assert isinstance(built, expected)
-    finally:
-        await built.aclose()
-
-
-async def test_the_speech_to_text_keeps_what_it_hears() -> None:
-    built = _build_stt(build_config_store())
-
-    try:
-        assert isinstance(built, RecordingSpeechToText)
     finally:
         await built.aclose()
 

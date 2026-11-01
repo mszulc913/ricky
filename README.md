@@ -64,8 +64,10 @@ setting and the persona file to copy to the robot.
 Say "hey ricky" to start a conversation; your first sentence can follow in the same breath.
 Then talk without the wake word until you tell ricky to sleep or `conversation.timeout`
 (default 120 seconds) passes with no speech. The default
-`openwakeword` engine uses the bundled `ricky/voice/wake/hey_ricky.onnx` model. On first
-start it downloads two openWakeWord feature models into `~/.cache/ricky`.
+`openwakeword+transcript` engine listens with the bundled `ricky/voice/wake/hey_ricky.onnx`
+model. When the model fires, ricky waits for the end of the utterance and sends it to the speech-to-text model.
+Ricky wakes only if the transcript starts with one of `wake.phrases`. On first start it downloads two
+openWakeWord feature models into `~/.cache/ricky`.
 
 For another phrase, train an [openWakeWord](https://github.com/dscripka/openWakeWord) model
 and set `wake.model`; `ricky deploy --copy-settings` offers the file for the robot:
@@ -79,7 +81,8 @@ and set `wake.model`; `ricky deploy --copy-settings` offers the file for the rob
 detector) on, a take keeps only your speech; with it off, a take keeps raw sound until you press
 Enter. `ambient` is quiet room tone, which the trainer keeps as a separate negative source.
 
-Set `wake.engine` to `transcript` to skip the model: ricky then matches `wake.phrases` in
+Set `wake.engine` to `openwakeword` to wake on the model alone, with no speech-to-text call.
+Set it to `transcript` to skip the model: ricky then matches `wake.phrases` in
 the speech-to-text output, at one speech-to-text call per utterance heard outside a
 conversation.
 
@@ -94,8 +97,8 @@ The System tab samples CPU, memory, and temperature every 30 s and keeps the las
 
 The Recordings tab plays the newest 200 utterances that the speech-to-text model transcribed,
 with their transcripts. Use it to find out why ricky misheard you. ricky records nothing until you set
-`stt.recordings.enabled` to true. With the `transcript` wake engine, it also keeps the
-utterances that it heard outside a conversation. It does not keep an utterance when the
+`stt.recordings.enabled` to true. Outside a conversation, it keeps each utterance only with the
+`transcript` wake engine. It does not keep an utterance when the
 transcription fails. ricky writes a WAV and a JSON file for each recording to
 `$XDG_DATA_HOME/ricky/recordings`. When the recordings use more than
 `stt.recordings.max_megabytes`, ricky deletes the oldest. It always keeps the newest recording.

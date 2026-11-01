@@ -7,6 +7,7 @@ from ricky.voice.segmenter import HeardFrame, Utterance
 @dataclass(frozen=True)
 class Wake:
     sentence: str = ""
+    score: float | None = None
 
 
 class WakeDetector(ABC):

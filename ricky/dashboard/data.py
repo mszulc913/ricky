@@ -17,9 +17,12 @@ from ricky.llm.storage import (
     SessionID,
     SummaryEntry,
 )
-from ricky.recordings import RecordingStore
+from ricky.recordings import FalseWake, Recording, RecordingStore
 
 _MAX_RECORDINGS_LISTED = 200
+
+type RecordingKind = Literal["recordings", "false-wakes"]
+RECORDING_KINDS: tuple[RecordingKind, ...] = ("recordings", "false-wakes")
 
 _TYPE_LABELS: dict[type, str] = {
     str: "string",
@@ -87,7 +90,9 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
         ),
         "usage": usage_totals(session.usages),
         "turns": await asyncio.to_thread(queries.session_turns, trace_ids),
-        "recording_ids": await asyncio.to_thread(_recording_store(config).ids_by_trace, trace_ids),
+        "recording_ids": await asyncio.to_thread(
+            RecordingStore.heard(config.stt.recordings).ids_by_trace, trace_ids
+        ),
     }
 
 
@@ -100,21 +105,22 @@ def session_file(config: Config, session_id: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def recordings(config: Config) -> dict[str, object]:
-    listed = _recording_store(config).recent(limit=_MAX_RECORDINGS_LISTED)
+def recordings(config: Config, kind: RecordingKind) -> dict[str, object]:
+    listed = _recording_store(config, kind).recent(limit=_MAX_RECORDINGS_LISTED)
     return {
         "enabled": config.stt.recordings.enabled,
+        "false_wake_count": RecordingStore.false_wakes(config.stt.recordings).count(),
         "recordings": [recording.model_dump(mode="json") for recording in listed],
     }
 
 
-def recording(config: Config, recording_id: str) -> dict[str, object] | None:
-    found = _recording_store(config).recording(recording_id)
+def recording(config: Config, kind: RecordingKind, recording_id: str) -> dict[str, object] | None:
+    found = _recording_store(config, kind).recording(recording_id)
     return found.model_dump(mode="json") if found is not None else None
 
 
-def recording_file(config: Config, recording_id: str) -> Path | None:
-    return _recording_store(config).audio_file(recording_id)
+def recording_file(config: Config, kind: RecordingKind, recording_id: str) -> Path | None:
+    return _recording_store(config, kind).audio_file(recording_id)
 
 
 def memory(config: Config) -> dict[str, object]:
@@ -162,9 +168,14 @@ def _read_text(path: Path) -> str:
         return "<unreadable>"
 
 
-def _recording_store(config: Config) -> RecordingStore:
-    recordings = config.stt.recordings
-    return RecordingStore(recordings.root, max_bytes=recordings.max_bytes)
+def _recording_store(
+    config: Config, kind: RecordingKind
+) -> RecordingStore[Recording] | RecordingStore[FalseWake]:
+    match kind:
+        case "recordings":
+            return RecordingStore.heard(config.stt.recordings)
+        case "false-wakes":
+            return RecordingStore.false_wakes(config.stt.recordings)
 
 
 def _entry(entry: MessageEntry) -> dict[str, object]:

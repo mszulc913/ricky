@@ -31,6 +31,12 @@ class WakePhrases:
             return remainder
         return None
 
+    def wake(self, transcript: str) -> Wake | None:
+        remainder = self.remainder(transcript)
+        if remainder is None:
+            return None
+        return Wake(transcript if remainder else "")
+
 
 class TranscriptWakeDetector(WakeDetector):
     def __init__(self, stt: SpeechToText, phrases: WakePhrases) -> None:
@@ -45,11 +51,10 @@ class TranscriptWakeDetector(WakeDetector):
         if utterance is None:
             return None
         transcript = await self._stt.transcribe_or_none(utterance.frames) or ""
-        remainder = self._phrases.remainder(transcript)
-        if remainder is None:
+        wake = self._phrases.wake(transcript)
+        if wake is None:
             logger.debug("no wake word")
-            return None
-        return Wake(transcript if remainder else "")
+        return wake
 
     def reset(self) -> None: ...
 

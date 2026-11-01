@@ -7,6 +7,8 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import numpy as np
+import soundfile
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.metrics import (
     Counter,
@@ -39,7 +41,9 @@ from ricky.config import (
 )
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
-from ricky.recordings import Recording
+from ricky.recordings import FalseWake, Recording
+from ricky.robot import SAMPLE_RATE, AudioFrame
+from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 
 POLL_LIMIT = 2000
 POLL_INTERVAL = 0.001
@@ -158,6 +162,38 @@ async def until(predicate: Callable[[], bool]) -> None:
 
 
 WAKE_DATA = Path(__file__).parent / "voice" / "wake" / "data"
+SPOKEN_FRAME_SAMPLES = 512
+LEADING_SILENCE_SECONDS = 1.0
+TRAILING_SILENCE_SECONDS = 2.0
+
+type SegmentedStream = list[tuple[HeardFrame, Utterance | None]]
+
+
+def spoken(name: str) -> list[HeardFrame]:
+    clip, sample_rate = soundfile.read(WAKE_DATA / name, dtype="float32")
+    assert sample_rate == SAMPLE_RATE
+    pcm = np.concatenate(
+        [
+            np.zeros(int(LEADING_SILENCE_SECONDS * SAMPLE_RATE), dtype=np.float32),
+            clip,
+            np.zeros(int(TRAILING_SILENCE_SECONDS * SAMPLE_RATE), dtype=np.float32),
+        ]
+    )
+    usable = len(pcm) // SPOKEN_FRAME_SAMPLES * SPOKEN_FRAME_SAMPLES
+    speech_until = LEADING_SILENCE_SECONDS + len(clip) / SAMPLE_RATE
+    stream = []
+    for index, chunk in enumerate(pcm[:usable].reshape(-1, SPOKEN_FRAME_SAMPLES)):
+        frame = AudioFrame(pcm=chunk, sample_rate=SAMPLE_RATE)
+        is_speech = LEADING_SILENCE_SECONDS <= index * frame.duration < speech_until
+        stream.append(HeardFrame(frame, is_speech))
+    return stream
+
+
+def segmented(stream: list[HeardFrame], config: ConfigView[SttConfig]) -> SegmentedStream:
+    segmenter = Segmenter(config)
+    return [(heard, segmenter.hear(heard.frame, heard.is_speech)) for heard in stream]
+
+
 MELSPECTROGRAM_MODEL = WAKE_DATA / "melspectrogram.onnx"
 EMBEDDING_MODEL = WAKE_DATA / "embedding_model.onnx"
 
@@ -171,3 +207,10 @@ def build_recording(
     return Recording.heard(
         started_at=started_at, duration=0.064, transcript="and the weather?", trace_id=trace_id
     )
+
+
+def build_false_wake(started_at: datetime = RECORDING_STARTED_AT) -> FalseWake:
+    heard = Recording.heard(
+        started_at=started_at, duration=0.064, transcript="hey tricky", trace_id="c" * 32
+    )
+    return FalseWake.of(heard, score=0.61)

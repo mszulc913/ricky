@@ -71,9 +71,10 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_get("/api/conversations", _conversations)
     app.router.add_get("/api/conversations/{session_id}", _conversation)
     app.router.add_get("/api/conversations/{session_id}/export", _export_conversation)
-    app.router.add_get("/api/recordings", _recordings)
-    app.router.add_get("/api/recordings/{recording_id}", _recording)
-    app.router.add_get("/api/recordings/{recording_id}/audio", _recording_audio)
+    for kind in data.RECORDING_KINDS:
+        app.router.add_get(f"/api/{kind}", _recordings(kind))
+        app.router.add_get(f"/api/{kind}/{{recording_id}}", _recording(kind))
+        app.router.add_get(f"/api/{kind}/{{recording_id}}/audio", _recording_audio(kind))
     app.router.add_get("/api/memory", _memory)
     app.router.add_get("/api/config", _config)
     app.router.add_get("/api/system", _system)
@@ -218,25 +219,35 @@ async def _export_conversation(request: web.Request) -> web.StreamResponse:
     )
 
 
-async def _recordings(request: web.Request) -> web.Response:
-    config = request.app[_CONFIG_STORE].current
-    return web.json_response(await asyncio.to_thread(data.recordings, config))
+def _recordings(kind: data.RecordingKind) -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        config = request.app[_CONFIG_STORE].current
+        return web.json_response(await asyncio.to_thread(data.recordings, config, kind))
+
+    return handler
 
 
-async def _recording(request: web.Request) -> web.Response:
-    config = request.app[_CONFIG_STORE].current
-    found = await asyncio.to_thread(data.recording, config, request.match_info["recording_id"])
-    if found is None:
-        return web.json_response({"error": "recording not found"}, status=404)
-    return web.json_response(found)
+def _recording(kind: data.RecordingKind) -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        config = request.app[_CONFIG_STORE].current
+        recording_id = request.match_info["recording_id"]
+        found = await asyncio.to_thread(data.recording, config, kind, recording_id)
+        if found is None:
+            return web.json_response({"error": "recording not found"}, status=404)
+        return web.json_response(found)
+
+    return handler
 
 
-async def _recording_audio(request: web.Request) -> web.StreamResponse:
-    config = request.app[_CONFIG_STORE].current
-    path = data.recording_file(config, request.match_info["recording_id"])
-    if path is None:
-        return web.json_response({"error": "recording not found"}, status=404)
-    return web.FileResponse(path, headers={"Content-Type": "audio/wav"})
+def _recording_audio(kind: data.RecordingKind) -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        config = request.app[_CONFIG_STORE].current
+        path = data.recording_file(config, kind, request.match_info["recording_id"])
+        if path is None:
+            return web.json_response({"error": "recording not found"}, status=404)
+        return web.FileResponse(path, headers={"Content-Type": "audio/wav"})
+
+    return handler
 
 
 async def _memory(request: web.Request) -> web.Response:

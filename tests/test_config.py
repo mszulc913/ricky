@@ -697,6 +697,7 @@ def test_config_options_lists_every_setting() -> None:
         "stt.recordings.enabled",
         "stt.recordings.max_megabytes",
         "stt.recordings.root",
+        "stt.recordings.false_wakes.max_megabytes",
         "tts.provider",
         "tts.piper.voice",
         "tts.piper.threads",

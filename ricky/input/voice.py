@@ -87,7 +87,7 @@ class VoiceInput(Input):
             if wake is None:
                 return
             self._conversation.wake()
-            logger.info("woken", content=wake.sentence)
+            logger.info("woken", content=wake.sentence, score=wake.score)
             if wake.sentence:
                 self._conversation.submit(wake.sentence)
         if self._segmenter.is_mid_utterance:

@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, recording: null, playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -938,8 +938,33 @@ document.addEventListener("click", (event) => {
   if (button) togglePlayback(button.dataset.recordingId);
 });
 
+const recordingKinds = {
+  recordings: { empty: "Nothing recorded yet.", showsScore: false },
+  "false-wakes": { empty: "No false wakes kept yet.", showsScore: true },
+};
+
+function recordingHash(recordingId) {
+  const prefix = state.recordingKind === "recordings" ? "" : `${state.recordingKind}/`;
+  return `#${prefix}${encodeURIComponent(recordingId)}`;
+}
+
+function hashedRecordingId() {
+  const prefix = state.recordingKind === "recordings" ? "#" : `#${state.recordingKind}/`;
+  return location.hash.startsWith(prefix) ? decodeURIComponent(location.hash.slice(prefix.length)) : "";
+}
+
+function selectRecordingKind(kindName) {
+  state.recordingKind = kindName;
+  state.recording = null;
+  document.querySelectorAll("#recording-kinds button[data-kind]").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.kind === kindName)));
+}
+
 async function recordings() {
-  const data = await get("/api/recordings");
+  const kindName = state.recordingKind;
+  const kind = recordingKinds[kindName];
+  const data = await get(`/api/${kindName}`);
+  if (state.recordingKind !== kindName) return;
+  document.getElementById("false-wake-count").textContent = data.false_wake_count;
   const list = document.getElementById("recording-list");
   const listed = data.recordings;
   const notice = data.enabled
@@ -949,39 +974,54 @@ async function recordings() {
     .map(
       (item) => `<button class="session-item" data-id="${esc(item.id)}" aria-selected="${state.recording === item.id}">
         <span class="session-title"><span class="session-mark"></span><strong>${esc(item.transcript || "(empty transcript)")}</strong></span>
-        <small>${esc(moment(item.started_at))} / ${num(item.duration, 1)} s</small>
+        <small>${esc(moment(item.started_at))} / ${num(item.duration, 1)} s${kind.showsScore ? ` / score ${num(item.score, 2)}` : ""}</small>
       </button>`,
     )
     .join("");
-  updateView(list, notice + (rows || `<div class="empty">Nothing recorded yet.</div>`));
+  updateView(list, notice + (rows || `<div class="empty">${kind.empty}</div>`));
   list.querySelectorAll("button[data-id]").forEach((button) => {
     button.addEventListener("click", () => {
-      history.replaceState(null, "", `#${encodeURIComponent(button.dataset.id)}`);
+      history.replaceState(null, "", recordingHash(button.dataset.id));
       showRecording(button.dataset.id);
     });
   });
   if (state.recording) return;
-  const initial = decodeURIComponent(location.hash.slice(1)) || listed[0]?.id;
+  const initial = hashedRecordingId() || listed[0]?.id;
   if (initial) await showRecording(initial);
 }
 
+const hashedKind = location.hash.match(/^#([a-z-]+)\//)?.[1];
+if (page === "recordings" && hashedKind in recordingKinds) selectRecordingKind(hashedKind);
+
+document.querySelectorAll("#recording-kinds button[data-kind]").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (state.recordingKind === button.dataset.kind) return;
+    selectRecordingKind(button.dataset.kind);
+    history.replaceState(null, "", location.pathname);
+    document.getElementById("recording-detail").innerHTML = `<div class="empty">Select a recording.</div>`;
+    recordings();
+  });
+});
+
 async function showRecording(recordingId) {
+  const kindName = state.recordingKind;
   state.recording = recordingId;
   document.querySelectorAll("#recording-list button[data-id]").forEach((button) => {
     button.setAttribute("aria-selected", String(button.dataset.id === recordingId));
   });
-  const recording = await get(`/api/recordings/${encodeURIComponent(recordingId)}`).catch(() => null);
-  if (state.recording !== recordingId) return;
+  const recording = await get(`/api/${kindName}/${encodeURIComponent(recordingId)}`).catch(() => null);
+  if (state.recording !== recordingId || state.recordingKind !== kindName) return;
   document.getElementById("recording-detail").innerHTML = recording
-    ? renderRecording(recording)
+    ? renderRecording(recording, kindName)
     : `<div class="empty">Recording not found.</div>`;
 }
 
-function renderRecording(recording) {
-  const audio = `/api/recordings/${encodeURIComponent(recording.id)}/audio`;
+function renderRecording(recording, kindName) {
+  const audio = `/api/${kindName}/${encodeURIComponent(recording.id)}/audio`;
   const stats = [
     ["Started", moment(recording.started_at)],
     ["Duration", `${num(recording.duration, 2)} s`],
+    ...(recordingKinds[kindName].showsScore ? [["Wake score", num(recording.score, 3)]] : []),
   ];
   return `<div class="detail-head">
       <div class="detail-title"><h2>${esc(recording.transcript || "(empty transcript)")}</h2><span class="mono muted">${esc(recording.trace_id ? `trace ${recording.trace_id}` : recording.id)}</span></div>
