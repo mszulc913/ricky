@@ -53,6 +53,10 @@ function percent(value) {
   return value === null || value === undefined ? "n/a" : `${Number(value).toFixed(1)}%`;
 }
 
+function duration(seconds) {
+  return seconds < 3600 ? `${Math.round(seconds / 60)} min` : `${Math.round(seconds / 3600)} h`;
+}
+
 function time(value) {
   if (!value) return "n/a";
   return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -1120,22 +1124,27 @@ function temperatureRange(samples) {
 function downsample(series, limit = MAX_POINTS) {
   if (series.length <= limit) return series;
   const step = Math.ceil(series.length / limit);
-  return series.filter((_, index) => index % step === 0 || index === series.length - 1);
+  return series.filter((_, index) => (series.length - 1 - index) % step === 0);
+}
+
+function bucketMillis(series) {
+  if (series.length < 2) return null;
+  return (series[series.length - 1].at - series[0].at) / (series.length - 1);
 }
 
 function renderHistory(history) {
   const interval = history.interval || 30;
-  const windowSeconds = history.window || 24 * 60 * 60;
   const raw = (history.samples || []).map((sample) => ({ ...sample, at: sample.at * 1000 }));
   const samples = downsample(raw);
-  const maxGap = interval * 2000 * Math.max(1, Math.ceil(raw.length / MAX_POINTS));
+  const bucket = bucketMillis(samples) ?? interval * 1000;
   const memory = samples.map((sample) => ({
     at: sample.at,
     used_percent: sample.memory_total ? (sample.memory_used / sample.memory_total) * 100 : null,
   }));
   const end = (history.until ?? Date.now() / 1000) * 1000;
-  const axis = { start: end - windowSeconds * 1000, end };
-  const xLabels = [`${windowSeconds / 3600} h ago`, `${windowSeconds / 7200} h ago`, "now"];
+  const span = Math.max((MAX_POINTS - 1) * bucket, end - (samples[0]?.at ?? end));
+  const axis = { start: end - span, end };
+  const xLabels = [`${duration(span / 1000)} ago`, `${duration(span / 2000)} ago`, "now"];
   const card = (label, color, series, key, options) => {
     const latest = series.length ? series[series.length - 1][key] : null;
     const shown = latest === null || latest === undefined ? null : latest;
@@ -1145,7 +1154,7 @@ function renderHistory(history) {
       ${chart(series, key, color, {
         height: 110,
         time: axis,
-        maxGap,
+        maxGap: bucket * 2,
         xLabels,
         format,
         min: options.min,
