@@ -139,7 +139,7 @@ def build_assistant(
         summarizer=summarizer,
     )
     return Assistant(
-        conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)
+        conversation, _build_inputs(conversation, motion, voice_io, lines, config_store, alerts)
     )
 
 
@@ -161,6 +161,7 @@ def _build_inputs(
     voice_io: VoiceIO | None,
     lines: AsyncIterable[str] | None,
     config_store: ConfigStore,
+    alerts: Notifier,
 ) -> Sequence[Input]:
     inputs: list[Input] = []
     if voice_io is not None:
@@ -174,6 +175,7 @@ def _build_inputs(
                 wake_detector=voice_io.wake_detector,
                 wake_phrases=WakePhrases.from_config(config_store.current.wake),
                 config=config_store.stt,
+                alerts=alerts,
             )
         )
     if lines is not None:

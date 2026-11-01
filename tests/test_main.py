@@ -429,7 +429,19 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "pause_seconds": 0.0,
             "emotion_tags": [],
         },
-        "audio": {"input_device": "", "output_device": ""},
+        "audio": {
+            "input_device": "",
+            "output_device": "",
+            "processor": {
+                "PP_AGCMAXGAIN": [10.0],
+                "PP_MIN_NS": [0.8],
+                "PP_MIN_NN": [0.8],
+                "PP_GAMMA_E": [0.5],
+                "PP_GAMMA_ETAIL": [0.5],
+                "PP_NLATTENONOFF": [0],
+                "PP_MGSCALE": [4.0, 1.0, 1.0],
+            },
+        },
         "web": {
             "exa_api_key": "",
             "search_provider": "ddgs",

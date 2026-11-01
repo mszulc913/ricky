@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Mapping
 
 import numpy as np
 from reachy_mini import ReachyMini
@@ -11,9 +12,9 @@ from ricky.robot.playback import PlaybackClock, wall_clock_ns
 logger = get_logger()
 
 FRAME_MILLISECONDS = 32
-# The XVF3800 mixes its four microphones down to two processed streams:
-# channel 0 is voiced for listening, channel 1 is the beam picked for ASR.
-ASR_CHANNEL = 1
+# Channel 0 is the XVF3800's auto-selected beam after noise suppression and gain
+# control; what channel 1 carries depends on the firmware.
+PROCESSED_CHANNEL = 0
 # A direction read is a synchronous USB control transfer, too slow to do per frame.
 _DOA_INTERVAL = 0.1
 # A healthy pipeline hands over a frame every FRAME_MILLISECONDS; a gap this long
@@ -29,7 +30,7 @@ LEAD_IN = 0.15
 
 
 class ReachyAudioDevice(AudioDevice):
-    def __init__(self, mini: ReachyMini) -> None:
+    def __init__(self, mini: ReachyMini, processor: Mapping[str, tuple[int | float, ...]]) -> None:
         capture_rate = mini.media.get_input_audio_samplerate()
         playback_rate = mini.media.get_output_audio_samplerate()
         if capture_rate <= 0 or playback_rate <= 0:
@@ -45,6 +46,7 @@ class ReachyAudioDevice(AudioDevice):
         self._playback = PlaybackClock()
         self._closed = False
 
+        _tune_processor(mini, processor)
         mini.media.start_recording()
         mini.media.start_playing()
         logger.info(
@@ -103,7 +105,7 @@ class ReachyAudioDevice(AudioDevice):
             sample = self._mini.media.get_audio_sample()
             self._read_doa()
             if sample is not None:
-                self._pending = np.concatenate([self._pending, sample[:, ASR_CHANNEL]])
+                self._pending = np.concatenate([self._pending, sample[:, PROCESSED_CHANNEL]])
                 continue
 
             if not stalled and time.monotonic() - started > _STALL_WARNING_AFTER:
@@ -135,3 +137,13 @@ class ReachyAudioDevice(AudioDevice):
                     return
                 head_yaw = float(np.arctan2(head_pose[1, 0], head_pose[0, 0]))
                 self._doa = Doa(angle=angle, head_yaw=head_yaw, measured_at=now)
+
+
+def _tune_processor(mini: ReachyMini, processor: Mapping[str, tuple[int | float, ...]]) -> None:
+    if not processor:
+        return
+    audio = mini.media.audio
+    if audio is None or not audio.apply_audio_config(list(processor.items())):
+        logger.warning("microphone processor keeps its stored tuning", parameters=sorted(processor))
+        return
+    logger.info("microphone processor tuned", parameters=dict(processor))

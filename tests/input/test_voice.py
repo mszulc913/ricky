@@ -23,6 +23,7 @@ from tests.fakes import (
     FakeAudioDevice,
     FakeConversation,
     FakeMotionDevice,
+    FakeNotifier,
     FakeSpeechToText,
     FakeVoiceActivityDetector,
     FakeWakeDetector,
@@ -63,6 +64,7 @@ class Harness:
     stt: FakeSpeechToText
     conversation: FakeConversation
     motion: FakeMotionDevice
+    alerts: FakeNotifier
 
 
 def build(
@@ -93,6 +95,7 @@ def build(
     )
     if wake_detector is None:
         wake_detector = TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2))
+    alerts = FakeNotifier()
     voice = VoiceInput(
         audio,
         FakeVoiceActivityDetector(),
@@ -102,8 +105,9 @@ def build(
         wake_detector=wake_detector,
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
+        alerts=alerts,
     )
-    return Harness(voice, audio, stt, conversation, motion)
+    return Harness(voice, audio, stt, conversation, motion, alerts)
 
 
 class GatedAudio(FakeAudioDevice):
@@ -208,6 +212,20 @@ async def test_an_empty_transcript_submits_nothing() -> None:
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(keep_alives=2)
+    assert harness.alerts.sounded == []
+
+
+async def test_a_failed_transcription_in_a_session_sounds_the_error_alert() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=[TranscriptionError("status 429: rate limited")],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(keep_alives=2)
+    assert harness.alerts.sounded == ["error"]
 
 
 async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -> None:
@@ -427,6 +445,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
+        alerts=FakeNotifier(),
     )
     task = asyncio.create_task(voice.run())
     try:
@@ -444,7 +463,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
     assert conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
 
 
-async def test_a_failed_transcription_is_dropped_and_listening_continues() -> None:
+async def test_a_failed_idle_transcription_is_dropped_quietly_and_listening_continues() -> None:
     frames = [speech_frame()] * 3 + [silence_frame()] * 6 + [speech_frame()] * 3
     transcripts = [TranscriptionError("stt is down"), "hey ricky go"]
     harness = build(frames=frames, transcripts=transcripts)
@@ -456,6 +475,7 @@ async def test_a_failed_transcription_is_dropped_and_listening_continues() -> No
         PREROLL_FRAMES + 2 + SILENCE_FRAMES,
     ]
     assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
+    assert harness.alerts.sounded == []
 
 
 async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it() -> None:
@@ -505,7 +525,7 @@ async def test_a_pause_after_a_heard_wake_word_does_not_submit_the_wake_word() -
     )
 
 
-async def test_a_heard_wake_word_with_a_failed_transcription_only_wakes_the_session() -> None:
+async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_sounds_the_error() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("stt is down")],
@@ -515,6 +535,7 @@ async def test_a_heard_wake_word_with_a_failed_transcription_only_wakes_the_sess
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
+    assert harness.alerts.sounded == ["error"]
 
 
 async def test_idle_speech_without_a_heard_wake_word_is_not_transcribed() -> None:
@@ -706,6 +727,7 @@ async def test_a_recording_shares_the_trace_of_its_submission(
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
+        alerts=FakeNotifier(),
     )
 
     async with stt:

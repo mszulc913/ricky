@@ -2,7 +2,7 @@ import asyncio
 import itertools
 import math
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -60,7 +60,7 @@ async def record_wake_clips(
     console.say("Starting the microphone...")
     tally: Counter[Label] = Counter()
     try:
-        async with _open_microphone() as audio:
+        async with _open_microphone(config_store.current.audio.processor) as audio:
             recorder = UtteranceRecorder(
                 audio,
                 partial(
@@ -171,9 +171,11 @@ async def _record_session(
 
 
 @asynccontextmanager
-async def _open_microphone() -> AsyncIterator[AudioDevice]:
+async def _open_microphone(
+    processor: Mapping[str, tuple[int | float, ...]],
+) -> AsyncIterator[AudioDevice]:
     with ReachyMini() as mini:
-        audio = ReachyAudioDevice(mini)
+        audio = ReachyAudioDevice(mini, processor)
         try:
             yield audio
         finally:

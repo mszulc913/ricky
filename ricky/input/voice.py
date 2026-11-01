@@ -5,6 +5,7 @@ from contextlib import AbstractContextManager, contextmanager
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind
 
+from ricky.alerts import Notifier
 from ricky.config import ConfigView, SttConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.input.base import Input
@@ -33,6 +34,7 @@ class VoiceInput(Input):
         wake_detector: WakeDetector,
         wake_phrases: WakePhrases,
         config: ConfigView[SttConfig],
+        alerts: Notifier,
     ) -> None:
         self._audio = audio
         self._vad = vad
@@ -42,6 +44,7 @@ class VoiceInput(Input):
         self._wake_detector = wake_detector
         self._wake_phrases = wake_phrases
         self._config = config
+        self._alerts = alerts
         self._segmenter = Segmenter(config)
         self._recording: _Recording | None = None
         self._was_listening_for_wake = False
@@ -111,6 +114,9 @@ class VoiceInput(Input):
                     logger.debug("no sentence after the wake word")
                     return
                 transcript = await self._stt.transcribe_or_none(utterance.frames)
+                if transcript is None:
+                    self._alerts.error()
+                    return
                 if not transcript:
                     return
                 if recording.after_wake and not self._wake_phrases.remainder(transcript):

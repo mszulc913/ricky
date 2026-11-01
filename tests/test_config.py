@@ -139,6 +139,15 @@ def test_emotion_tags_accept_a_list_or_a_comma_separated_string(
     assert config.tts.emotion_tags == tags
 
 
+def test_processor_values_keep_the_number_type_the_board_expects() -> None:
+    write_settings({"audio": {"processor": {"PP_NLATTENONOFF": [0], "PP_MIN_NS": [0.5]}}})
+
+    processor = open_config_store().current.audio.processor
+
+    assert processor == {"PP_NLATTENONOFF": (0,), "PP_MIN_NS": (0.5,)}
+    assert [type(values[0]) for values in processor.values()] == [int, float]
+
+
 def test_a_missing_settings_file_leaves_the_defaults() -> None:
     config = open_config_store().current
 
@@ -701,6 +710,7 @@ def test_config_options_lists_every_setting() -> None:
         "tts.emotion_tags",
         "audio.input_device",
         "audio.output_device",
+        "audio.processor",
         "web.exa_api_key",
         "web.search_provider",
         "web.fetch_provider",

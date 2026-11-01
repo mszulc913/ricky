@@ -367,6 +367,17 @@ class TtsConfig(_Model):
         return data
 
 
+_PROCESSOR_TUNING: Mapping[str, tuple[int | float, ...]] = {
+    "PP_AGCMAXGAIN": (10.0,),
+    "PP_MIN_NS": (0.8,),
+    "PP_MIN_NN": (0.8,),
+    "PP_GAMMA_E": (0.5,),
+    "PP_GAMMA_ETAIL": (0.5,),
+    "PP_NLATTENONOFF": (0,),
+    "PP_MGSCALE": (4.0, 1.0, 1.0),
+}
+
+
 class AudioConfig(_Model):
     input_device: Annotated[str, ModelVisible()] = Field(
         default="",
@@ -379,6 +390,14 @@ class AudioConfig(_Model):
         default="",
         description=(
             "Substring of the output device name to play to; empty leaves the choice to the system."
+        ),
+    )
+    processor: dict[str, tuple[int | float, ...]] = Field(
+        default_factory=lambda: dict(_PROCESSOR_TUNING),
+        description=(
+            "XVF3800 control parameters written to the Reachy Mini microphone array at startup, "
+            "by command name, such as PP_MIN_NS. Defaults to the tuning of Pollen's "
+            "conversation app; empty keeps the values stored on the board."
         ),
     )
 

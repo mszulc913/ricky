@@ -1,7 +1,7 @@
 import asyncio
 import time
 from collections import deque
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from typing import TYPE_CHECKING, cast
 from unittest.mock import ANY
 
@@ -24,7 +24,21 @@ SHORT_UNDERRUN = 0.1
 LONG_UNDERRUN = 0.3
 
 
+TUNING = {"PP_MIN_NS": (0.8,), "PP_NLATTENONOFF": (0,), "PP_MGSCALE": (4.0, 1.0, 1.0)}
+
+
 type DoaReading = tuple[float, bool] | None
+type Tuning = Mapping[str, tuple[int | float, ...]]
+
+
+class FakeProcessor:
+    def __init__(self, events: list[object], *, accepts: bool) -> None:
+        self._events = events
+        self._accepts = accepts
+
+    def apply_audio_config(self, config: list[tuple[str, tuple[int | float, ...]]]) -> bool:
+        self._events.append(("tuned", config))
+        return self._accepts
 
 
 class FakeMedia:
@@ -34,7 +48,11 @@ class FakeMedia:
         playback_rate: int,
         doa_readings: Sequence[DoaReading],
         samples: Sequence[np.ndarray] | None = None,
+        *,
+        tunable: bool = True,
     ) -> None:
+        self.events: list[object] = []
+        self.audio = FakeProcessor(self.events, accepts=tunable)
         self._capture_rate = capture_rate
         self._playback_rate = playback_rate
         self._doa_readings = deque(doa_readings)
@@ -48,7 +66,7 @@ class FakeMedia:
         return self._playback_rate
 
     def start_recording(self) -> None:
-        pass
+        self.events.append("recording")
 
     def start_playing(self) -> None:
         pass
@@ -76,16 +94,18 @@ class FakeMini:
         playback_rate: int = PLAYBACK_RATE,
         doa_readings: Sequence[DoaReading] = (),
         samples: Sequence[np.ndarray] | None = None,
+        *,
+        tunable: bool = True,
     ) -> None:
-        self.media = FakeMedia(capture_rate, playback_rate, doa_readings, samples)
+        self.media = FakeMedia(capture_rate, playback_rate, doa_readings, samples, tunable=tunable)
 
     def get_current_head_pose(self) -> np.ndarray:
         return np.eye(4)
 
 
 # ReachyMini connects to a running robot daemon on construction.
-def reachy_audio(mini: FakeMini) -> ReachyAudioDevice:
-    return ReachyAudioDevice(cast("ReachyMini", mini))
+def reachy_audio(mini: FakeMini, processor: Tuning | None = None) -> ReachyAudioDevice:
+    return ReachyAudioDevice(cast("ReachyMini", mini), processor or {})
 
 
 async def elapsed(waiting: Awaitable[None]) -> float:
@@ -215,3 +235,44 @@ async def test_discarding_the_backlog_drops_buffered_samples_and_the_partial_fra
     mini.media.feed(fresh)
 
     assert np.array_equal((await device.read_frame()).pcm, fresh[:, 0])
+
+
+def test_the_processor_is_tuned_before_the_microphone_starts() -> None:
+    mini = FakeMini()
+
+    reachy_audio(mini, TUNING)
+
+    assert mini.media.events == [("tuned", list(TUNING.items())), "recording"]
+
+
+def test_an_empty_tuning_leaves_the_processor_alone() -> None:
+    mini = FakeMini()
+
+    reachy_audio(mini, {})
+
+    assert mini.media.events == ["recording"]
+
+
+async def test_a_rejected_tuning_still_opens_the_microphone() -> None:
+    mini = FakeMini(samples=[], tunable=False)
+    device = reachy_audio(mini, TUNING)
+    frame = np.full((CAPTURE_RATE * FRAME_MILLISECONDS // 1000, 2), 0.1, dtype=np.float32)
+    mini.media.feed(frame)
+
+    pcm = (await device.read_frame()).pcm
+
+    assert mini.media.events == [("tuned", list(TUNING.items())), "recording"]
+    assert np.array_equal(pcm, frame[:, 0])
+
+
+async def test_frames_carry_the_first_channel() -> None:
+    mini = FakeMini(samples=[])
+    device = reachy_audio(mini)
+    frame_samples = CAPTURE_RATE * FRAME_MILLISECONDS // 1000
+    first = np.full(frame_samples, 0.1, dtype=np.float32)
+    second = np.full(frame_samples, 0.9, dtype=np.float32)
+    mini.media.feed(np.column_stack([first, second]))
+
+    pcm = (await device.read_frame()).pcm
+
+    assert np.array_equal(pcm, first)
