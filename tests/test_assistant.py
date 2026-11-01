@@ -643,6 +643,7 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
         "current_time",
         "show_settings",
         "change_setting",
+        "inspect_logs",
         "edit_memory",
         "read_note",
         "edit_note",

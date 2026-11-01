@@ -25,6 +25,7 @@ from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tools import (
     ChangeSetting,
     CurrentTime,
+    InspectLogs,
     ShowSettings,
     Sleep,
     Weather,
@@ -113,6 +114,7 @@ def build_assistant(
             CurrentTime(config_store.timezone),
             ShowSettings(config_store),
             ChangeSetting(config_store),
+            InspectLogs(config_store.timezone),
             *memory.tools,
             *notes.tools,
             Sleep(),
