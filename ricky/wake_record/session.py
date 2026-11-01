@@ -124,7 +124,7 @@ class UtteranceRecorder:
     async def _read_utterance(self, vad: VAD, view: RecordingView | None = None) -> Utterance:
         while True:
             frame = await self._read_frame()
-            is_speech = await vad.is_speech(frame)
+            is_speech = (await vad.detect(frame)).is_speech
             utterance = self._segmenter.hear(frame, is_speech)
             state = _capture_state(is_speech, self._segmenter)
             _report(view, state, frame, self._segmenter.duration)

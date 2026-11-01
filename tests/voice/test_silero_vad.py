@@ -40,7 +40,7 @@ def silence(chunk_count: int = 1) -> PCM:
 async def test_silence_is_not_speech() -> None:
     vad = SileroVAD(threshold=0.4, release_threshold=0.35)
 
-    detections = [await vad.is_speech(audio_frame(silence())) for _ in range(10)]
+    detections = [(await vad.detect(audio_frame(silence()))).is_speech for _ in range(10)]
 
     assert not any(detections)
 
@@ -48,7 +48,9 @@ async def test_silence_is_not_speech() -> None:
 async def test_speech_like_signal_is_speech() -> None:
     vad = SileroVAD(threshold=0.4, release_threshold=0.35)
 
-    detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())]
+    detections = [
+        (await vad.detect(audio_frame(chunk))).is_speech for chunk in chunks(speech_like())
+    ]
 
     assert any(detections)
 
@@ -57,7 +59,7 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
     vad = SileroVAD(threshold=0.4, release_threshold=0.35)
     pcm = np.concatenate([silence(4), speech_like(duration_s=0.2)[: CHUNK_SAMPLES * 4]])
 
-    detected = await vad.is_speech(audio_frame(pcm))
+    detected = (await vad.detect(audio_frame(pcm))).is_speech
 
     assert detected
 
@@ -72,15 +74,30 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
 async def test_threshold_governs_the_decision(threshold: float, expected: bool) -> None:
     vad = SileroVAD(threshold=threshold, release_threshold=threshold)
 
-    detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())]
+    detections = [
+        (await vad.detect(audio_frame(chunk))).is_speech for chunk in chunks(speech_like())
+    ]
 
     assert all(detection is expected for detection in detections)
+
+
+async def test_the_activity_carries_the_probability_behind_the_decision() -> None:
+    vad = SileroVAD(threshold=0.4, release_threshold=0.4)
+
+    activities = [await vad.detect(audio_frame(chunk)) for chunk in chunks(speech_like())]
+
+    assert [activity.is_speech for activity in activities] == [
+        activity.probability >= 0.4 for activity in activities
+    ]
+    assert {activity.is_speech for activity in activities} == {True, False}
 
 
 async def test_speech_ends_only_below_the_release_threshold() -> None:
     vad = SileroVAD(threshold=0.0, release_threshold=1.1)
 
-    detections = [await vad.is_speech(audio_frame(chunk)) for chunk in chunks(speech_like())[:4]]
+    detections = [
+        (await vad.detect(audio_frame(chunk))).is_speech for chunk in chunks(speech_like())[:4]
+    ]
 
     assert detections == [True, False, True, False]
 
@@ -99,19 +116,19 @@ async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_cou
     pcm = np.zeros(sample_count, dtype=np.float32)
 
     with pytest.raises(ValueError, match=str(CHUNK_SAMPLES)):
-        await vad.is_speech(audio_frame(pcm))
+        await vad.detect(audio_frame(pcm))
 
 
 async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
     frames = [audio_frame(chunk) for chunk in chunks(speech_like())]
     fresh = SileroVAD(threshold=0.4, release_threshold=0.35)
     used = SileroVAD(threshold=0.4, release_threshold=0.35)
-    expected = [await fresh.is_speech(frame) for frame in frames]
+    expected = [(await fresh.detect(frame)).is_speech for frame in frames]
     for frame in frames:
-        await used.is_speech(frame)
+        await used.detect(frame)
 
     used.reset()
-    detections = [await used.is_speech(frame) for frame in frames]
+    detections = [(await used.detect(frame)).is_speech for frame in frames]
 
     assert detections == expected
 

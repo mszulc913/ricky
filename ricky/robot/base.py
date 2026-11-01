@@ -29,6 +29,11 @@ class Doa:
     head_yaw: float
     measured_at: float
 
+    @property
+    def yaw_from_head(self) -> float:
+        # The microphones sit in the head; positive yaw turns left.
+        return np.pi / 2 - self.angle
+
 
 @dataclass(frozen=True)
 class AudioFrame(Audio):

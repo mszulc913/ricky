@@ -1,12 +1,22 @@
 import asyncio
+import json
 import time
 from collections.abc import Callable
+from contextlib import suppress
+from http.cookies import SimpleCookie
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import hdrs, web
 from aiohttp.typedefs import Handler
 
-from ricky.config import ConfigError, ConfigStore, DashboardConfig, dashboard_dir, telemetry_path
+from ricky.config import (
+    ConfigError,
+    ConfigStore,
+    DashboardConfig,
+    dashboard_dir,
+    listening_socket_path,
+    telemetry_path,
+)
 from ricky.dashboard import data, logs, pages, queries, system
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,
@@ -17,6 +27,7 @@ from ricky.dashboard.auth import (
     valid_session,
 )
 from ricky.dashboard.errors import DashboardError
+from ricky.dashboard.listening import ListeningFeed
 from ricky.dashboard.network import dashboard_urls, local_addresses
 from ricky.dashboard.tls import ensure_certificate, server_context
 from ricky.logging import get_logger
@@ -27,7 +38,10 @@ _COOKIE = "ricky_session"
 _STATIC = Path(__file__).parent / "static"
 _CONFIG_STORE = web.AppKey("config_store", ConfigStore)
 _METRICS = web.AppKey("metrics", system.MetricsHistory)
+_LISTENING = web.AppKey("listening", ListeningFeed)
 _REDIRECT = web.AppKey("redirect", web.AppRunner)
+_SESSION_TOKEN = web.RequestKey("session_token", str)
+_LISTENING_CLOCK_EVERY = 1.0
 
 
 def run_dashboard(config_store: ConfigStore) -> None:
@@ -54,11 +68,16 @@ def run_dashboard(config_store: ConfigStore) -> None:
 
 
 def create_app(config_store: ConfigStore) -> web.Application:
-    app = web.Application(middlewares=[_security_headers, _errors, _auth])
+    app = web.Application(middlewares=[_errors, _auth])
     app[_CONFIG_STORE] = config_store
     app[_METRICS] = system.MetricsHistory()
+    app[_LISTENING] = ListeningFeed(listening_socket_path())
     app.on_startup.append(_start_metrics)
+    app.on_startup.append(_start_listening)
+    app.on_shutdown.append(_stop_listening)
     app.on_cleanup.append(_stop_metrics)
+    app.on_response_prepare.append(_add_security_headers)
+    app.on_response_prepare.append(_refresh_session)
     app.router.add_static("/static", _STATIC)
     app.router.add_get("/", _root)
     for page in pages.PAGES:
@@ -68,6 +87,7 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_post("/logout", _logout)
     app.router.add_get("/api/status", _status)
     app.router.add_get("/api/vitals", _vitals)
+    app.router.add_get("/api/listening/stream", _listening_stream)
     app.router.add_get("/api/conversations", _conversations)
     app.router.add_get("/api/conversations/{session_id}", _conversation)
     app.router.add_get("/api/conversations/{session_id}/export", _export_conversation)
@@ -82,18 +102,6 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_post("/api/system/sleep", _action(system.sleep_assistant))
     app.router.add_post("/api/system/wake", _action(system.wake_assistant))
     return app
-
-
-@web.middleware
-async def _security_headers(request: web.Request, handler: Handler) -> web.StreamResponse:
-    response = await handler(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
-        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
-    )
-    return response
 
 
 @web.middleware
@@ -115,9 +123,24 @@ async def _auth(request: web.Request, handler: Handler) -> web.StreamResponse:
         if request.path.startswith("/api/"):
             return web.json_response({"error": "login required"}, status=401)
         raise web.HTTPFound("/login")
-    response = await handler(request)
+    request[_SESSION_TOKEN] = token
+    return await handler(request)
+
+
+async def _add_security_headers(_request: web.Request, response: web.StreamResponse) -> None:
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
+    )
+
+
+async def _refresh_session(request: web.Request, response: web.StreamResponse) -> None:
+    token = request.get(_SESSION_TOKEN)
+    if token is None or _COOKIE in response.cookies:
+        return
     _set_session_cookie(response, token)
-    return response
 
 
 async def _root(_request: web.Request) -> web.StreamResponse:
@@ -192,6 +215,32 @@ async def _status(_request: web.Request) -> web.Response:
 async def _vitals(_request: web.Request) -> web.Response:
     result = await asyncio.to_thread(queries.overview, time.time_ns())
     return web.json_response(result)
+
+
+async def _listening_stream(request: web.Request) -> web.StreamResponse:
+    feed = request.app[_LISTENING]
+    response = web.StreamResponse(
+        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"}
+    )
+    await response.prepare(request)
+    with feed.subscribe() as subscription, suppress(ConnectionResetError):
+        await _send_event(response, "samples", [sample.model_dump() for sample in feed.recent()])
+        clock_due = 0.0
+        while True:
+            if time.monotonic() >= clock_due:
+                if not valid_session(_reload_token(request), request.cookies.get(_COOKIE, "")):
+                    break
+                await _send_event(response, "clock", {"now_ns": time.time_ns()})
+                clock_due = time.monotonic() + _LISTENING_CLOCK_EVERY
+            try:
+                async with asyncio.timeout(clock_due - time.monotonic()):
+                    batch = await subscription.next_batch()
+            except TimeoutError:
+                continue
+            if batch is None:
+                break
+            await _send_event(response, "samples", [sample.model_dump() for sample in batch])
+    return response
 
 
 async def _conversations(request: web.Request) -> web.Response:
@@ -294,16 +343,20 @@ def _reload_token(request: web.Request) -> str:
     return config_store.current.dashboard.token
 
 
+async def _send_event(response: web.StreamResponse, event: str, data: object) -> None:
+    await response.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+
+
 def _set_session_cookie(response: web.StreamResponse, token: str) -> None:
-    response.set_cookie(
-        _COOKIE,
-        session_cookie(token),
-        max_age=SESSION_MAX_AGE,
-        httponly=True,
-        secure=True,
-        samesite="Strict",
-        path="/",
-    )
+    cookie = SimpleCookie()
+    cookie[_COOKIE] = session_cookie(token)
+    morsel = cookie[_COOKIE]
+    morsel["max-age"] = str(SESSION_MAX_AGE)
+    morsel["httponly"] = True
+    morsel["secure"] = True
+    morsel["samesite"] = "Strict"
+    morsel["path"] = "/"
+    response.headers.add(hdrs.SET_COOKIE, morsel.OutputString())
 
 
 async def _start_metrics(app: web.Application) -> None:
@@ -312,6 +365,14 @@ async def _start_metrics(app: web.Application) -> None:
 
 async def _stop_metrics(app: web.Application) -> None:
     await app[_METRICS].stop()
+
+
+async def _start_listening(app: web.Application) -> None:
+    await app[_LISTENING].start()
+
+
+async def _stop_listening(app: web.Application) -> None:
+    app[_LISTENING].stop()
 
 
 def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:

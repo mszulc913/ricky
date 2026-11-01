@@ -18,6 +18,7 @@ class Page:
     subtitle: str
     icon: str
     body: str
+    refresh_ms: int | None = 10_000
 
 
 PAGES = (
@@ -74,6 +75,17 @@ PAGES = (
             '<div class="empty">Select a recording.</div></div>'
             "</div>"
         ),
+    ),
+    Page(
+        name="listening",
+        title="Listening",
+        subtitle="What my ears pick up right now, and from where.",
+        icon=(
+            '<path d="M6 9a6 6 0 0 1 12 0c0 4-4 5-4 9a3 3 0 0 1-6 0"/>'
+            '<path d="M10 9a2 2 0 0 1 4 0"/>'
+        ),
+        body='<div id="listening" class="content-stack"></div>',
+        refresh_ms=None,
     ),
     Page(
         name="memory",
@@ -164,6 +176,10 @@ def page(config: Config, current: Page, *, host: str) -> str:
         if current.name == "vitals"
         else ""
     )
+    refreshed = (
+        "live" if current.refresh_ms is None else f"updated every {current.refresh_ms // 1000} s"
+    )
+    refresh = "" if current.refresh_ms is None else f' data-refresh-ms="{current.refresh_ms}"'
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -173,7 +189,7 @@ def page(config: Config, current: Page, *, host: str) -> str:
 <link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
-<body data-page="{current.name}">
+<body data-page="{current.name}"{refresh}>
 <div class="shell">
   <nav aria-label="Primary">
     <div class="brand"><span class="logo">{_robot()}</span><span>{name_value}</span></div>
@@ -190,7 +206,7 @@ def page(config: Config, current: Page, *, host: str) -> str:
         {error_chip}
         <span class="refresh-state" id="refresh-state" hidden>
           <span class="spinner"></span>refreshing</span>
-        <span class="updated">updated every 10 s</span>
+        <span class="updated">{refreshed}</span>
       </div>
     </header>
     <section class="content">

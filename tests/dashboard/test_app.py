@@ -1,23 +1,32 @@
+import asyncio
 import json
 import shutil
 import signal
 import socket
 import subprocess
+import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientResponse, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request, unused_port
 from structlog.testing import capture_logs
 
-from ricky.config import Config, ConfigStore, open_config_store, settings_path
+from ricky.config import (
+    Config,
+    ConfigStore,
+    listening_socket_path,
+    open_config_store,
+    settings_path,
+)
 from ricky.dashboard import app as dashboard_app
 from ricky.dashboard import logs as dashboard_logs
 from ricky.dashboard import system
 from ricky.dashboard.app import _serve_redirects, create_app, run_dashboard
-from ricky.dashboard.auth import rotate_token, session_cookie, valid_session
+from ricky.dashboard.auth import SESSION_MAX_AGE, rotate_token, session_cookie, valid_session
 from ricky.dashboard.pages import PAGES, login, page
+from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.recordings import RecordingStore
@@ -59,6 +68,24 @@ def test_a_page_escapes_the_robot_name_and_marks_the_current_tab() -> None:
     assert 'rel="icon" href="/static/favicon.svg"' in html
 
 
+@pytest.mark.parametrize(
+    ("name", "body", "refreshed"),
+    [
+        ("vitals", '<body data-page="vitals" data-refresh-ms="10000">', "updated every 10 s"),
+        ("listening", '<body data-page="listening">', "live"),
+    ],
+)
+def test_a_page_tells_the_script_and_the_reader_how_it_refreshes(
+    name: str, body: str, refreshed: str
+) -> None:
+    current = next(item for item in PAGES if item.name == name)
+
+    html = page(Config(), current, host="robot:8080")
+
+    assert body in html
+    assert f'<span class="updated">{refreshed}</span>' in html
+
+
 def test_the_login_page_escapes_the_error() -> None:
     html = login(error="<bad>")
 
@@ -66,8 +93,10 @@ def test_the_login_page_escapes_the_error() -> None:
     assert 'rel="icon" href="/static/favicon.svg"' in html
 
 
-async def test_every_response_carries_the_security_headers(client: TestClient) -> None:
-    response = await client.get("/login")
+@pytest.mark.parametrize("path", ["/login", "/api/listening/stream"])
+async def test_every_response_carries_the_security_headers(client: TestClient, path: str) -> None:
+    response = await client.get(path, headers=signed_in())
+    response.close()
 
     assert {
         name: response.headers[name]
@@ -110,10 +139,18 @@ async def test_a_valid_session_is_served_and_refreshed(client: TestClient) -> No
     response = await client.get("/api/config", headers=signed_in())
 
     assert response.status == 200
+    assert len(response.headers.getall("Set-Cookie")) == 1
     assert valid_session(TOKEN, response.cookies["ricky_session"].value)
-    assert response.cookies["ricky_session"]["httponly"]
-    assert response.cookies["ricky_session"]["secure"]
-    assert response.cookies["ricky_session"]["samesite"] == "Strict"
+    assert {
+        name: response.cookies["ricky_session"][name]
+        for name in ("max-age", "path", "httponly", "secure", "samesite")
+    } == {
+        "max-age": str(SESSION_MAX_AGE),
+        "path": "/",
+        "httponly": True,
+        "secure": True,
+        "samesite": "Strict",
+    }
 
 
 async def test_the_right_token_signs_in(client: TestClient) -> None:
@@ -144,6 +181,7 @@ async def test_signing_out_clears_the_session(client: TestClient) -> None:
     response = await client.post("/logout", headers=signed_in(), allow_redirects=False)
 
     assert (response.status, response.headers["Location"]) == (302, "/login")
+    assert len(response.headers.getall("Set-Cookie")) == 1
     assert response.cookies["ricky_session"].value == ""
 
 
@@ -262,6 +300,105 @@ async def test_the_vitals_report_missing_telemetry(client: TestClient) -> None:
             "audio": empty,
         },
     )
+
+
+def listening_sample(at_ns: int) -> ListeningSample:
+    return ListeningSample(
+        at_ns=at_ns,
+        probability=0.5,
+        rms=0.25,
+        is_speech=True,
+        threshold=0.6,
+        release_threshold=0.3,
+        speaker_yaw_from_head=0.75,
+        head_yaw=-0.5,
+    )
+
+
+async def next_event(response: ClientResponse) -> tuple[str, object]:
+    async with asyncio.timeout(5):
+        block = (await response.content.readuntil(b"\n\n")).decode()
+    fields = dict(line.split(": ", 1) for line in block.strip().split("\n"))
+    return fields["event"], json.loads(fields["data"])
+
+
+async def publish_listening(app: web.Application, *samples: ListeningSample) -> None:
+    feed = app[dashboard_app._LISTENING]
+    with feed.subscribe() as delivery, ListeningPublisher(listening_socket_path()) as publisher:
+        for sample in samples:
+            publisher.publish(sample)
+        delivered: list[ListeningSample] = []
+        async with asyncio.timeout(5):
+            while delivered[-1:] != [samples[-1]]:
+                delivered += await delivery.next_batch() or []
+
+
+async def test_the_listening_stream_sends_the_backlog_the_clock_and_then_new_samples(
+    store: ConfigStore,
+) -> None:
+    app = create_app(store)
+    async with TestClient(TestServer(app)) as client:
+        await publish_listening(app, listening_sample(1))
+        before_ns = time.time_ns()
+        response = await client.get("/api/listening/stream", headers=signed_in())
+        backlog = await next_event(response)
+        clock_event, clock = await next_event(response)
+        after_ns = time.time_ns()
+        await publish_listening(app, listening_sample(2))
+        live = await next_event(response)
+        response.close()
+
+    assert response.headers["Content-Type"] == "text/event-stream"
+    assert valid_session(TOKEN, response.cookies["ricky_session"].value)
+    assert backlog == ("samples", [listening_sample(1).model_dump()])
+    assert clock_event == "clock"
+    assert isinstance(clock, dict)
+    assert before_ns <= clock.pop("now_ns") <= after_ns
+    assert clock == {}
+    assert live == ("samples", [listening_sample(2).model_dump()])
+
+
+async def test_the_listening_stream_ends_once_the_session_is_revoked(store: ConfigStore) -> None:
+    async with TestClient(TestServer(create_app(store))) as client:
+        response = await client.get("/api/listening/stream", headers=signed_in())
+        await next_event(response)
+        await next_event(response)
+
+        store.apply({"dashboard.token": "rotated-token"})
+        async with asyncio.timeout(5):
+            rest = await response.content.read()
+
+    assert rest == b""
+
+
+async def test_a_disconnected_listening_client_releases_its_subscription(
+    store: ConfigStore,
+) -> None:
+    app = create_app(store)
+    feed = app[dashboard_app._LISTENING]
+    async with TestClient(TestServer(app)) as client:
+        response = await client.get("/api/listening/stream", headers=signed_in())
+        await next_event(response)
+        subscribed = len(feed._subscriptions)
+
+        response.close()
+        async with asyncio.timeout(5):
+            while feed._subscriptions:  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+
+    assert (subscribed, len(feed._subscriptions)) == (1, 0)
+
+
+async def test_an_open_listening_stream_does_not_hold_up_the_shutdown(store: ConfigStore) -> None:
+    client = TestClient(TestServer(create_app(store)))
+    await client.start_server()
+    response = await client.get("/api/listening/stream", headers=signed_in())
+    await next_event(response)
+
+    async with asyncio.timeout(5):
+        await client.close()
+
+    assert response.status == 200
 
 
 async def test_the_system_report_includes_the_metrics_history(

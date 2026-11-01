@@ -5,11 +5,12 @@ from contextlib import AsyncExitStack, contextmanager, suppress
 
 from ricky.alerts import Alerts
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import ConfigError, ConfigStore, check_config
+from ricky.config import ConfigError, ConfigStore, check_config, listening_socket_path
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
 from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
 from ricky.integrations.web.search import SearchEngine
+from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
@@ -23,7 +24,7 @@ from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
-from ricky.voice.vad import VAD, SileroVAD
+from ricky.voice.vad import VAD, PublishedVAD, SileroVAD
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels
 
@@ -145,7 +146,10 @@ async def _build_voice_io(
         audio=audio,
         stt=RecordingSpeechToText(stt, recorder),
         tts=await stack.enter_async_context(_build_tts(config_store, audio)),
-        vad=_build_vad(config_store),
+        vad=PublishedVAD(
+            _build_vad(config_store),
+            stack.enter_context(ListeningPublisher(listening_socket_path())),
+        ),
         wake_detector=build_wake_detector(
             config_store.current.wake,
             stt,

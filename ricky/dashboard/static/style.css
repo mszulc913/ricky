@@ -2307,3 +2307,165 @@ button.chip:hover {
 a.chip {
   text-decoration: none;
 }
+
+.listening-now {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 18px 22px;
+}
+
+.doa {
+  flex: 0 0 auto;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.doa figcaption {
+  max-width: 240px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.doa-dial {
+  width: 240px;
+  height: 240px;
+}
+
+.doa-ring {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.5;
+}
+
+.doa-dial text {
+  font-family: var(--mono);
+  font-size: 10px;
+  fill: var(--muted);
+}
+
+.doa-head {
+  stroke: var(--muted);
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+
+.doa-speaker line {
+  stroke: var(--orange);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+}
+
+.doa-speaker circle {
+  fill: var(--orange);
+}
+
+.doa-speaker.stale line {
+  stroke: var(--muted);
+}
+
+.doa-speaker.stale circle {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+}
+
+.listening-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 18px 6px;
+}
+
+.listening-chart .plot-yaxis {
+  min-width: 64px;
+}
+
+.listening-meters {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
+.meter-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 8px;
+  color: var(--muted);
+}
+
+.meter-head strong {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.meter-track {
+  position: relative;
+  height: 14px;
+  background: rgba(235, 219, 178, 0.05);
+  border: 1px solid var(--line);
+}
+
+.meter-fill {
+  height: 100%;
+  background: var(--muted);
+  opacity: 0.6;
+}
+
+.meter-fill.on {
+  background: var(--yellow);
+  opacity: 1;
+}
+
+.meter-mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 0;
+  border-left: 2px solid var(--orange);
+}
+
+.meter-mark span {
+  position: absolute;
+  font-style: normal;
+  top: 100%;
+  left: 0;
+  transform: translateX(-50%);
+  padding-top: 3px;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--orange);
+}
+
+.speech-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.speech-chip.on {
+  color: var(--green);
+  border-color: var(--green);
+}
+
+.speech-chip.on i {
+  background: var(--green);
+}
+
+@media (max-width: 700px) {
+  .listening-now {
+    flex-direction: column;
+  }
+}

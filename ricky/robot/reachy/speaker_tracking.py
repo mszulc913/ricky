@@ -26,10 +26,8 @@ class SpeakerDirection:
 
     @classmethod
     def from_doa(cls, doa: Doa) -> Self:
-        # The microphones sit in the head.
-        speaker_yaw_from_head = np.pi / 2 - doa.angle
         return cls(
-            yaw_from_base=float(doa.head_yaw + speaker_yaw_from_head), measured_at=doa.measured_at
+            yaw_from_base=float(doa.head_yaw + doa.yaw_from_head), measured_at=doa.measured_at
         )
 
 
