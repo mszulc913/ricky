@@ -363,7 +363,7 @@ def _shipped_piper_voice(tts: TtsConfig) -> Path | None:
 
 def _shipped_wake_model(wake: WakeConfig) -> Path | None:
     match wake.engine:
-        case "openwakeword":
+        case "openwakeword" | "openwakeword+transcript":
             return wake.model
         case "transcript":
             return None

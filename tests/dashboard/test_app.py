@@ -22,7 +22,7 @@ from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.recordings import RecordingStore
 from tests.fakes import speech_frame
-from tests.helpers import build_recording
+from tests.helpers import build_false_wake, build_recording
 
 TOKEN = "dashboard-token"
 VITALS = next(item for item in PAGES if item.name == "vitals")
@@ -397,7 +397,7 @@ async def test_a_saved_recording_is_listed_shown_and_played(
 ) -> None:
     root = store.current.stt.recordings.root
     saved = build_recording()
-    RecordingStore(root, max_bytes=1_000_000).save(saved, [speech_frame()])
+    RecordingStore.heard(store.current.stt.recordings).save(saved, [speech_frame()])
 
     listed = await client.get("/api/recordings", headers=signed_in())
     shown = await client.get(f"/api/recordings/{saved.id}", headers=signed_in())
@@ -405,7 +405,7 @@ async def test_a_saved_recording_is_listed_shown_and_played(
 
     assert (listed.status, await listed.json()) == (
         200,
-        {"enabled": False, "recordings": [saved.model_dump(mode="json")]},
+        {"enabled": False, "false_wake_count": 0, "recordings": [saved.model_dump(mode="json")]},
     )
     assert (shown.status, await shown.json()) == (200, saved.model_dump(mode="json"))
     assert (played.status, played.headers["Content-Type"], await played.read()) == (
@@ -426,6 +426,55 @@ async def test_an_unknown_or_invalid_recording_is_not_found(
     (root.parent / "settings.json").write_text(build_recording().model_dump_json())
 
     response = await client.get(f"/api/recordings/{identifier}{suffix}", headers=signed_in())
+
+    assert (response.status, await response.json()) == (404, {"error": "recording not found"})
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_a_kept_false_wake_is_counted_listed_shown_and_played(
+    client: TestClient, store: ConfigStore, enabled: bool
+) -> None:
+    store.apply({"stt.recordings.enabled": enabled})
+    root = store.current.stt.recordings.false_wakes_root
+    saved = build_false_wake()
+    RecordingStore.false_wakes(store.current.stt.recordings).save(saved, [speech_frame()])
+
+    listed = await client.get("/api/false-wakes", headers=signed_in())
+    shown = await client.get(f"/api/false-wakes/{saved.id}", headers=signed_in())
+    played = await client.get(f"/api/false-wakes/{saved.id}/audio", headers=signed_in())
+    heard = await client.get("/api/recordings", headers=signed_in())
+
+    assert (listed.status, await listed.json()) == (
+        200,
+        {
+            "enabled": enabled,
+            "false_wake_count": 1,
+            "recordings": [saved.model_dump(mode="json")],
+        },
+    )
+    assert (shown.status, await shown.json()) == (200, saved.model_dump(mode="json"))
+    assert (played.status, played.headers["Content-Type"], await played.read()) == (
+        200,
+        "audio/wav",
+        (root / f"{saved.id}.wav").read_bytes(),
+    )
+    assert (heard.status, await heard.json()) == (
+        200,
+        {"enabled": enabled, "false_wake_count": 1, "recordings": []},
+    )
+
+
+@pytest.mark.parametrize("identifier", [build_false_wake().id, "..%2Fsettings"])
+@pytest.mark.parametrize("suffix", ["", "/audio"])
+async def test_an_unknown_or_invalid_false_wake_is_not_found(
+    client: TestClient, store: ConfigStore, identifier: str, suffix: str
+) -> None:
+    root = store.current.stt.recordings.false_wakes_root
+    root.mkdir(parents=True)
+    (root.parent / "settings.wav").write_bytes(b"RIFF")
+    (root.parent / "settings.json").write_text(build_false_wake().model_dump_json())
+
+    response = await client.get(f"/api/false-wakes/{identifier}{suffix}", headers=signed_in())
 
     assert (response.status, await response.json()) == (404, {"error": "recording not found"})
 

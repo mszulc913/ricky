@@ -1,16 +1,23 @@
+import asyncio
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Sequence
-from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Self
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from ricky.config import ConfigView, RecordingsConfig, SttConfig
 from ricky.files import write_atomic
+from ricky.logging import get_logger
 from ricky.robot import AudioFrame
+from ricky.tracing import current_trace_id
 from ricky.voice.wav import wav_bytes
+
+logger = get_logger()
 
 _ID = re.compile(r"\d{8}T\d{12}Z-(?P<key>[0-9a-f]{32})")
 _SUFFIXES = (".json", ".wav")
@@ -38,18 +45,40 @@ class Recording(BaseModel):
         )
 
 
-class RecordingStore:
-    def __init__(self, root: Path, *, max_bytes: int) -> None:
+class FalseWake(Recording):
+    score: float
+
+    @classmethod
+    def of(cls, recording: Recording, *, score: float) -> Self:
+        return cls(**recording.model_dump(), score=score)
+
+
+class RecordingStore[R: Recording]:
+    def __init__(self, root: Path, *, max_bytes: int, schema: type[R]) -> None:
         self._root = root
         self._max_bytes = max_bytes
+        self._schema = schema
 
-    def save(self, recording: Recording, frames: Sequence[AudioFrame]) -> None:
+    @staticmethod
+    def heard(config: RecordingsConfig) -> "RecordingStore[Recording]":
+        return RecordingStore(config.root, max_bytes=config.max_bytes, schema=Recording)
+
+    @staticmethod
+    def false_wakes(config: RecordingsConfig) -> "RecordingStore[FalseWake]":
+        return RecordingStore(
+            config.false_wakes_root, max_bytes=config.false_wakes.max_bytes, schema=FalseWake
+        )
+
+    def save(self, recording: R, frames: Sequence[AudioFrame]) -> None:
         self._root.mkdir(parents=True, exist_ok=True)
         write_atomic(self._path(recording.id, ".wav"), wav_bytes(frames))
         write_atomic(self._path(recording.id, ".json"), recording.model_dump_json().encode())
         self._prune()
 
-    def recent(self, *, limit: int) -> list[Recording]:
+    def count(self) -> int:
+        return sum(1 for _ in self._id_matches(".json"))
+
+    def recent(self, *, limit: int) -> list[R]:
         recordings = []
         for identifier in sorted((match[0] for match in self._id_matches(".json")), reverse=True):
             if len(recordings) == limit:
@@ -58,7 +87,7 @@ class RecordingStore:
                 recordings.append(recording)
         return recordings
 
-    def recording(self, identifier: str) -> Recording | None:
+    def recording(self, identifier: str) -> R | None:
         return self._read(identifier) if _ID.fullmatch(identifier) else None
 
     def audio_file(self, identifier: str) -> Path | None:
@@ -91,11 +120,62 @@ class RecordingStore:
             if match := _ID.fullmatch(path.stem):
                 yield match
 
-    def _read(self, identifier: str) -> Recording | None:
+    def _read(self, identifier: str) -> R | None:
         try:
-            return Recording.model_validate_json(self._path(identifier, ".json").read_bytes())
+            return self._schema.model_validate_json(self._path(identifier, ".json").read_bytes())
         except (OSError, ValidationError):
             return None
 
     def _path(self, identifier: str, suffix: str) -> Path:
         return self._root / f"{identifier}{suffix}"
+
+
+class Recorder:
+    def __init__(self, config: ConfigView[SttConfig]) -> None:
+        self._config = config
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recordings")
+
+    def keep_heard(
+        self, frames: Sequence[AudioFrame], *, ended_at: datetime, transcript: str
+    ) -> None:
+        config = self._config.read().recordings
+        if config.enabled and frames:
+            recording = _heard(frames, ended_at=ended_at, transcript=transcript)
+            self._executor.submit(_save, RecordingStore.heard(config), recording, frames)
+
+    def keep_false_wake(
+        self, frames: Sequence[AudioFrame], *, ended_at: datetime, transcript: str, score: float
+    ) -> None:
+        config = self._config.read().recordings
+        if config.enabled:
+            heard = _heard(frames, ended_at=ended_at, transcript=transcript)
+            false_wake = FalseWake.of(heard, score=score)
+            self._executor.submit(_save, RecordingStore.false_wakes(config), false_wake, frames)
+
+    async def aclose(self) -> None:
+        await asyncio.to_thread(self._executor.shutdown)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc_info: object) -> None:
+        await self.aclose()
+
+
+def _heard(frames: Sequence[AudioFrame], *, ended_at: datetime, transcript: str) -> Recording:
+    duration = sum(frame.duration for frame in frames)
+    return Recording.heard(
+        started_at=ended_at - timedelta(seconds=duration),
+        duration=round(duration, 3),
+        transcript=transcript,
+        trace_id=current_trace_id(),
+    )
+
+
+def _save[R: Recording](
+    store: RecordingStore[R], recording: R, frames: Sequence[AudioFrame]
+) -> None:
+    try:
+        store.save(recording, frames)
+    except Exception:
+        logger.exception("could not save a recording", id=recording.id)

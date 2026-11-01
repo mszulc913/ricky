@@ -26,8 +26,6 @@ _INT16_SCALE = 32767
 _WARMUP_SCORES = 5
 # a fresh scorer needs this much audio before the wake phrase to fill its feature window
 _PREROLL_SECONDS = 1.5
-# the score peaks shortly after the phrase ends, when the VAD may already hear silence
-_HANGOVER_SECONDS = 1.0
 
 
 class WakeModelError(Exception): ...
@@ -99,18 +97,15 @@ class OpenWakeWordDetector(WakeDetector):
     def __init__(self, scorer: WakeScorer, *, threshold: float) -> None:
         self._scorer = scorer
         self._threshold = threshold
-        self._gate = _SpeechGate()
+        self._gate = _UtteranceGate()
 
-    async def detect(
-        self,
-        heard: HeardFrame,
-        utterance: Utterance | None,  # noqa: ARG002
-    ) -> Wake | None:
-        admitted = self._gate.admit(heard)
+    async def detect(self, heard: HeardFrame, utterance: Utterance | None) -> Wake | None:
+        admitted = self._gate.admit(heard, closes=utterance is not None)
         if not admitted.frames:
             return None
         scores = await asyncio.to_thread(self._score, admitted.frames, fresh=admitted.opened)
-        return Wake() if max(scores, default=0.0) >= self._threshold else None
+        score = max(scores, default=0.0)
+        return Wake(score=score) if score >= self._threshold else None
 
     def reset(self) -> None:
         self._scorer.reset()
@@ -127,31 +122,28 @@ class _Admitted(NamedTuple):
     opened: bool
 
 
-class _SpeechGate:
+class _UtteranceGate:
     def __init__(self) -> None:
         self._preroll: deque[AudioFrame] = deque()
         self._preroll_seconds = 0.0
-        self._hangover_left = 0.0
+        self._is_open = False
 
-    def admit(self, heard: HeardFrame) -> _Admitted:
+    def admit(self, heard: HeardFrame, *, closes: bool) -> _Admitted:
         frame = heard.frame
-        was_open = self._hangover_left > 0
-        if heard.is_speech:
-            frames = [frame] if was_open else [*self._preroll, frame]
-            admitted = _Admitted(frames, opened=not was_open)
-            self._hangover_left = _HANGOVER_SECONDS
-        elif was_open:
+        if self._is_open:
             admitted = _Admitted([frame], opened=False)
-            self._hangover_left -= frame.duration
+        elif heard.is_speech:
+            admitted = _Admitted([*self._preroll, frame], opened=True)
         else:
             admitted = _Admitted([], opened=False)
+        self._is_open = bool(admitted.frames) and not closes
         self._remember(frame)
         return admitted
 
     def reset(self) -> None:
         self._preroll.clear()
         self._preroll_seconds = 0.0
-        self._hangover_left = 0.0
+        self._is_open = False
 
     def _remember(self, frame: AudioFrame) -> None:
         self._preroll.append(frame)

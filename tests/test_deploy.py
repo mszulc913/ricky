@@ -476,8 +476,9 @@ def test_deploy_without_a_persona_file_writes_no_persona(
     assert SETTINGS_DIR / "RICKY.md" not in host.writes
 
 
+@pytest.mark.parametrize("engine", ["openwakeword", "openwakeword+transcript"])
 def test_deploy_ships_the_wake_model_next_to_the_settings(
-    project_root: Path, tmp_path: Path
+    project_root: Path, tmp_path: Path, engine: str
 ) -> None:
     host = FakeRobotHost()
     model = tmp_path / "models" / "hey_ricky.onnx"
@@ -486,7 +487,7 @@ def test_deploy_ships_the_wake_model_next_to_the_settings(
 
     deploy(
         host,
-        config=deployable_config(wake={"engine": "openwakeword", "model": model}),
+        config=deployable_config(wake={"engine": engine, "model": model}),
         project_root=project_root,
     )
 

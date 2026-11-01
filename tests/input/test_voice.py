@@ -8,16 +8,20 @@ from unittest.mock import ANY
 
 import pytest
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
+from structlog.testing import capture_logs
 
 from ricky.config import RecordingsConfig, SttConfig
 from ricky.conversation import ConversationState
 from ricky.input import VoiceInput
-from ricky.recordings import RecordingStore
+from ricky.recordings import Recorder, Recording, RecordingStore
 from ricky.robot import AudioFrame, Doa
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.wake.detector import WakeDetector
+from ricky.voice.wake.engines import HEY_RICKY_MODEL
+from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, WakeScorer
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
+from ricky.voice.wake.verified import VerifiedWakeDetector
 from tests.fakes import (
     FRAME_SECONDS,
     FakeAudioDevice,
@@ -35,6 +39,7 @@ from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
     spans_named,
+    spoken,
     until,
 )
 
@@ -716,7 +721,8 @@ async def test_a_recording_shares_the_trace_of_its_submission(
             recordings=RecordingsConfig(enabled=True, root=tmp_path),
         ),
     )
-    stt = RecordingSpeechToText(FakeSpeechToText([transcript]), config_store.stt)
+    recorder = Recorder(config_store.stt)
+    stt = RecordingSpeechToText(FakeSpeechToText([transcript]), recorder)
     conversation = FakeConversation(state)
     voice = VoiceInput(
         FakeAudioDevice([speech_frame()] * 3),
@@ -730,16 +736,58 @@ async def test_a_recording_shares_the_trace_of_its_submission(
         alerts=FakeNotifier(),
     )
 
-    async with stt:
+    async with recorder:
         await run_until(voice, lambda: len(conversation.submissions) == 1)
 
     [utterance] = spans_named(otel, "utterance")
-    [recording] = RecordingStore(tmp_path, max_bytes=1_000_000).recent(limit=10)
+    [recording] = RecordingStore(tmp_path, max_bytes=1_000_000, schema=Recording).recent(limit=10)
     assert conversation.submissions == [(transcript, utterance.context)]
     assert (recording.transcript, recording.trace_id) == (
         transcript,
         format_trace_id(utterance.context.trace_id),
     )
+
+
+async def test_the_verified_engine_submits_the_whole_transcript_when_the_utterance_closes(
+    feature_models: FeatureModels,
+) -> None:
+    config_store = build_config_store(stt=SttConfig(silence_seconds=1.0))
+    stt = FakeSpeechToText(["Hey Ricky, what time is it?"])
+    conversation = FakeConversation()
+    frames = [heard.frame for heard in spoken("hey_ricky.wav")]
+    detector = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=0.5)
+
+    with capture_logs() as logs:
+        async with Recorder(config_store.stt) as recorder:
+            voice = VoiceInput(
+                FakeAudioDevice(frames),
+                FakeVoiceActivityDetector(),
+                stt,
+                FakeMotionDevice(),
+                conversation,
+                wake_detector=VerifiedWakeDetector(
+                    detector,
+                    stt,
+                    WakePhrases(PHRASES, min_remainder_len=2),
+                    alerts=FakeNotifier(),
+                    recorder=recorder,
+                ),
+                wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
+                config=config_store.stt,
+                alerts=FakeNotifier(),
+            )
+            await run_until(voice, lambda: len(conversation.submissions) == 1)
+
+    [woken] = [log for log in logs if log["event"] == "woken"]
+    assert conversation.interactions == Interactions(("Hey Ricky, what time is it?",), 1, 0, 0)
+    assert len(stt.transcribed) == 1
+    assert woken == {
+        "event": "woken",
+        "log_level": "info",
+        "content": "Hey Ricky, what time is it?",
+        "score": ANY,
+    }
+    assert woken["score"] >= 0.5
 
 
 async def test_a_barge_in_runs_inside_the_utterance(otel: RecordedTelemetry) -> None:

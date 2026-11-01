@@ -45,14 +45,15 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
 
 ## Hearing the wake word
 
-`VoiceInput` runs one of two detectors from `ricky/voice/wake/` while idle:
+`VoiceInput` runs one of three detectors from `ricky/voice/wake/` while idle. `wake.engine`
+selects it:
 
-- `TranscriptWakeDetector` transcribes each idle utterance and matches
+- `TranscriptWakeDetector` (`transcript`) transcribes each idle utterance and matches
   `wake.phrases`. When words follow the phrase it returns the whole transcript as the
   sentence, and `VoiceInput` submits it at once; a bare phrase returns an empty
   sentence and only wakes. This costs one speech-to-text call per idle utterance.
-- `OpenWakeWordDetector` scores the raw audio against `wake.model`, but only while the
-  VAD hears speech and for 1 s after it. When speech starts, it also scores the 1.5 s of
+- `OpenWakeWordDetector` (`openwakeword`) scores the raw audio against `wake.model`, but
+  only while the utterance is open. When speech starts, it also scores the 1.5 s of
   audio before it, so a VAD that starts late does not cut off the phrase. In silence the
   model does not run. It returns an empty
   sentence, so `VoiceInput` records the rest of the utterance and submits the
@@ -61,7 +62,17 @@ response and starts the next one, moving to `RESPONDING`. A finished turn calls
   that does not start with one of them, or whose remainder is shorter than
   `wake.min_remainder_len`, is dropped, so a bare wake word or a hallucinated transcript
   starts no turn. The detector downloads `melspectrogram.onnx` and `embedding_model.onnx`
-  into `~/.cache/ricky` on its first start.
+  into `~/.cache/ricky` on its first start. The model score usually peaks a short time
+  after the phrase. A `stt.silence_seconds` shorter than 1 s can close the utterance before
+  the peak, and then ricky does not wake.
+- `VerifiedWakeDetector` (`openwakeword+transcript`, the default) runs
+  `OpenWakeWordDetector`, but does not wake when the model fires. When the utterance
+  closes, it sends the utterance to the speech-to-text model and matches `wake.phrases`,
+  like `TranscriptWakeDetector`. The utterance does not go into the Recordings tab. A
+  failed transcription sounds the error alert. A transcript without a phrase is a false
+  wake: the detector logs it with the model score, and `Recorder` keeps the audio in the
+  `false-wakes` store for the dashboard. The `stt.silence_seconds` limit of
+  `OpenWakeWordDetector` also applies here.
 
 ## Interrupting and ending
 

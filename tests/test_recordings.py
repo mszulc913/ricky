@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import soundfile
 
-from ricky.recordings import Recording, RecordingStore
+from ricky.recordings import FalseWake, Recording, RecordingStore
 from tests.fakes import silence_frame, speech_frame
-from tests.helpers import RECORDING_STARTED_AT, build_recording
+from tests.helpers import RECORDING_STARTED_AT, build_false_wake, build_recording
 
 TRACE_ID = "a" * 32
 OTHER_TRACE_ID = "b" * 32
@@ -41,7 +41,7 @@ def test_a_recording_without_a_trace_gets_a_random_id() -> None:
 
 
 def test_a_saved_recording_is_listed_with_its_audio(tmp_path: Path) -> None:
-    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES)
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
     saved = build_recording()
 
     store.save(saved, FRAMES)
@@ -56,8 +56,32 @@ def test_a_saved_recording_is_listed_with_its_audio(tmp_path: Path) -> None:
     assert np.array_equal(audio, expected)
 
 
+def test_a_saved_false_wake_reads_back_with_its_score(tmp_path: Path) -> None:
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=FalseWake)
+    saved = build_false_wake()
+
+    store.save(saved, FRAMES)
+
+    assert store.recent(limit=10) == [saved]
+    assert store.recording(saved.id) == saved
+
+
+def test_the_count_includes_recordings_past_the_listing_limit(tmp_path: Path) -> None:
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
+    oldest, middle, newest = (
+        build_recording(RECORDING_STARTED_AT + timedelta(seconds=n)) for n in range(3)
+    )
+    for recording in (oldest, middle, newest):
+        store.save(recording, FRAMES)
+
+    count = store.count()
+    listed = store.recent(limit=2)
+
+    assert (count, listed) == (3, [newest, middle])
+
+
 def test_recordings_are_listed_newest_first_up_to_the_limit(tmp_path: Path) -> None:
-    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES)
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
     oldest, middle, newest = (
         build_recording(RECORDING_STARTED_AT + timedelta(seconds=n)) for n in range(3)
     )
@@ -79,10 +103,11 @@ def test_recordings_are_listed_newest_first_up_to_the_limit(tmp_path: Path) -> N
 def test_the_oldest_recordings_are_deleted_once_they_pass_the_size_cap(
     tmp_path: Path, spare_bytes: int, kept: tuple[str, ...]
 ) -> None:
-    RecordingStore(tmp_path / "sizing", max_bytes=MAX_BYTES).save(build_recording(), FRAMES)
+    sizing = RecordingStore(tmp_path / "sizing", max_bytes=MAX_BYTES, schema=Recording)
+    sizing.save(build_recording(), FRAMES)
     size = sum(path.stat().st_size for path in (tmp_path / "sizing").iterdir())
     root = tmp_path / "recordings"
-    store = RecordingStore(root, max_bytes=2 * size + spare_bytes)
+    store = RecordingStore(root, max_bytes=2 * size + spare_bytes, schema=Recording)
     recordings = {
         name: build_recording(RECORDING_STARTED_AT + timedelta(seconds=n))
         for n, name in enumerate(("oldest", "middle", "newest"))
@@ -97,7 +122,7 @@ def test_the_oldest_recordings_are_deleted_once_they_pass_the_size_cap(
 
 
 def test_the_newest_recording_is_kept_when_it_alone_passes_the_size_cap(tmp_path: Path) -> None:
-    store = RecordingStore(tmp_path, max_bytes=1)
+    store = RecordingStore(tmp_path, max_bytes=1, schema=Recording)
     older = build_recording()
     newest = build_recording(RECORDING_STARTED_AT + timedelta(seconds=1))
     store.save(older, FRAMES)
@@ -111,7 +136,7 @@ def test_the_newest_recording_is_kept_when_it_alone_passes_the_size_cap(tmp_path
 
 
 def test_files_that_are_not_recordings_are_not_counted_or_deleted(tmp_path: Path) -> None:
-    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES)
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
     for name in ("notes.json", "song.wav"):
         (tmp_path / name).write_bytes(b"x" * MAX_BYTES)
     older = build_recording()
@@ -141,7 +166,7 @@ def test_an_identifier_that_is_not_a_recording_id_is_refused(
     for directory in (tmp_path, root):
         (directory / "outside.wav").write_bytes(b"RIFF")
         (directory / "outside.json").write_text(build_recording().model_dump_json())
-    store = RecordingStore(root, max_bytes=MAX_BYTES)
+    store = RecordingStore(root, max_bytes=MAX_BYTES, schema=Recording)
 
     found = (store.audio_file(identifier), store.recording(identifier))
 
@@ -149,7 +174,7 @@ def test_an_identifier_that_is_not_a_recording_id_is_refused(
 
 
 def test_a_broken_recording_is_skipped_without_using_up_the_limit(tmp_path: Path) -> None:
-    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES)
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
     older = build_recording()
     store.save(older, FRAMES)
     broken = build_recording(RECORDING_STARTED_AT + timedelta(seconds=1))
@@ -168,7 +193,7 @@ def test_a_broken_recording_is_skipped_without_using_up_the_limit(tmp_path: Path
     ],
 )
 def test_nothing_is_found_where_nothing_was_saved(tmp_path: Path, directory: str) -> None:
-    store = RecordingStore(tmp_path / directory, max_bytes=MAX_BYTES)
+    store = RecordingStore(tmp_path / directory, max_bytes=MAX_BYTES, schema=Recording)
     missing = build_recording()
 
     found = (
@@ -182,7 +207,7 @@ def test_nothing_is_found_where_nothing_was_saved(tmp_path: Path, directory: str
 
 
 def test_recording_ids_are_found_by_their_trace(tmp_path: Path) -> None:
-    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES)
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
     traced = build_recording(trace_id=TRACE_ID)
     other = build_recording(RECORDING_STARTED_AT + timedelta(seconds=1), trace_id=OTHER_TRACE_ID)
     untraced = build_recording(RECORDING_STARTED_AT + timedelta(seconds=2), trace_id=None)

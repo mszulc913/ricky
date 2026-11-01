@@ -13,6 +13,7 @@ from ricky.integrations.web.search import SearchEngine
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
+from ricky.recordings import Recorder
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.tasks import BackgroundTasks
@@ -54,7 +55,7 @@ async def serve(
             fetch=_build_fetch(config_store),
             motion=motion_device,
             search=_build_search(config_store),
-            voice_io=await _build_voice_io(stack, config_store, audio_device),
+            voice_io=await _build_voice_io(stack, config_store, audio_device, alerts),
             lines=None if lines is None else lines(),
             alerts=alerts,
             tasks=tasks,
@@ -134,18 +135,23 @@ def _stop_signals(stop_event: asyncio.Event) -> Iterator[None]:
 
 
 async def _build_voice_io(
-    stack: AsyncExitStack, config_store: ConfigStore, audio: AudioDevice | None
+    stack: AsyncExitStack, config_store: ConfigStore, audio: AudioDevice | None, alerts: Alerts
 ) -> VoiceIO | None:
     if audio is None:
         return None
     stt = await stack.enter_async_context(_build_stt(config_store))
+    recorder = await stack.enter_async_context(Recorder(config_store.stt))
     return VoiceIO(
         audio=audio,
-        stt=stt,
+        stt=RecordingSpeechToText(stt, recorder),
         tts=await stack.enter_async_context(_build_tts(config_store, audio)),
         vad=_build_vad(config_store),
         wake_detector=build_wake_detector(
-            config_store.current.wake, stt, features=FeatureModels.download
+            config_store.current.wake,
+            stt,
+            features=FeatureModels.download,
+            alerts=alerts,
+            recorder=recorder,
         ),
     )
 
@@ -161,10 +167,9 @@ def _build_completion(config_store: ConfigStore) -> Completion:
 
 def _build_stt(config_store: ConfigStore) -> SpeechToText:
     config = config_store.current
-    provider = OpenRouterSpeechToText(
+    return OpenRouterSpeechToText(
         config.api.key, config.stt.model, language=config.stt.language, base_url=config.api.url
     )
-    return RecordingSpeechToText(provider, config_store.stt)
 
 
 def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:

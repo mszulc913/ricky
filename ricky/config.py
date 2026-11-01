@@ -159,12 +159,30 @@ class LlmConfig(_Model):
     )
 
 
+class FalseWakesConfig(_Model):
+    max_megabytes: float = Field(
+        default=20.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Megabytes of disk space the false wakes may use: the audio the wake model fired on, "
+            "but the speech-to-text model heard no wake phrase in. When they use more, ricky "
+            "deletes the oldest."
+        ),
+    )
+
+    @property
+    def max_bytes(self) -> int:
+        return round(self.max_megabytes * 1_000_000)
+
+
 class RecordingsConfig(_Model):
     enabled: bool = Field(
         default=False,
         description=(
             "Keep the audio of every utterance the speech-to-text model transcribes, "
-            "with its transcript, for the dashboard to play back."
+            "with its transcript, for the dashboard to play back; the "
+            "openwakeword+transcript wake engine also keeps its false wakes."
         ),
     )
     max_megabytes: float = Field(
@@ -184,9 +202,18 @@ class RecordingsConfig(_Model):
         ),
     )
 
+    false_wakes: FalseWakesConfig = Field(
+        default_factory=FalseWakesConfig,
+        description="Settings that keep the false wakes of the openwakeword+transcript engine.",
+    )
+
     @property
     def max_bytes(self) -> int:
         return round(self.max_megabytes * 1_000_000)
+
+    @property
+    def false_wakes_root(self) -> Path:
+        return self.root / "false-wakes"
 
 
 class SttConfig(_Model):
@@ -227,7 +254,10 @@ class SttConfig(_Model):
     silence_seconds: float = Field(
         default=1.0,
         ge=0,
-        description="Seconds of silence that end an utterance.",
+        description=(
+            "Seconds of silence that end an utterance. The openwakeword engines stop scoring "
+            "the wake model when the utterance ends, so a value below 1 can miss the wake word."
+        ),
     )
     barge_in_seconds: float = Field(
         default=0.3,
@@ -476,20 +506,23 @@ class MemoryConfig(_Model):
 
 
 class WakeConfig(_Model):
-    engine: Literal["transcript", "openwakeword"] = Field(
-        default="openwakeword",
+    engine: Literal["transcript", "openwakeword", "openwakeword+transcript"] = Field(
+        default="openwakeword+transcript",
         description=(
             "How the assistant hears its wake word: transcript matches phrases in the "
             "transcript of every utterance heard while idle; openwakeword runs the model "
-            "from the model setting on the microphone stream."
+            "from the model setting on the microphone stream; openwakeword+transcript wakes "
+            "only when the speech-to-text model also hears a phrase in the audio the model "
+            "fired on."
         ),
     )
     phrases: Annotated[PhraseList, ModelVisible()] = Field(
         default=("hej ricky", "hej riki", "hey ricky"),
         description=(
-            "Phrases the assistant listens for: the transcript engine matches them, wake-record "
-            "asks for them, and the openwakeword engine checks that a same-breath sentence "
-            "follows one; given as a JSON list or a comma-separated string, matching ignores case."
+            "Phrases the assistant listens for: the transcript and openwakeword+transcript "
+            "engines match them, wake-record asks for them, and the openwakeword engine checks "
+            "that a same-breath sentence follows one; given as a JSON list or a "
+            "comma-separated string, matching ignores case."
         ),
     )
     min_remainder_len: int = Field(

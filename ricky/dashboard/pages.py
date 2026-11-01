@@ -61,6 +61,13 @@ PAGES = (
         body=(
             '<div class="two-col">'
             '<div class="list-pane">'
+            '<div class="list-head">'
+            '<div class="range compact" id="recording-kinds" role="group" '
+            'aria-label="Recordings">'
+            '<button type="button" data-kind="recordings" aria-pressed="true">heard</button>'
+            '<button type="button" data-kind="false-wakes" aria-pressed="false">'
+            'false wakes <span id="false-wake-count"></span></button>'
+            "</div></div>"
             '<div class="session-list" id="recording-list"></div>'
             "</div>"
             '<div class="detail" id="recording-detail">'
