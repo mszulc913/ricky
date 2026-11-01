@@ -14,6 +14,7 @@ import structlog
 from opentelemetry import _logs, trace
 from opentelemetry._logs import SeverityNumber
 
+from ricky.config import log_path
 from ricky.dashboard import logs
 from ricky.logging import get_logger, setup_logging
 from ricky.service import RICKY_SERVICE
@@ -291,14 +292,8 @@ def test_a_foreign_logger_writes_the_same_schema(
     assert record == {"event": "foreign", "level": "warning", "logger": "uvicorn.error"}
 
 
-def test_the_file_round_trips_through_the_dashboard(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "ricky.jsonl"
-    monkeypatch.setattr("ricky.logging.log_path", lambda service: tmp_path / f"{service}.jsonl")
-    monkeypatch.setattr(
-        "ricky.dashboard.logs.log_path", lambda service: tmp_path / f"{service}.jsonl"
-    )
+def test_the_file_round_trips_through_the_dashboard() -> None:
+    path = log_path(RICKY_SERVICE)
     setup_logging("INFO", service=RICKY_SERVICE)
 
     get_logger().info("hello", answer=42)

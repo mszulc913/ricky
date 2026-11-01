@@ -1,17 +1,19 @@
 import asyncio
 import json
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from ricky.config import Config, ConfigStore, config_options, settings_path
+from ricky.config import Config, ConfigStore, config_options, log_path, settings_path
 from ricky.integrations.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, Page
 from ricky.integrations.web.search import SearchError, SearchResult
 from ricky.llm.tools import (
     ChangeSetting,
     CurrentTime,
+    InspectLogs,
     Move,
     ShowSettings,
     Sleep,
@@ -22,8 +24,9 @@ from ricky.llm.tools import (
 )
 from ricky.llm.types import EndSession, PerformMove
 from ricky.llm.urls import UrlAllowlist
+from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 from tests.fakes import FakePageFetcher, FakeSearchEngine
-from tests.helpers import build_config_store
+from tests.helpers import TIMEZONE, build_config_store
 
 TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
@@ -509,3 +512,302 @@ def test_web_fetch_reports_backend_errors() -> None:
 
     assert result.is_error
     assert "blocked" in json.loads(result.result)["error"]
+
+
+def log_record(
+    event: str,
+    *,
+    level: str = "info",
+    logger: str = "ricky.app",
+    at: str = "2026-10-31T09:00:00+00:00",
+    **fields: object,
+) -> dict[str, object]:
+    return {"event": event, "level": level, "logger": logger, "timestamp": at, **fields}
+
+
+def write_log(service: str, *records: dict[str, object]) -> None:
+    path = log_path(service)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
+
+
+def log_row(
+    service: str, time: str, level: str, message: str, *, source: str = "ricky.app"
+) -> dict[str, str]:
+    return {"service": service, "time": time, "level": level, "source": source, "message": message}
+
+
+def inspect_logs(args: dict, *, max_characters: int = 4_000) -> ToolResult:
+    return asyncio.run(InspectLogs(TIMEZONE, max_characters=max_characters).run(args))
+
+
+def test_inspect_logs_returns_problems_from_both_services_in_local_time() -> None:
+    write_log(
+        RICKY_SERVICE,
+        log_record("ready", at="2026-10-31T09:00:00+00:00"),
+        log_record("response failed", level="error", at="2026-10-31T09:00:02+00:00", attempt=2),
+    )
+    write_log(
+        DASHBOARD_SERVICE,
+        log_record(
+            "slow query",
+            level="warning",
+            logger="ricky.dashboard",
+            at="2026-10-31T09:00:01+00:00",
+        ),
+    )
+
+    result = inspect_logs({})
+
+    assert result == ToolResult(
+        json.dumps(
+            {
+                "entries": [
+                    log_row(
+                        "dashboard",
+                        "Sat 31 Oct 2026, 10:00:01",
+                        "warn",
+                        "slow query",
+                        source="ricky.dashboard",
+                    ),
+                    log_row(
+                        "assistant",
+                        "Sat 31 Oct 2026, 10:00:02",
+                        "error",
+                        "response failed attempt=2",
+                    ),
+                ],
+                "truncated": False,
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("min_level", "expected"),
+    [
+        pytest.param("info", ["ready", "slow", "failed"], id="info"),
+        pytest.param("warn", ["slow", "failed"], id="warn"),
+        pytest.param("error", ["failed"], id="error"),
+    ],
+)
+def test_inspect_logs_returns_the_level_and_above(min_level: str, expected: list[str]) -> None:
+    write_log(
+        RICKY_SERVICE,
+        log_record("debugging", level="debug", at="2026-10-31T09:00:00+00:00"),
+        log_record("ready", at="2026-10-31T09:00:01+00:00"),
+        log_record("slow", level="warning", at="2026-10-31T09:00:02+00:00"),
+        log_record("failed", level="critical", at="2026-10-31T09:00:03+00:00"),
+    )
+
+    result = inspect_logs({"min_level": min_level})
+
+    assert [row["message"] for row in json.loads(result.result)["entries"]] == expected
+
+
+def test_inspect_logs_keeps_the_newest_entries_up_to_the_limit() -> None:
+    write_log(
+        RICKY_SERVICE,
+        *[
+            log_record(f"failure {index}", level="error", at=f"2026-10-31T09:00:{index:02d}+00:00")
+            for index in range(5)
+        ],
+    )
+
+    result = inspect_logs({"limit": 2})
+
+    assert json.loads(result.result) == {
+        "entries": [
+            log_row("assistant", "Sat 31 Oct 2026, 10:00:03", "error", "failure 3"),
+            log_row("assistant", "Sat 31 Oct 2026, 10:00:04", "error", "failure 4"),
+        ],
+        "truncated": True,
+    }
+
+
+def test_inspect_logs_reads_rotated_files() -> None:
+    current = log_path(RICKY_SERVICE)
+    write_log(RICKY_SERVICE, log_record("newer", level="error", at="2026-10-31T09:00:01+00:00"))
+    Path(f"{current}.1").write_text(
+        json.dumps(log_record("older", level="error", at="2026-10-31T09:00:00+00:00")) + "\n",
+        encoding="utf-8",
+    )
+
+    result = inspect_logs({})
+
+    assert [row["message"] for row in json.loads(result.result)["entries"]] == ["older", "newer"]
+
+
+def test_inspect_logs_drops_entries_older_than_the_window() -> None:
+    now = datetime.now(UTC)
+    write_log(
+        RICKY_SERVICE,
+        log_record("old", level="error", at=(now - timedelta(minutes=30)).isoformat()),
+        log_record("recent", level="error", at=(now - timedelta(minutes=5)).isoformat()),
+    )
+
+    result = inspect_logs({"since_minutes": 10})
+
+    assert [row["message"] for row in json.loads(result.result)["entries"]] == ["recent"]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        pytest.param("TIMEOUT", ["stt timeout"], id="message-ignores-case"),
+        pytest.param(r"attempt=\d", ["llm failed attempt=3"], id="fields"),
+        pytest.param(r"^ricky\.voice", ["stt timeout"], id="logger"),
+        pytest.param("nothing", [], id="no-match"),
+    ],
+)
+def test_inspect_logs_filters_by_a_regex(query: str, expected: list[str]) -> None:
+    write_log(
+        RICKY_SERVICE,
+        log_record(
+            "stt timeout",
+            level="error",
+            logger="ricky.voice.stt",
+            at="2026-10-31T09:00:00+00:00",
+        ),
+        log_record(
+            "llm failed",
+            level="error",
+            logger="ricky.llm",
+            at="2026-10-31T09:00:01+00:00",
+            attempt=3,
+        ),
+    )
+
+    result = inspect_logs({"query": query})
+
+    assert [row["message"] for row in json.loads(result.result)["entries"]] == expected
+
+
+def test_inspect_logs_rejects_an_invalid_regex() -> None:
+    write_log(RICKY_SERVICE, log_record("failed", level="error"))
+
+    result = inspect_logs({"query": "(unclosed"})
+
+    assert result == ToolResult.error(
+        "Invalid query: missing ), unterminated subpattern at position 0"
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param({"min_level": "debug"}, id="unknown-level"),
+        pytest.param({"limit": 0}, id="limit-too-small"),
+        pytest.param({"limit": 51}, id="limit-too-large"),
+        pytest.param({"since_minutes": 0}, id="empty-window"),
+    ],
+)
+def test_inspect_logs_rejects_invalid_arguments(args: dict) -> None:
+    write_log(RICKY_SERVICE, log_record("failed", level="error"))
+
+    result = inspect_logs(args)
+
+    assert result.is_error
+    assert json.loads(result.result)["error"].startswith("Invalid arguments:")
+
+
+def test_inspect_logs_shows_what_was_said() -> None:
+    write_log(
+        RICKY_SERVICE,
+        log_record("transcribed", content="my secret", duration=2.5),
+        log_record(
+            "tool called",
+            at="2026-10-31T09:00:01+00:00",
+            tool="edit_note",
+            **{"content.arguments.text": "buy milk"},
+        ),
+    )
+
+    result = inspect_logs({"min_level": "info", "query": "secret|milk"})
+
+    assert json.loads(result.result) == {
+        "entries": [
+            log_row(
+                "assistant",
+                "Sat 31 Oct 2026, 10:00:00",
+                "info",
+                "transcribed content=my secret duration=2.5",
+            ),
+            log_row(
+                "assistant",
+                "Sat 31 Oct 2026, 10:00:01",
+                "info",
+                "tool called content.arguments.text=buy milk tool=edit_note",
+            ),
+        ],
+        "truncated": False,
+    }
+
+
+def test_inspect_logs_keeps_the_full_traceback() -> None:
+    traceback = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: boom'
+    write_log(RICKY_SERVICE, log_record("failed", level="error", exception=traceback))
+
+    result = inspect_logs({})
+
+    assert json.loads(result.result) == {
+        "entries": [
+            log_row("assistant", "Sat 31 Oct 2026, 10:00:00", "error", f"failed\n{traceback}")
+        ],
+        "truncated": False,
+    }
+
+
+def test_inspect_logs_drops_the_oldest_entries_over_the_budget() -> None:
+    write_log(
+        RICKY_SERVICE,
+        *[
+            log_record(f"błąd {index}", level="error", at=f"2026-10-31T09:00:0{index}+00:00")
+            for index in range(3)
+        ],
+    )
+    newest = [
+        log_row("assistant", "Sat 31 Oct 2026, 10:00:01", "error", "błąd 1"),
+        log_row("assistant", "Sat 31 Oct 2026, 10:00:02", "error", "błąd 2"),
+    ]
+    budget = len(json.dumps({"entries": newest, "truncated": False}, ensure_ascii=False))
+
+    result = inspect_logs({}, max_characters=budget)
+
+    assert result == ToolResult(
+        json.dumps({"entries": newest, "truncated": True}, ensure_ascii=False)
+    )
+
+
+def test_inspect_logs_keeps_the_end_of_an_entry_over_the_budget() -> None:
+    traceback = "Traceback " + "frame " * 500 + "ValueError: zażółć"
+    write_log(RICKY_SERVICE, log_record("failed", level="error", exception=traceback))
+    expected = log_row(
+        "assistant", "Sat 31 Oct 2026, 10:00:00", "error", "...[truncated]ValueError: zażółć"
+    )
+    budget = len(json.dumps({"entries": [expected], "truncated": False}, ensure_ascii=False))
+
+    result = inspect_logs({}, max_characters=budget)
+
+    assert result == ToolResult(
+        json.dumps({"entries": [expected], "truncated": True}, ensure_ascii=False)
+    )
+
+
+def test_inspect_logs_reports_an_unreadable_file_next_to_the_entries() -> None:
+    write_log(RICKY_SERVICE, log_record("failed", level="error"))
+    log_path(DASHBOARD_SERVICE).mkdir(parents=True)
+
+    result = inspect_logs({})
+
+    assert json.loads(result.result) == {
+        "entries": [log_row("assistant", "Sat 31 Oct 2026, 10:00:00", "error", "failed")],
+        "truncated": False,
+        "failure": "Is a directory",
+    }
+
+
+def test_inspect_logs_reports_missing_logs() -> None:
+    result = inspect_logs({})
+
+    assert result == ToolResult.error("log files are not available")
