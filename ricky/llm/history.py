@@ -4,7 +4,6 @@ from zoneinfo import ZoneInfo
 from ricky.config import ConfigView
 from ricky.llm.prompt import HISTORY_PREAMBLE
 from ricky.llm.storage import Session, SessionStore, SummaryEntry
-from ricky.llm.types import Message, Text
 
 _HISTORY_SESSIONS = 5
 _SCANNED_SESSIONS = 20
@@ -16,7 +15,7 @@ class SessionHistory:
         self._store = store
         self._timezone = timezone
 
-    async def message(self) -> Message | None:
+    async def render(self) -> str:
         summarized: list[tuple[Session, SummaryEntry]] = []
         async for session in self._store.recent_sessions(_SCANNED_SESSIONS):
             if (summary := session.summary) is not None:
@@ -24,13 +23,12 @@ class SessionHistory:
             if len(summarized) == _HISTORY_SESSIONS:
                 break
         if not summarized:
-            return None
+            return ""
         timezone = self._timezone.read()
         conversations = "\n".join(
             _render_summary(session, summary, timezone) for session, summary in reversed(summarized)
         )
-        content = f"<history>\n{HISTORY_PREAMBLE}\n{conversations}\n</history>"
-        return Message(role="user", content=[Text(content=content)])
+        return f"<history>\n{HISTORY_PREAMBLE}\n{conversations}\n</history>"
 
 
 def _render_summary(session: Session, summary: SummaryEntry, timezone: ZoneInfo) -> str:

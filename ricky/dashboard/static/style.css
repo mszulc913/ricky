@@ -1429,10 +1429,6 @@ nav,
   --accent: var(--yellow);
 }
 
-.message.history {
-  --accent: var(--blue);
-}
-
 .message.context .role {
   border-color: var(--accent);
   color: var(--accent);

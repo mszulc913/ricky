@@ -7,7 +7,6 @@ import pytest
 from ricky.config import Config, telemetry_path
 from ricky.dashboard import data
 from ricky.llm.storage import (
-    HistoryEntry,
     JsonlSessionStore,
     MessageEntry,
     SessionEntry,
@@ -21,7 +20,6 @@ from tests.helpers import RECORDING_STARTED_AT, build_recording, write_session_h
 SYSTEM = Message(role="system", content=[Text(content="You are Ricky.")])
 
 USER = Message(role="user", content=[Text(content="What is the weather?")])
-HISTORY = Message(role="user", content=[Text(content="<history>\n- Took an umbrella.\n</history>")])
 ASSISTANT = Message(role="assistant", content=[Text(content="Cool and wet.")])
 USAGE = Usage(
     prompt_tokens=100,
@@ -140,34 +138,6 @@ async def test_sessions_are_filtered_by_their_summary(search: str) -> None:
     assert [row["id"] for row in rows] == [str(metadata.id)]
 
 
-async def test_the_history_a_session_opened_with_is_not_searched() -> None:
-    config = Config()
-    start = datetime.now(UTC)
-    await stored_session(config, [HistoryEntry(message=HISTORY), *transcript(start)])
-
-    rows = await data.sessions(config, "umbrella")
-
-    assert rows == []
-
-
-async def test_a_session_detail_shows_the_history_apart_from_the_transcript() -> None:
-    config = Config()
-    entries = transcript(datetime.now(UTC))
-    plain = await stored_session(config, entries)
-    with_history = await stored_session(config, [HistoryEntry(message=HISTORY), *entries])
-
-    plain_detail = await data.session_detail(config, str(plain.id))
-    history_detail = await data.session_detail(config, str(with_history.id))
-
-    assert plain_detail is not None
-    assert history_detail == {
-        **plain_detail,
-        "id": str(with_history.id),
-        "timestamp": with_history.timestamp.isoformat(),
-        "history": "<history>\n- Took an umbrella.\n</history>",
-    }
-
-
 async def test_the_latest_summary_is_shown() -> None:
     config = Config()
     older = SummaryEntry(title="Weather", points=("It is wet.",))
@@ -245,7 +215,6 @@ async def test_a_session_detail_contains_the_transcript() -> None:
             },
         ],
         "system_prompt": "You are Ricky.",
-        "history": "",
         "usage": {
             "input": 100,
             "output": 20,
@@ -305,7 +274,6 @@ async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None
             },
         ],
         "system_prompt": "You are Ricky.",
-        "history": "",
         "usage": {
             "input": 200,
             "output": 40,

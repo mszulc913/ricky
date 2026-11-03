@@ -9,7 +9,6 @@ from structlog.testing import capture_logs
 
 from ricky.llm.storage import (
     EntryID,
-    HistoryEntry,
     JsonlSessionStore,
     MessageEntry,
     SessionID,
@@ -239,23 +238,6 @@ async def test_a_summary_reads_back_after_the_messages(tmp_path: Path) -> None:
 
     assert session.entries == [message, summary]
     assert session.message_entries == [message]
-
-
-async def test_the_messages_of_a_session_include_its_history_in_order(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    metadata = await store.create_session("errands")
-    history = Message(role="user", content=[Text(content="<history>\n</history>")])
-    entries = [
-        MessageEntry(message=USER_MESSAGE),
-        HistoryEntry(message=history),
-        MessageEntry(message=ASSISTANT_MESSAGE),
-        SummaryEntry(title="Errands", points=("Buy milk.",)),
-    ]
-    await store.append(metadata.id, entries)
-
-    session = await store.get_session(metadata.id)
-
-    assert session.messages == [USER_MESSAGE, history, ASSISTANT_MESSAGE]
 
 
 async def test_a_session_written_before_usage_was_stored_still_reads(tmp_path: Path) -> None:

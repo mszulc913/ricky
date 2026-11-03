@@ -39,16 +39,7 @@ class SummaryEntry:
     type: Literal["summary"] = "summary"
 
 
-@dataclass(frozen=True)
-class HistoryEntry:
-    message: Message
-    trace_id: str | None = None
-    id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
-    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-    type: Literal["history"] = "history"
-
-
-SessionEntry = MessageEntry | HistoryEntry | SummaryEntry
+SessionEntry = MessageEntry | SummaryEntry
 
 
 @dataclass
@@ -66,11 +57,7 @@ class Session:
 
     @property
     def messages(self) -> list[Message]:
-        return [
-            entry.message
-            for entry in self.entries
-            if isinstance(entry, MessageEntry | HistoryEntry)
-        ]
+        return [entry.message for entry in self.message_entries]
 
     @property
     def summary(self) -> SummaryEntry | None:

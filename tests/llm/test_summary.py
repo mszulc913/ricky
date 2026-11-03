@@ -9,7 +9,6 @@ from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import ClosedSession
 from ricky.llm.prompt import STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
 from ricky.llm.storage import (
-    HistoryEntry,
     JsonlSessionStore,
     MessageEntry,
     SessionID,
@@ -315,38 +314,6 @@ async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
         timestamp=older_summary.timestamp,
     )
     assert (await store.get_session(summarized)).summary == kept
-
-
-async def test_the_sweep_sends_the_stored_history_where_the_session_had_it(
-    tmp_path: Path,
-) -> None:
-    store = JsonlSessionStore(tmp_path)
-    session_id = write_session_header(tmp_path, "Will it rain?", datetime(2026, 10, 20, tzinfo=UTC))
-    history = Message(role="user", content=[Text(content="<history>\n</history>")])
-    question = Message(role="user", content=[Text(content="Will it rain?")])
-    await store.append(
-        session_id,
-        [
-            MessageEntry(message=TRANSCRIPT[0]),
-            HistoryEntry(message=history),
-            MessageEntry(message=question),
-        ],
-    )
-    completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
-
-    await summarizer(completion, store).sweep()
-
-    assert completion.requests == [
-        Request(
-            [
-                TRANSCRIPT[0],
-                history,
-                question,
-                SUMMARY_REQUEST,
-            ],
-            tools=TOOLS,
-        )
-    ]
 
 
 async def test_the_sweep_looks_at_the_ten_newest_sessions_only(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ from ricky.config import AlertsConfig, Config, ConfigError, TtsConfig, open_conf
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
-from ricky.llm.prompt import SUMMARY_PROMPT, SYSTEM_PROMPT
+from ricky.llm.prompt import HISTORY_PREAMBLE, SUMMARY_PROMPT, SYSTEM_PROMPT
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.robot import AudioFrame
@@ -32,7 +33,7 @@ from tests.fakes import (
     FakeVoiceActivityDetector,
     speech_frame,
 )
-from tests.helpers import build_config_store, stream
+from tests.helpers import build_config_store, stream, write_summarized_session
 
 RUN_TIMEOUT = 0.2
 SPEECH_FRAMES = 5
@@ -124,12 +125,13 @@ def build_typed(
     fetch: FakePageFetcher | None = None,
     tts: TtsConfig | None = None,
     tasks: BackgroundTasks | None = None,
+    timezone: ZoneInfo | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
     assistant = build_assistant(
         config_store=build_config_store(
-            **({"tts": tts} if tts is not None else {"tts": TtsConfig(emotion_tags=())})
+            tts=tts if tts is not None else TtsConfig(emotion_tags=()), timezone=timezone
         ),
         completion=completion,
         fetch=fetch or FakePageFetcher(),
@@ -395,6 +397,43 @@ Used 1 of 50 notes.
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.\n\n"
                         f"{expected_memory}\n\n{expected_notes}"
+                    )
+                ],
+            ),
+            Message(role="user", content=[Text(content="how are you")]),
+        ),
+    ]
+
+
+async def test_the_history_closes_the_system_prompt(tmp_path: Path) -> None:
+    sessions = tmp_path / "ricky" / "sessions"
+    await write_summarized_session(
+        JsonlSessionStore(sessions), sessions, 21, "Rain", ("It rained.",)
+    )
+    harness = build_typed(
+        [[TextDelta(content="hi there.")]],
+        lines=["how are you\n"],
+        timezone=ZoneInfo("Europe/Warsaw"),
+    )
+
+    await run(harness.assistant)
+
+    expected_history = f"""\
+<history>
+{HISTORY_PREAMBLE}
+<conversation date="2026-10-21 19:42 Wednesday">
+<title>Rain</title>
+- It rained.
+</conversation>
+</history>"""
+    assert [request.messages for request in harness.completion.requests] == [
+        (
+            Message(
+                role="system",
+                content=[
+                    Text(
+                        content=f"{SYSTEM_PROMPT}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n"
+                        f"{expected_history}"
                     )
                 ],
             ),

@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, showHistory: true, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -1067,11 +1067,9 @@ function renderSession(session) {
       <button type="button" data-filter="showTimings" aria-pressed="${state.showTimings}">timings</button>
       <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>
       <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
-      <button type="button" data-filter="showHistory" aria-pressed="${state.showHistory}">history</button>
     </div>
     <div class="transcript">
       ${state.showSystem && session.system_prompt ? renderContext("system-prompt", "S", "System prompt", session.system_prompt) : ""}
-      ${state.showHistory && session.history ? renderContext("history", "H", "History", session.history) : ""}
       ${messages.join("")}
     </div>`;
 }
