@@ -109,7 +109,8 @@ class Sleep(Tool[SleepArgs]):
             'Call it only when the human is clearly done: a goodbye such as "thanks, bye" '
             "is a strong signal. If the signal is weak, ask a short question first, like "
             '"anything else?", and sleep only when the answer confirms the end. '
-            "Say goodbye before you call it: nothing you say afterwards is heard "
+            "When you say goodbye, call this tool in the same reply: a goodbye without "
+            "it keeps you awake. Nothing you say after the call is heard "
             "until a wake word wakes you up again."
         )
 
