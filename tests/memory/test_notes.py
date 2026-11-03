@@ -262,7 +262,7 @@ async def test_an_empty_index_still_tells_the_model_about_notes(tmp_path: Path) 
 
     assert prompt == (
         "<notes>\n"
-        "Notes you wrote in earlier conversations, one per topic. "
+        "Notes you wrote in earlier conversations. "
         "Read one with `read_note` when the conversation needs it; "
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"
@@ -292,7 +292,7 @@ async def test_the_index_lists_the_topics_with_their_local_date_and_summary(
 
     assert prompt == (
         "<notes>\n"
-        "Notes you wrote in earlier conversations, one per topic. "
+        "Notes you wrote in earlier conversations. "
         "Read one with `read_note` when the conversation needs it; "
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"
@@ -323,7 +323,7 @@ async def test_the_index_shows_the_first_non_blank_line_cut_to_the_limit(
 
     assert prompt == (
         "<notes>\n"
-        "Notes you wrote in earlier conversations, one per topic. "
+        "Notes you wrote in earlier conversations. "
         "Read one with `read_note` when the conversation needs it; "
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"
@@ -343,7 +343,7 @@ async def test_the_index_shows_only_the_topic_of_a_blank_note(tmp_path: Path, te
 
     assert prompt == (
         "<notes>\n"
-        "Notes you wrote in earlier conversations, one per topic. "
+        "Notes you wrote in earlier conversations. "
         "Read one with `read_note` when the conversation needs it; "
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"
@@ -363,7 +363,7 @@ async def test_the_index_skips_files_that_are_not_notes(tmp_path: Path) -> None:
 
     assert prompt == (
         "<notes>\n"
-        "Notes you wrote in earlier conversations, one per topic. "
+        "Notes you wrote in earlier conversations. "
         "Read one with `read_note` when the conversation needs it; "
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"
@@ -386,7 +386,7 @@ async def test_a_note_that_is_not_utf8_is_listed_as_unreadable(tmp_path: Path) -
 
     assert prompt == (
         "<notes>\n"
-        "Notes you wrote in earlier conversations, one per topic. "
+        "Notes you wrote in earlier conversations. "
         "Read one with `read_note` when the conversation needs it; "
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"

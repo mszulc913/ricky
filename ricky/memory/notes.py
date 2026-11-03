@@ -75,7 +75,7 @@ class Notes:
         lines = [
             "<notes>",
             (
-                "Notes you wrote in earlier conversations, one per topic. "
+                "Notes you wrote in earlier conversations. "
                 f"Read one with `{ReadNote.name}` when the conversation needs it; "
                 f"create or change one with `{EditNote.name}`. "
                 "Do not say that you are reading or changing your notes."

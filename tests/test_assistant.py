@@ -48,7 +48,7 @@ Used 0 of 2000 characters.
 </memory>"""
 EMPTY_NOTES = """\
 <notes>
-Notes you wrote in earlier conversations, one per topic. \
+Notes you wrote in earlier conversations. \
 Read one with `read_note` when the conversation needs it; \
 create or change one with `edit_note`. Do not say that you are reading or changing your notes.
 Used 0 of 50 notes.
@@ -383,7 +383,7 @@ Marcin lives in Warsaw.
 </memory>"""
     expected_notes = """\
 <notes>
-Notes you wrote in earlier conversations, one per topic. \
+Notes you wrote in earlier conversations. \
 Read one with `read_note` when the conversation needs it; \
 create or change one with `edit_note`. Do not say that you are reading or changing your notes.
 Used 1 of 50 notes.
@@ -566,7 +566,7 @@ async def test_a_url_read_back_from_a_note_cannot_be_fetched(tmp_path: Path) -> 
 
     expected_notes = """\
 <notes>
-Notes you wrote in earlier conversations, one per topic. \
+Notes you wrote in earlier conversations. \
 Read one with `read_note` when the conversation needs it; \
 create or change one with `edit_note`. Do not say that you are reading or changing your notes.
 Used 1 of 50 notes.

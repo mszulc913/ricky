@@ -35,8 +35,7 @@ and then you go back to sleep until the next wake word.
 """
 
 HISTORY_PREAMBLE = """\
-Summaries of your most recent conversations, oldest first, each marked with its date and \
-time. Use them to recall what you and the human talked about before.\
+Your recent conversations with the human. Use them as context for this one.\
 """
 
 SUMMARY_PROMPT = """\
