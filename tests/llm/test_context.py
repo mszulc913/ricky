@@ -1,23 +1,19 @@
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from opentelemetry import trace
 
 from ricky.llm.context import AgentContext, ClosedSession
-from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import (
-    HISTORY_PREAMBLE,
     SYSTEM_PROMPT,
     EmotionTagsSection,
     FileSection,
     StaticSection,
 )
-from ricky.llm.storage import HistoryEntry, JsonlSessionStore, MessageEntry
+from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import Sleep
 from ricky.llm.types import Message, Role, Text, Usage
 from ricky.llm.urls import UrlAllowlist
-from tests.helpers import TIMEZONE, write_session_header, write_summarized_session
 
 USAGE = Usage(
     prompt_tokens=120,
@@ -31,21 +27,6 @@ USER_MESSAGE_WITH_URL = Message(
 )
 ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="hi")])
 SYSTEM_MESSAGE = Message(role="system", content=[Text(content=SYSTEM_PROMPT)])
-RAIN_HISTORY = Message(
-    role="user",
-    content=[
-        Text(
-            content=f"""\
-<history>
-{HISTORY_PREAMBLE}
-<conversation date="2026-10-21 19:42 Wednesday">
-<title>Rain</title>
-- It rained.
-</conversation>
-</history>"""
-        )
-    ],
-)
 EMOTION_SECTION = """\
 <emotion>
 You can change how your voice sounds with emotion tags. Put a tag directly before the \
@@ -474,54 +455,3 @@ async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -
     session = await store.get_session(metadata.id)
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
     assert [entry.message for entry in session.message_entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
-
-
-async def test_a_new_session_opens_with_the_history_after_the_system_prompt(
-    tmp_path: Path,
-) -> None:
-    store = JsonlSessionStore(tmp_path)
-    await write_summarized_session(store, tmp_path, 21, "Rain", ("It rained.",))
-    context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
-        urls=UrlAllowlist(),
-        storage=store,
-        history=SessionHistory(store, TIMEZONE),
-    )
-
-    await context.add_message(USER_MESSAGE)
-
-    assert context.messages() == (SYSTEM_MESSAGE, RAIN_HISTORY, USER_MESSAGE)
-
-
-async def test_the_history_is_stored_apart_from_the_messages(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    await write_summarized_session(store, tmp_path, 21, "Rain", ("It rained.",))
-    context = AgentContext(
-        sections=(), urls=UrlAllowlist(), storage=store, history=SessionHistory(store, TIMEZONE)
-    )
-
-    await context.add_message(USER_MESSAGE)
-
-    _, metadata = await store.list_sessions()
-    history, message = (await store.get_session(metadata.id)).entries
-    assert history == HistoryEntry(message=RAIN_HISTORY, id=history.id, timestamp=history.timestamp)
-    assert message == MessageEntry(message=USER_MESSAGE, id=message.id, timestamp=message.timestamp)
-
-
-async def test_a_session_with_nothing_to_recall_opens_without_history(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    write_session_header(tmp_path, "Never summarized", datetime(2026, 10, 23, tzinfo=UTC))
-    context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
-        urls=UrlAllowlist(),
-        storage=store,
-        history=SessionHistory(store, TIMEZONE),
-    )
-
-    await context.add_message(USER_MESSAGE)
-
-    _, metadata = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
-    assert [entry.message for entry in session.message_entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
-    assert [entry.type for entry in session.entries] == ["message", "message"]

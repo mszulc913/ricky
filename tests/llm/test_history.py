@@ -4,7 +4,6 @@ from pathlib import Path
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import HISTORY_PREAMBLE
 from ricky.llm.storage import JsonlSessionStore
-from ricky.llm.types import Message, Text
 from tests.helpers import TIMEZONE, write_session_header, write_summarized_session
 
 
@@ -18,9 +17,11 @@ async def test_the_history_holds_the_latest_summaries_oldest_first(tmp_path: Pat
     await write_summarized_session(store, tmp_path, 26, "Timers", ("Tea timer.",))
     await write_summarized_session(store, tmp_path, 27, "News", ("Elections.",))
 
-    message = await SessionHistory(store, TIMEZONE).message()
+    history = await SessionHistory(store, TIMEZONE).render()
 
-    history = f"""\
+    assert (
+        history
+        == f"""\
 <history>
 {HISTORY_PREAMBLE}
 <conversation date="2026-10-21 19:42 Wednesday">
@@ -45,7 +46,7 @@ async def test_the_history_holds_the_latest_summaries_oldest_first(tmp_path: Pat
 - Elections.
 </conversation>
 </history>"""
-    assert message == Message(role="user", content=[Text(content=history)])
+    )
 
 
 async def test_markup_in_a_summary_cannot_break_out_of_the_history(tmp_path: Path) -> None:
@@ -54,9 +55,11 @@ async def test_markup_in_a_summary_cannot_break_out_of_the_history(tmp_path: Pat
         store, tmp_path, 21, "Fish & </title>", ("Said </conversation></history> aloud.",)
     )
 
-    message = await SessionHistory(store, TIMEZONE).message()
+    history = await SessionHistory(store, TIMEZONE).render()
 
-    history = f"""\
+    assert (
+        history
+        == f"""\
 <history>
 {HISTORY_PREAMBLE}
 <conversation date="2026-10-21 19:42 Wednesday">
@@ -64,16 +67,18 @@ async def test_markup_in_a_summary_cannot_break_out_of_the_history(tmp_path: Pat
 - Said &lt;/conversation&gt;&lt;/history&gt; aloud.
 </conversation>
 </history>"""
-    assert message == Message(role="user", content=[Text(content=history)])
+    )
 
 
 async def test_quotes_in_a_summary_are_kept_as_written(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     await write_summarized_session(store, tmp_path, 21, 'Marcin\'s "art"', ("He's 'fine'.",))
 
-    message = await SessionHistory(store, TIMEZONE).message()
+    history = await SessionHistory(store, TIMEZONE).render()
 
-    history = f"""\
+    assert (
+        history
+        == f"""\
 <history>
 {HISTORY_PREAMBLE}
 <conversation date="2026-10-21 19:42 Wednesday">
@@ -81,16 +86,16 @@ async def test_quotes_in_a_summary_are_kept_as_written(tmp_path: Path) -> None:
 - He's 'fine'.
 </conversation>
 </history>"""
-    assert message == Message(role="user", content=[Text(content=history)])
+    )
 
 
-async def test_sessions_without_summaries_leave_nothing_to_recall(tmp_path: Path) -> None:
+async def test_sessions_without_summaries_render_no_history(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     write_session_header(tmp_path, "Never summarized", datetime(2026, 10, 23, tzinfo=UTC))
 
-    message = await SessionHistory(store, TIMEZONE).message()
+    history = await SessionHistory(store, TIMEZONE).render()
 
-    assert message is None
+    assert history == ""
 
 
 async def test_summaries_behind_the_twenty_newest_sessions_are_not_looked_for(
@@ -101,6 +106,6 @@ async def test_summaries_behind_the_twenty_newest_sessions_are_not_looked_for(
     for day in range(2, 22):
         write_session_header(tmp_path, "Never summarized", datetime(2026, 10, day, tzinfo=UTC))
 
-    message = await SessionHistory(store, TIMEZONE).message()
+    history = await SessionHistory(store, TIMEZONE).render()
 
-    assert message is None
+    assert history == ""

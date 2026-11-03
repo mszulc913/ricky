@@ -35,10 +35,8 @@ and then you go back to sleep until the next wake word.
 """
 
 HISTORY_PREAMBLE = """\
-This message is not from the human: it comes from the system that keeps a record of your \
-conversations. It holds summaries of your most recent conversations, oldest first, each \
-marked with its date and time. Use them to recall what you and the human talked about \
-before.\
+Summaries of your most recent conversations, oldest first, each marked with its date and \
+time. Use them to recall what you and the human talked about before.\
 """
 
 SUMMARY_PROMPT = """\

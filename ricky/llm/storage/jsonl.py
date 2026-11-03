@@ -9,7 +9,6 @@ from pydantic import Field, TypeAdapter
 
 from ricky.llm.storage.base import (
     EntryID,
-    HistoryEntry,
     MessageEntry,
     Session,
     SessionEntry,
@@ -114,7 +113,7 @@ class _SessionHeader:
         )
 
 
-_Record = MessageEntry | HistoryEntry | SummaryEntry | _SessionHeader
+_Record = MessageEntry | SummaryEntry | _SessionHeader
 
 _RecordAdapter = TypeAdapter(Annotated[_Record, Field(discriminator="type")])
 

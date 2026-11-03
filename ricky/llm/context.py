@@ -1,9 +1,8 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import PromptSection
-from ricky.llm.storage import HistoryEntry, MessageEntry, SessionID, SessionStore
+from ricky.llm.storage import MessageEntry, SessionID, SessionStore
 from ricky.llm.tools import Tool
 from ricky.llm.types import Message, Text, Usage
 from ricky.llm.urls import UrlAllowlist
@@ -26,12 +25,10 @@ class AgentContext:
         *,
         urls: UrlAllowlist,
         storage: SessionStore | None = None,
-        history: SessionHistory | None = None,
     ) -> None:
         self._sections = tuple(sections)
         self._tools = tuple(tools)
         self._session_store = storage
-        self._history = history
         self._session_id: SessionID | None = None
         self._is_active_session = False
         self._messages: list[Message] = []
@@ -73,7 +70,6 @@ class AgentContext:
 
     async def _start_session(self, first: Message) -> None:
         prompt = await _compose_prompt(self._sections)
-        history = None if self._history is None else await self._history.message()
         session_id = None
         if self._session_store is not None:
             session_id = (
@@ -88,10 +84,8 @@ class AgentContext:
         if prompt:
             system = Message(role="system", content=[Text(content=prompt)])
             await self._record(MessageEntry(message=system, trace_id=current_trace_id()))
-        if history is not None:
-            await self._record(HistoryEntry(message=history, trace_id=current_trace_id()))
 
-    async def _record(self, entry: MessageEntry | HistoryEntry) -> None:
+    async def _record(self, entry: MessageEntry) -> None:
         self._messages.append(entry.message)
         if self._session_id is not None and self._session_store is not None:
             await self._session_store.append(self._session_id, entry)

@@ -104,6 +104,7 @@ def build_assistant(
             FileSection(config.persona.path),
             memory,
             notes,
+            SessionHistory(store, config_store.timezone),
         ],
         tools=[
             WebSearch(search, urls),
@@ -119,7 +120,6 @@ def build_assistant(
         ],
         urls=urls,
         storage=store,
-        history=SessionHistory(store, config_store.timezone),
     )
     agent = Agent(
         completion,
