@@ -1,7 +1,10 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
+from ricky.config import ConfigView
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -33,6 +36,19 @@ anything until a wake word wakes you. When the human is done, you end the conver
 yourself with the `sleep` tool: nothing else puts you to sleep.
 </session>
 """
+
+MEMORY_GUIDE = """\
+<memory-guide>
+You keep three stores.
+Pinned memory: what is true for good and shapes every reply. Shown from the next \
+conversation on.
+Notes: things to follow up on or do, and anything else that matters for a while. Shown \
+from the next conversation on. They can expire.
+Topics: anything you want to keep and look up later. Listed by name; read on demand with \
+`read_topic`.
+When you learn something worth keeping, save it in the smallest store that fits: pinned \
+memory, a note, or a topic. If a note keeps mattering, move it to a topic or pinned memory.
+</memory-guide>"""
 
 HISTORY_PREAMBLE = """\
 Your recent conversations with the human. Use them as context for this one.\
@@ -83,6 +99,20 @@ class StaticSection:
 
     async def render(self) -> str:
         return self._text
+
+
+class TodaySection:
+    def __init__(
+        self,
+        timezone: ConfigView[ZoneInfo],
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._timezone = timezone
+        self._now = now
+
+    async def render(self) -> str:
+        today = self._now().astimezone(self._timezone.read())
+        return f"Today is {today.strftime('%Y-%m-%d, %A')}."
 
 
 class EmotionTagsSection:

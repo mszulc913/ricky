@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedNotes: new Set() };
+const state = { trendAll: false, session: null, recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedTopics: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -1327,19 +1327,31 @@ async function memory() {
     </section>
     <section class="panel">
       <div class="panel-title"><h2>Notes</h2><span>${esc(data.notes_path)} / ${data.notes.length} entries</span></div>
+      <div class="note-list">
+        ${data.notes_error
+          ? `<div class="empty">Notes could not be read: ${esc(data.notes_error)}</div>`
+          : data.notes
+              .map(
+                (note) => `<article class="note note-row expanded"><div class="note-head"><span class="note-topic">#${esc(note.id)}</span><span>${esc(note.expires ? `until ${note.expires}` : "no expiry")}</span></div><p>${esc(note.text)}</p><div class="note-foot"><span>${esc(note.created)}</span></div></article>`,
+              )
+              .join("") || '<div class="empty">No notes yet.</div>'}
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-title"><h2>Topics</h2><span>${esc(data.topics_path)} / ${data.topics.length} entries</span></div>
       <div class="memory-search"><label class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><input id="memory-search" type="search" value="${esc(state.memory)}" placeholder="Search what I remember"></label></div>
       <div class="note-list">
-        ${data.notes
+        ${data.topics
           .map(
-            (note) => `<article class="note note-row" data-topic="${esc(note.topic)}" data-search="${esc(`${note.topic} ${note.content}`.toLowerCase())}"><div class="note-head"><span class="note-topic">${esc(note.topic)}</span><span>${note.content.trim().split(/\s+/).length} words</span></div><p>${esc(note.content)}</p><div class="note-foot"><button type="button" class="note-toggle">read all</button><span>${esc(date(note.modified * 1000))}</span></div></article>`,
+            (topic) => `<article class="note note-row topic-row" data-topic="${esc(topic.topic)}" data-search="${esc(`${topic.topic} ${topic.content}`.toLowerCase())}"><div class="note-head"><span class="note-topic">${esc(topic.topic)}</span><span>${topic.content.trim().split(/\s+/).length} words</span></div><p>${esc(topic.content)}</p><div class="note-foot"><button type="button" class="note-toggle">read all</button><span>${esc(date(topic.modified * 1000))}</span></div></article>`,
           )
-          .join("") || '<div class="empty">No notes yet.</div>'}
+          .join("") || '<div class="empty">No topics yet.</div>'}
       </div>
     </section>`);
   const apply = () => {
     const needle = state.memory.toLowerCase();
-    document.querySelectorAll(".note-row").forEach((note) => {
-      note.classList.toggle("hidden", Boolean(needle) && !note.dataset.search.includes(needle));
+    document.querySelectorAll(".topic-row").forEach((topic) => {
+      topic.classList.toggle("hidden", Boolean(needle) && !topic.dataset.search.includes(needle));
     });
   };
   document.getElementById("memory-search")?.addEventListener("input", (event) => {
@@ -1347,19 +1359,19 @@ async function memory() {
     apply();
   });
   apply();
-  document.querySelectorAll(".note-row").forEach((note) => {
-    if (!state.expandedNotes.has(note.dataset.topic)) return;
-    note.classList.add("expanded");
-    note.querySelector(".note-toggle").textContent = "show less";
+  document.querySelectorAll(".topic-row").forEach((topic) => {
+    if (!state.expandedTopics.has(topic.dataset.topic)) return;
+    topic.classList.add("expanded");
+    topic.querySelector(".note-toggle").textContent = "show less";
   });
   document.querySelectorAll(".note-toggle").forEach((button) => {
     button.addEventListener("click", () => {
-      const note = button.closest(".note");
-      const topic = note.dataset.topic;
-      note.classList.toggle("expanded");
-      const expanded = note.classList.contains("expanded");
-      if (expanded) state.expandedNotes.add(topic);
-      else state.expandedNotes.delete(topic);
+      const row = button.closest(".note");
+      const topic = row.dataset.topic;
+      row.classList.toggle("expanded");
+      const expanded = row.classList.contains("expanded");
+      if (expanded) state.expandedTopics.add(topic);
+      else state.expandedTopics.delete(topic);
       button.textContent = expanded ? "show less" : "read all";
     });
   });
