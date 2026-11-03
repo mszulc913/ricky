@@ -271,11 +271,21 @@ async def test_an_empty_index_still_tells_the_model_about_notes(tmp_path: Path) 
     )
 
 
-async def test_the_index_lists_the_topics_with_their_local_date_and_length(
+async def test_the_index_lists_the_topics_with_their_local_date_and_summary(
     tmp_path: Path,
 ) -> None:
-    write_note(tmp_path, "work-projects", "ricky", datetime(2026, 9, 30, 12, 0, tzinfo=UTC))
-    write_note(tmp_path, "shopping-list", "milk", datetime(2026, 10, 7, 23, 30, tzinfo=UTC))
+    write_note(
+        tmp_path,
+        "work-projects",
+        "Projects I help with.\nricky",
+        datetime(2026, 9, 30, 12, 0, tzinfo=UTC),
+    )
+    write_note(
+        tmp_path,
+        "shopping-list",
+        "Groceries to buy.\nmilk\nbread",
+        datetime(2026, 10, 7, 23, 30, tzinfo=UTC),
+    )
     notes = Notes(tmp_path, WARSAW_TIMEZONE, max_notes=50)
 
     prompt = await notes.render()
@@ -288,7 +298,57 @@ async def test_the_index_lists_the_topics_with_their_local_date_and_length(
         "Do not say that you are reading or changing your notes.\n"
         "Used 2 of 50 notes.\n"
         "- shopping-list (updated 2026-10-08)\n"
+        "  Groceries to buy.\n"
         "- work-projects (updated 2026-09-30)\n"
+        "  Projects I help with.\n"
+        "</notes>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "summary"),
+    [
+        ("\n  \n  Groceries to buy.  \nmilk", "Groceries to buy."),
+        ("a" * 200, "a" * 200),
+        ("a" * 201 + "\nmilk", "a" * 199 + "…"),
+    ],
+)
+async def test_the_index_shows_the_first_non_blank_line_cut_to_the_limit(
+    tmp_path: Path, text: str, summary: str
+) -> None:
+    write_note(tmp_path, "shopping-list", text, datetime(2026, 10, 7, 12, 0, tzinfo=UTC))
+    notes = Notes(tmp_path, WARSAW_TIMEZONE, max_notes=50)
+
+    prompt = await notes.render()
+
+    assert prompt == (
+        "<notes>\n"
+        "Notes you wrote in earlier conversations, one per topic. "
+        "Read one with `read_note` when the conversation needs it; "
+        "create or change one with `edit_note`. "
+        "Do not say that you are reading or changing your notes.\n"
+        "Used 1 of 50 notes.\n"
+        "- shopping-list (updated 2026-10-07)\n"
+        f"  {summary}\n"
+        "</notes>"
+    )
+
+
+@pytest.mark.parametrize("text", ["", "\n  \n"])
+async def test_the_index_shows_only_the_topic_of_a_blank_note(tmp_path: Path, text: str) -> None:
+    write_note(tmp_path, "shopping-list", text, datetime(2026, 10, 7, 12, 0, tzinfo=UTC))
+    notes = Notes(tmp_path, WARSAW_TIMEZONE, max_notes=50)
+
+    prompt = await notes.render()
+
+    assert prompt == (
+        "<notes>\n"
+        "Notes you wrote in earlier conversations, one per topic. "
+        "Read one with `read_note` when the conversation needs it; "
+        "create or change one with `edit_note`. "
+        "Do not say that you are reading or changing your notes.\n"
+        "Used 1 of 50 notes.\n"
+        "- shopping-list (updated 2026-10-07)\n"
         "</notes>"
     )
 
@@ -309,11 +369,12 @@ async def test_the_index_skips_files_that_are_not_notes(tmp_path: Path) -> None:
         "Do not say that you are reading or changing your notes.\n"
         "Used 1 of 50 notes.\n"
         "- shopping-list (updated 2026-10-07)\n"
+        "  milk\n"
         "</notes>"
     )
 
 
-async def test_a_note_that_is_not_utf8_is_still_listed_by_its_date(tmp_path: Path) -> None:
+async def test_a_note_that_is_not_utf8_is_listed_as_unreadable(tmp_path: Path) -> None:
     (tmp_path / "notes").mkdir()
     path = tmp_path / "notes" / "shopping-list.md"
     path.write_bytes(b"\xff")
@@ -330,7 +391,8 @@ async def test_a_note_that_is_not_utf8_is_still_listed_by_its_date(tmp_path: Pat
         "create or change one with `edit_note`. "
         "Do not say that you are reading or changing your notes.\n"
         "Used 1 of 50 notes.\n"
-        "- shopping-list (updated 2026-10-07)\n"
+        "- shopping-list (could not be read: 'utf-8' codec can't decode byte 0xff "
+        "in position 0: invalid start byte)\n"
         "</notes>"
     )
 

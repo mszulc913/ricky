@@ -388,6 +388,7 @@ Read one with `read_note` when the conversation needs it; \
 create or change one with `edit_note`. Do not say that you are reading or changing your notes.
 Used 1 of 50 notes.
 - shopping-list (updated 2026-10-07)
+  milk
 </notes>"""
     assert [request.messages for request in harness.completion.requests] == [
         (
@@ -570,6 +571,7 @@ Read one with `read_note` when the conversation needs it; \
 create or change one with `edit_note`. Do not say that you are reading or changing your notes.
 Used 1 of 50 notes.
 - trip (updated 2026-10-07)
+  https://example.com/plan
 </notes>"""
     system_message = Message(
         role="system",
