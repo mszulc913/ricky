@@ -12,6 +12,7 @@ logger = get_logger()
 
 _MAX_LENGTH = 4_000
 _MAX_NOTES = 50
+_MAX_SUMMARY_LENGTH = 200
 _MAX_TOPIC_LENGTH = 60
 _TOPIC_PATTERN = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _TOOL_ERRORS = (MemoryRefusedError, OSError, UnicodeDecodeError)
@@ -80,19 +81,24 @@ class Notes:
                 "Do not say that you are reading or changing your notes."
             ),
             f"Used {len(topics)} of {self._max_notes} notes.",
-            *(self._index_line(topic) for topic in topics),
+            *(self._index_entry(topic) for topic in topics),
             "</notes>",
         ]
         return "\n".join(lines)
 
-    def _index_line(self, topic: str) -> str:
+    def _index_entry(self, topic: str) -> str:
         document = self._open_document(topic)
         try:
             modified = document.modified(self._timezone.read())
-        except OSError as e:
+            text = document.read()
+        except (OSError, UnicodeDecodeError) as e:
             logger.warning("could not read note", path=str(document.path), error=str(e))
             return f"- {topic} (could not be read: {e})"
-        return f"- {topic} (updated {modified.date().isoformat()})"
+        entry = f"- {topic} (updated {modified.date().isoformat()})"
+        summary = _summary(text)
+        if summary is None:
+            return entry
+        return f"{entry}\n  {summary}"
 
     def _open_existing_document(self, topic: str) -> Document:
         document = self._open_document(topic)
@@ -104,6 +110,13 @@ class Notes:
         if problem := _find_topic_problem(topic):
             raise MemoryRefusedError(f"{argument} {topic!r} {problem}")
         return Document(self._root / f"{topic}.md", f"note {topic}", self._max_length)
+
+
+def _summary(text: str) -> str | None:
+    summary = next((line.strip() for line in text.splitlines() if line.strip()), None)
+    if summary is None or len(summary) <= _MAX_SUMMARY_LENGTH:
+        return summary
+    return summary[: _MAX_SUMMARY_LENGTH - 1] + "…"
 
 
 def _find_topic_problem(topic: str) -> str | None:
@@ -160,6 +173,8 @@ class EditNote(Tool[EditNoteArgs]):
             "results. "
             "The topic is lowercase words joined by hyphens, such as shopping-list. "
             "To create a note, give a new topic and leave text_to_replace empty. "
+            "Start each note with one sentence that summarizes it; "
+            "your prompt lists that sentence under the topic. "
             "text_to_replace must occur exactly once and is replaced with new_text; "
             "leave it empty to append new_text as a new line, "
             "and leave new_text empty to delete text_to_replace."
