@@ -3,7 +3,7 @@ import os
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,9 +15,10 @@ from ricky.config import AlertsConfig, Config, ConfigError, TtsConfig, open_conf
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
-from ricky.llm.prompt import HISTORY_PREAMBLE, SUMMARY_PROMPT, SYSTEM_PROMPT
+from ricky.llm.prompt import HISTORY_PREAMBLE, MEMORY_GUIDE, SUMMARY_PROMPT, SYSTEM_PROMPT
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
+from ricky.memory.notes import Note, NotesFile
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.tasks import BackgroundTasks
@@ -37,22 +38,37 @@ from tests.helpers import build_config_store, stream, write_summarized_session
 
 RUN_TIMEOUT = 0.2
 SPEECH_FRAMES = 5
+NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 EMPTY_MEMORY = """\
-<memory>
-Important memories you pinned in earlier conversations. \
-Change them with edit_memory. Do not say that you are saving or changing your memory.
+<pinned-memory>
+What you keep for good. Shown from the next conversation on. \
+Change it with edit_memory. \
+Do not say that you are saving or changing your memory.
 Used 0 of 2000 characters.
 <content>
 
 </content>
-</memory>"""
+</pinned-memory>"""
 EMPTY_NOTES = """\
 <notes>
-Notes you wrote in earlier conversations. \
-Read one with `read_note` when the conversation needs it; \
-create or change one with `edit_note`. Do not say that you are reading or changing your notes.
-Used 0 of 50 notes.
+Short notes for your future self: things that matter for a while. \
+Shown in full from the next conversation on. \
+Add one with `add_note`; delete one with `delete_note` when it no longer applies. \
+Notes past their expiry are dropped automatically. \
+Do not say that you are adding or deleting notes.
+Used 0 of 10 notes; each note may use up to 500 characters.
 </notes>"""
+TOPICS_PREAMBLE = """\
+Topics you keep for reference. Listed by name; \
+read one in full with `read_topic` when the conversation needs it. \
+Create or change one with `edit_topic`; \
+delete one with `delete_topic` when it is no longer useful. \
+Do not say that you are reading or changing your topics."""
+EMPTY_TOPICS = f"""\
+<topics>
+{TOPICS_PREAMBLE}
+Used 0 of 50 topics; each topic may use up to 4000 characters.
+</topics>"""
 EMOTION_SECTION = """\
 <emotion>
 You can change how your voice sounds with emotion tags. Put a tag directly before the \
@@ -62,10 +78,25 @@ only these tags: [emotion=calm], [emotion=happy]. Use a tag only where the emoti
 You can use more than one tag in one turn, but not more than one per sentence. Do not use \
 line breaks: keep your whole answer on one line, however many sentences it has.
 </emotion>"""
-SYSTEM_MESSAGE = Message(
-    role="system",
-    content=[Text(content=f"{SYSTEM_PROMPT}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}")],
-)
+
+
+def today_line() -> str:
+    return "Today is 2026-11-03, Tuesday."
+
+
+def system_message() -> Message:
+    return Message(
+        role="system",
+        content=[
+            Text(
+                content=f"{SYSTEM_PROMPT}\n\n{today_line()}\n\n{MEMORY_GUIDE}\n\n"
+                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}"
+            )
+        ],
+    )
+
+
+SYSTEM_MESSAGE = system_message()
 
 
 @dataclass
@@ -113,6 +144,7 @@ def build(
             ),
         ),
         lines=None if lines is None else stream(lines),
+        now=lambda: NOW,
     )
     return SpokenHarness(assistant, completion, motion, audio, stt, fake_tts)
 
@@ -140,6 +172,7 @@ def build_typed(
         tasks=tasks or BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=None,
         lines=stream(lines),
+        now=lambda: NOW,
     )
     return Harness(assistant, completion, motion)
 
@@ -317,8 +350,8 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}\n\n"
-                        f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}"
+                        content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}\n\n{today_line()}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}"
                     )
                 ],
             ),
@@ -356,40 +389,54 @@ async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
     ]
 
 
-async def test_the_persona_the_memory_and_the_notes_follow_the_system_prompt(
+async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system_prompt(
     tmp_path: Path,
 ) -> None:
-    (tmp_path / "ricky" / "memory" / "notes").mkdir(parents=True)
+    (tmp_path / "ricky" / "memory" / "topics").mkdir(parents=True)
     (tmp_path / "ricky" / "RICKY.md").write_text("Be warm and a little dry.", encoding="utf-8")
     (tmp_path / "ricky" / "memory" / "memory.md").write_text(
         "Marcin lives in Warsaw.", encoding="utf-8"
     )
-    note = tmp_path / "ricky" / "memory" / "notes" / "shopping-list.md"
-    note.write_text("milk", encoding="utf-8")
+    (tmp_path / "ricky" / "memory" / "notes.json").write_text(
+        '{"next_id": 2, "notes": [{"id": 1, "text": "Ask about the interview.", '
+        '"created": "2026-10-07", "expires": null}]}',
+        encoding="utf-8",
+    )
+    topic = tmp_path / "ricky" / "memory" / "topics" / "shopping-list.md"
+    topic.write_text("milk", encoding="utf-8")
     modified = datetime(2026, 10, 7, 12, 0, tzinfo=UTC).timestamp()
-    os.utime(note, (modified, modified))
+    os.utime(topic, (modified, modified))
     harness = build_typed([[TextDelta(content="hi there.")]], lines=["how are you\n"])
 
     await run(harness.assistant)
 
     expected_memory = """\
-<memory>
-Important memories you pinned in earlier conversations. \
-Change them with edit_memory. Do not say that you are saving or changing your memory.
+<pinned-memory>
+What you keep for good. Shown from the next conversation on. \
+Change it with edit_memory. \
+Do not say that you are saving or changing your memory.
 Used 23 of 2000 characters.
 <content>
 Marcin lives in Warsaw.
 </content>
-</memory>"""
+</pinned-memory>"""
     expected_notes = """\
 <notes>
-Notes you wrote in earlier conversations. \
-Read one with `read_note` when the conversation needs it; \
-create or change one with `edit_note`. Do not say that you are reading or changing your notes.
-Used 1 of 50 notes.
+Short notes for your future self: things that matter for a while. \
+Shown in full from the next conversation on. \
+Add one with `add_note`; delete one with `delete_note` when it no longer applies. \
+Notes past their expiry are dropped automatically. \
+Do not say that you are adding or deleting notes.
+Used 1 of 10 notes; each note may use up to 500 characters.
+[1] 2026-10-07: Ask about the interview.
+</notes>"""
+    expected_topics = f"""\
+<topics>
+{TOPICS_PREAMBLE}
+Used 1 of 50 topics; each topic may use up to 4000 characters.
 - shopping-list (updated 2026-10-07)
   milk
-</notes>"""
+</topics>"""
     assert [request.messages for request in harness.completion.requests] == [
         (
             Message(
@@ -397,7 +444,8 @@ Used 1 of 50 notes.
                 content=[
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.\n\n"
-                        f"{expected_memory}\n\n{expected_notes}"
+                        f"{today_line()}\n\n{MEMORY_GUIDE}\n\n"
+                        f"{expected_memory}\n\n{expected_notes}\n\n{expected_topics}"
                     )
                 ],
             ),
@@ -433,8 +481,9 @@ async def test_the_history_closes_the_system_prompt(tmp_path: Path) -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n"
-                        f"{expected_history}"
+                        content=f"{SYSTEM_PROMPT}\n\n{today_line()}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n"
+                        f"{EMPTY_TOPICS}\n\n{expected_history}"
                     )
                 ],
             ),
@@ -471,9 +520,9 @@ async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
     assert memory_path.read_text(encoding="utf-8") == "Marcin lives in Warsaw."
 
 
-async def test_the_model_can_write_a_note(tmp_path: Path) -> None:
+async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
     tool_call = ToolCall(
-        name="edit_note", id="call-1", arguments='{"topic": "shopping-list", "new_text": "milk"}'
+        name="edit_topic", id="call-1", arguments='{"topic": "shopping-list", "new_text": "milk"}'
     )
     harness = build_typed(
         [[tool_call], [TextDelta(content="noted.")]], lines=["add milk to my shopping list\n"]
@@ -495,8 +544,46 @@ async def test_the_model_can_write_a_note(tmp_path: Path) -> None:
             ),
         ),
     ]
-    note_path = tmp_path / "ricky" / "memory" / "notes" / "shopping-list.md"
-    assert note_path.read_text(encoding="utf-8") == "milk"
+    topic_path = tmp_path / "ricky" / "memory" / "topics" / "shopping-list.md"
+    assert topic_path.read_text(encoding="utf-8") == "milk"
+
+
+async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
+    tool_call = ToolCall(
+        name="add_note",
+        id="call-1",
+        arguments='{"text": "Marcin is ill.", "expires": "2099-01-01"}',
+    )
+    harness = build_typed(
+        [[tool_call], [TextDelta(content="get well.")]],
+        lines=["I'm ill this week\n"],
+        timezone=ZoneInfo("UTC"),
+    )
+
+    await run(harness.assistant)
+
+    user_message = Message(role="user", content=[Text(content="I'm ill this week")])
+    utc_message = system_message()
+    assert [request.messages for request in harness.completion.requests] == [
+        (utc_message, user_message),
+        (
+            utc_message,
+            user_message,
+            Message(role="assistant", content=[tool_call]),
+            Message(role="tool", content=[Text(content="Added note 1.")], tool_call_id="call-1"),
+        ),
+    ]
+    assert NotesFile.read(tmp_path / "ricky" / "memory" / "notes.json") == NotesFile(
+        next_id=2,
+        notes=[
+            Note(
+                id=1,
+                text="Marcin is ill.",
+                created=NOW.date(),
+                expires=date(2099, 1, 1),
+            )
+        ],
+    )
 
 
 async def test_a_url_a_search_returned_can_be_fetched() -> None:
@@ -547,13 +634,13 @@ async def test_a_url_a_search_returned_can_be_fetched() -> None:
     )
 
 
-async def test_a_url_read_back_from_a_note_cannot_be_fetched(tmp_path: Path) -> None:
-    note = tmp_path / "ricky" / "memory" / "notes" / "trip.md"
-    note.parent.mkdir(parents=True)
-    note.write_text("https://example.com/plan", encoding="utf-8")
+async def test_a_url_read_back_from_a_topic_cannot_be_fetched(tmp_path: Path) -> None:
+    topic = tmp_path / "ricky" / "memory" / "topics" / "trip.md"
+    topic.parent.mkdir(parents=True)
+    topic.write_text("https://example.com/plan", encoding="utf-8")
     modified = datetime(2026, 10, 7, 12, 0, tzinfo=UTC).timestamp()
-    os.utime(note, (modified, modified))
-    read_call = ToolCall(name="read_note", id="call-1", arguments='{"topic": "trip"}')
+    os.utime(topic, (modified, modified))
+    read_call = ToolCall(name="read_topic", id="call-1", arguments='{"topic": "trip"}')
     fetch_call = ToolCall(
         name="web_fetch", id="call-2", arguments='{"url": "https://example.com/plan"}'
     )
@@ -564,22 +651,25 @@ async def test_a_url_read_back_from_a_note_cannot_be_fetched(tmp_path: Path) -> 
 
     await run(harness.assistant)
 
-    expected_notes = """\
-<notes>
-Notes you wrote in earlier conversations. \
-Read one with `read_note` when the conversation needs it; \
-create or change one with `edit_note`. Do not say that you are reading or changing your notes.
-Used 1 of 50 notes.
+    expected_topics = f"""\
+<topics>
+{TOPICS_PREAMBLE}
+Used 1 of 50 topics; each topic may use up to 4000 characters.
 - trip (updated 2026-10-07)
   https://example.com/plan
-</notes>"""
-    system_message = Message(
+</topics>"""
+    expected_system = Message(
         role="system",
-        content=[Text(content=f"{SYSTEM_PROMPT}\n\n{EMPTY_MEMORY}\n\n{expected_notes}")],
+        content=[
+            Text(
+                content=f"{SYSTEM_PROMPT}\n\n{today_line()}\n\n{MEMORY_GUIDE}\n\n"
+                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{expected_topics}"
+            )
+        ],
     )
     user_message = Message(role="user", content=[Text(content="open my trip plan")])
     assert harness.completion.requests[-1].messages == (
-        system_message,
+        expected_system,
         user_message,
         Message(role="assistant", content=[read_call]),
         Message(
@@ -683,9 +773,11 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
         "change_setting",
         "inspect_logs",
         "edit_memory",
-        "read_note",
-        "edit_note",
-        "rename_note",
+        "add_note",
         "delete_note",
+        "read_topic",
+        "edit_topic",
+        "rename_topic",
+        "delete_topic",
         "sleep",
     ]

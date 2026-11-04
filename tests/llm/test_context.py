@@ -1,4 +1,6 @@
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from opentelemetry import trace
@@ -9,11 +11,13 @@ from ricky.llm.prompt import (
     EmotionTagsSection,
     FileSection,
     StaticSection,
+    TodaySection,
 )
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import Sleep
 from ricky.llm.types import Message, Role, Text, Usage
 from ricky.llm.urls import UrlAllowlist
+from tests.helpers import build_config_store
 
 USAGE = Usage(
     prompt_tokens=120,
@@ -455,3 +459,12 @@ async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -
     session = await store.get_session(metadata.id)
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
     assert [entry.message for entry in session.message_entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
+
+
+async def test_today_is_the_local_date() -> None:
+    timezone = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
+    section = TodaySection(timezone, now=lambda: datetime(2026, 11, 3, 23, 30, tzinfo=UTC))
+
+    rendered = await section.render()
+
+    assert rendered == "Today is 2026-11-04, Wednesday."

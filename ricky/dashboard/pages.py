@@ -90,7 +90,10 @@ PAGES = (
     Page(
         name="memory",
         title="Memory",
-        subtitle="Pinned lines are in my head on every turn. Notes I look up when they matter.",
+        subtitle=(
+            "Pinned lines and notes are in my head from the next conversation on. "
+            "Topics I look up when they matter."
+        ),
         icon='<path d="M12 3v6M8 9h8l-1 6H9zM12 15v6"/>',
         body='<div id="memory" class="content-stack"></div>',
     ),

@@ -624,8 +624,11 @@ async def test_the_memory_is_served(client: TestClient, store: ConfigStore) -> N
         {
             "pinned": "",
             "pinned_modified": None,
-            "notes_path": str(store.current.memory.root / "notes"),
+            "notes_path": str(store.current.memory.root / "notes.json"),
             "notes": [],
+            "notes_error": None,
+            "topics_path": str(store.current.memory.root / "topics"),
+            "topics": [],
         },
     )
 

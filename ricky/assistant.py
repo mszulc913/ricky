@@ -1,7 +1,8 @@
 import asyncio
 import sys
-from collections.abc import AsyncIterable, Iterable, Sequence
+from collections.abc import AsyncIterable, Callable, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from ricky.config import ConfigStore, ConfigView, TtsConfig
 from ricky.conversation import Conversation
@@ -18,7 +19,14 @@ from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
 from ricky.llm.history import SessionHistory
-from ricky.llm.prompt import SYSTEM_PROMPT, EmotionTagsSection, FileSection, StaticSection
+from ricky.llm.prompt import (
+    MEMORY_GUIDE,
+    SYSTEM_PROMPT,
+    EmotionTagsSection,
+    FileSection,
+    StaticSection,
+    TodaySection,
+)
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tools import (
@@ -32,7 +40,7 @@ from ricky.llm.tools import (
     WebSearch,
 )
 from ricky.llm.urls import UrlAllowlist
-from ricky.memory import Memory, Notes
+from ricky.memory import Memory, Notes, Topics
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.tasks import BackgroundTasks
 from ricky.voice.stt import SpeechToText
@@ -83,13 +91,15 @@ def build_assistant(
     voice_io: VoiceIO | None,
     tasks: BackgroundTasks,
     lines: AsyncIterable[str] | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Assistant:
     if voice_io is None and lines is None:
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
     config = config_store.current
     memory = Memory(config.memory.root)
-    notes = Notes(config.memory.root, config_store.timezone)
+    notes = Notes(config.memory.root, config_store.timezone, now=now)
+    topics = Topics(config.memory.root, config_store.timezone)
     emotion_tags = (
         config.tts.emotion_tags
         if voice_io is not None and config.tts.provider == "openrouter"
@@ -102,8 +112,11 @@ def build_assistant(
             StaticSection(SYSTEM_PROMPT),
             EmotionTagsSection(emotion_tags),
             FileSection(config.persona.path),
+            TodaySection(config_store.timezone, now),
+            StaticSection(MEMORY_GUIDE),
             memory,
             notes,
+            topics,
             SessionHistory(store, config_store.timezone),
         ],
         tools=[
@@ -116,6 +129,7 @@ def build_assistant(
             InspectLogs(config_store.timezone),
             *memory.tools,
             *notes.tools,
+            *topics.tools,
             Sleep(),
         ],
         urls=urls,

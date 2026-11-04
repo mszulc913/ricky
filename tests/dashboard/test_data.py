@@ -386,55 +386,106 @@ async def test_an_unknown_session_is_not_found() -> None:
     assert await data.session_detail(Config(), "00000000-0000-0000-0000-000000000000") is None
 
 
-def test_memory_reads_the_memory_file_and_notes() -> None:
+def test_memory_reads_the_memory_file_the_notes_and_the_topics() -> None:
     config = Config()
     root = Path(config.memory.root)
-    (root / "notes").mkdir(parents=True)
+    (root / "topics").mkdir(parents=True)
     (root / "memory.md").write_text("Always be kind.", encoding="utf-8")
-    (root / "notes" / "pixel.md").write_text("The dog is Pixel.", encoding="utf-8")
+    (root / "notes.json").write_text(
+        '{"next_id": 2, "notes": [{"id": 1, "text": "Ask about the vet.", '
+        '"created": "2026-11-03", "expires": "2099-01-01"}]}',
+        encoding="utf-8",
+    )
+    (root / "topics" / "pixel.md").write_text("The dog is Pixel.", encoding="utf-8")
 
     result = data.memory(config)
 
     assert result == {
         "pinned": "Always be kind.",
         "pinned_modified": (root / "memory.md").stat().st_mtime,
-        "notes_path": str(root / "notes"),
+        "notes_path": str(root / "notes.json"),
         "notes": [
+            {
+                "id": 1,
+                "text": "Ask about the vet.",
+                "created": "2026-11-03",
+                "expires": "2099-01-01",
+            }
+        ],
+        "notes_error": None,
+        "topics_path": str(root / "topics"),
+        "topics": [
             {
                 "topic": "pixel",
                 "content": "The dog is Pixel.",
-                "modified": (root / "notes" / "pixel.md").stat().st_mtime,
+                "modified": (root / "topics" / "pixel.md").stat().st_mtime,
             }
         ],
     }
 
 
-def test_an_empty_memory_has_no_pinned_text_and_no_notes() -> None:
+def test_expired_notes_are_not_shown() -> None:
     config = Config()
+    root = Path(config.memory.root)
+    root.mkdir(parents=True)
+    (root / "notes.json").write_text(
+        '{"next_id": 2, "notes": [{"id": 1, "text": "Old.", '
+        '"created": "1999-01-01", "expires": "1999-01-02"}]}',
+        encoding="utf-8",
+    )
+
+    result = data.memory(config)
+
+    assert result["notes"] == []
+    assert result["notes_error"] is None
+
+
+def test_an_empty_memory_has_no_pinned_text_no_notes_and_no_topics() -> None:
+    config = Config()
+    root = Path(config.memory.root)
 
     result = data.memory(config)
 
     assert result == {
         "pinned": "",
         "pinned_modified": None,
-        "notes_path": str(Path(config.memory.root) / "notes"),
+        "notes_path": str(root / "notes.json"),
         "notes": [],
+        "notes_error": None,
+        "topics_path": str(root / "topics"),
+        "topics": [],
     }
 
 
-def test_an_unreadable_note_is_marked() -> None:
+@pytest.mark.parametrize("kind", ["directory", "bytes"])
+def test_unreadable_notes_are_reported(kind: str) -> None:
     config = Config()
-    notes = Path(config.memory.root) / "notes"
-    notes.mkdir(parents=True)
-    (notes / "binary.md").write_bytes(b"\xff\xfe")
+    root = Path(config.memory.root)
+    if kind == "directory":
+        (root / "notes.json").mkdir(parents=True)
+    else:
+        root.mkdir(parents=True)
+        (root / "notes.json").write_bytes(b"\xff\xfe")
 
     result = data.memory(config)
 
-    assert result["notes"] == [
+    assert result["notes"] == []
+    assert result["notes_error"] is not None
+
+
+def test_an_unreadable_topic_is_marked() -> None:
+    config = Config()
+    topics = Path(config.memory.root) / "topics"
+    topics.mkdir(parents=True)
+    (topics / "binary.md").write_bytes(b"\xff\xfe")
+
+    result = data.memory(config)
+
+    assert result["topics"] == [
         {
             "topic": "binary",
             "content": "<unreadable>",
-            "modified": (notes / "binary.md").stat().st_mtime,
+            "modified": (topics / "binary.md").stat().st_mtime,
         }
     ]
 

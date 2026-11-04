@@ -16,6 +16,7 @@ from ricky.llm.storage import (
     SessionID,
     SummaryEntry,
 )
+from ricky.memory import READ_ERRORS, NotesFile
 from ricky.recordings import FalseWake, Recording, RecordingStore
 
 _MAX_RECORDINGS_LISTED = 200
@@ -121,20 +122,32 @@ def recording_file(config: Config, kind: RecordingKind, recording_id: str) -> Pa
 def memory(config: Config) -> dict[str, object]:
     root = Path(config.memory.root)
     memory_path = root / "memory.md"
-    notes_root = root / "notes"
-    notes = [
+    notes_path = root / "notes.json"
+    topics_root = root / "topics"
+    try:
+        today = datetime.now(UTC).astimezone(config.timezone).date()
+        current = NotesFile.read(notes_path).current(today)
+        notes = [note.model_dump(mode="json") for note in current.notes]
+        notes_error = None
+    except READ_ERRORS as e:
+        notes = []
+        notes_error = str(e)
+    topics = [
         {
             "topic": path.stem,
             "content": _read_text(path),
             "modified": path.stat().st_mtime,
         }
-        for path in sorted(notes_root.glob("*.md"))
+        for path in sorted(topics_root.glob("*.md"))
     ]
     return {
         "pinned": _read_text(memory_path) if memory_path.is_file() else "",
         "pinned_modified": memory_path.stat().st_mtime if memory_path.is_file() else None,
-        "notes_path": str(notes_root),
+        "notes_path": str(notes_path),
         "notes": notes,
+        "notes_error": notes_error,
+        "topics_path": str(topics_root),
+        "topics": topics,
     }
 
 

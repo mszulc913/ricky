@@ -718,7 +718,7 @@ def test_inspect_logs_shows_what_was_said() -> None:
         log_record(
             "tool called",
             at="2026-10-31T09:00:01+00:00",
-            tool="edit_note",
+            tool="add_note",
             **{"content.arguments.text": "buy milk"},
         ),
     )
@@ -737,7 +737,7 @@ def test_inspect_logs_shows_what_was_said() -> None:
                 "assistant",
                 "Sat 31 Oct 2026, 10:00:01",
                 "info",
-                "tool called content.arguments.text=buy milk tool=edit_note",
+                "tool called content.arguments.text=buy milk tool=add_note",
             ),
         ],
         "truncated": False,

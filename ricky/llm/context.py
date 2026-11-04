@@ -51,7 +51,7 @@ class AgentContext:
 
         await self._record(MessageEntry(message=message, usage=usage, trace_id=current_trace_id()))
 
-        # Tool results can echo what the model wrote (notes, errors); the web tools fill the
+        # Tool results can echo what the model wrote (notes, topics, errors); the web tools fill the
         # allowlist themselves.
         if message.role == "user":
             self._urls.add_content(message.text)
