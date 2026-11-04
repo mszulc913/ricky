@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, lastMessageKey: null, expandedTopics: new Set() };
+const state = { trendAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -956,57 +956,213 @@ function sparkline(series, key, color) {
   return `<svg class="sparkline" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity="0.3"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><polygon points="${area}" fill="url(#${id})"/><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.3" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
+const CONVERSATION_POLL_MS = 10000;
+let conversationStream = null;
+let conversationPoll = null;
+let listRefreshTimer;
+
 async function conversations() {
-  const data = await get(`/api/conversations?q=${encodeURIComponent(state.search)}`);
-  const list = document.getElementById("session-list");
-  const count = document.getElementById("session-count");
-  if (count) count.textContent = data.sessions.length;
-  const sessions = data.sessions.length
-    ? data.sessions
-        .map(
-          (session) => `<button class="session-item" data-id="${esc(session.id)}" aria-selected="${state.session === session.id}">
-            <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.live ? '<span class="live">live</span>' : ""}</span>
-            <small>${esc(date(session.timestamp))} / ${num(session.turns)} turns / ${Math.round(session.duration || 0)}s / ${num(session.tokens)} tok</small>
-          </button>`,
-        )
-        .join("")
-    : `<div class="empty">No sessions found.</div>`;
-  updateView(list, sessions);
-  list.querySelectorAll("button").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.session = button.dataset.id;
-      state.lastMessageKey = null;
-      state.conversationPinned = true;
-      conversations();
-    });
-  });
-  if (!state.session && data.sessions.length) state.session = data.sessions[0].id;
+  await refreshList();
+  if (!state.session && state.sessionRows.size) {
+    state.session = [...state.sessionRows.values()][0].id;
+    renderSessionList();
+  }
   if (state.session) {
-    const detail = await get(`/api/conversations/${encodeURIComponent(state.session)}`);
-    const entries = detail.entries || [];
-    const key = `${entries.length}:${entries[entries.length - 1]?.timestamp || ""}`;
-    const changed = state.lastMessageKey !== null && state.lastMessageKey !== key;
-    state.lastMessageKey = key;
-    updateView(document.getElementById("session-detail"), renderSession(detail));
-    bindTimeline();
-    document.querySelectorAll("[data-filter]").forEach((button) => {
-      button.addEventListener("click", () => {
-        state[button.dataset.filter] = !state[button.dataset.filter];
-        conversations();
-      });
-    });
-    if (changed && state.conversationPinned) {
-      requestAnimationFrame(() => {
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
-      });
-    }
+    await refreshDetail();
   } else {
     document.getElementById("session-detail").innerHTML = `<div class="empty">Select a session.</div>`;
   }
 }
 
+async function refreshList() {
+  const data = await get(`/api/conversations?q=${encodeURIComponent(state.search)}`);
+  state.sessionRows = new Map(data.sessions.map((session) => [session.id, session]));
+  renderSessionList();
+}
+
+function renderSessionList() {
+  const rows = [...state.sessionRows.values()].sort((left, right) => new Date(right.timestamp) - new Date(left.timestamp));
+  updateView(document.getElementById("session-list"), rows.length ? rows.map(sessionItem).join("") : `<div class="empty">No sessions found.</div>`);
+}
+
+function sessionItem(session) {
+  return `<button class="session-item" data-id="${esc(session.id)}" data-timestamp="${new Date(session.timestamp).getTime()}" aria-selected="${state.session === session.id}">
+    <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.live ? '<span class="live">live</span>' : ""}</span>
+    <small>${esc(date(session.timestamp))} / ${num(session.turns)} turns / ${Math.round(session.duration || 0)}s / ${num(session.tokens)} tok</small>
+  </button>`;
+}
+
+async function refreshDetail() {
+  const id = state.session;
+  if (!id) return;
+  const detail = await get(`/api/conversations/${encodeURIComponent(id)}`);
+  if (state.session !== id) return;
+  applyDetail(detail);
+}
+
+function selectSession(id) {
+  if (state.session === id) return;
+  state.session = id;
+  state.sessionDetail = null;
+  state.entryIds.clear();
+  document.querySelectorAll("#session-list button[data-id]").forEach((button) => {
+    button.setAttribute("aria-selected", String(button.dataset.id === id));
+  });
+  hideNewMessages();
+  refreshDetail().catch(() => {});
+}
+
+function applyDetail(detail) {
+  const previous = state.sessionDetail;
+  if (!previous || previous.id !== detail.id) {
+    renderDetail(detail);
+    return;
+  }
+  const fetched = new Set(detail.entries.map((entry) => entry.id));
+  if ([...state.entryIds].some((id) => !fetched.has(id))) return;
+  const fresh = detail.entries.filter((entry) => !state.entryIds.has(entry.id));
+  state.sessionDetail = detail;
+  const added = appendEntries(fresh);
+  updateSessionHead(detail);
+  refreshMetadata(detail);
+  followAdded(added);
+}
+
+function renderDetail(detail) {
+  state.sessionDetail = detail;
+  state.entryIds = new Set(detail.entries.map((entry) => entry.id));
+  updateView(document.getElementById("session-detail"), renderSession(detail));
+  bindTimeline();
+  bindFilters();
+  hideNewMessages();
+  state.conversationPinned = pinnedToBottom();
+}
+
+function pinnedToBottom() {
+  return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+}
+
+function applyEntries(sessionId, entries) {
+  const detail = state.sessionDetail;
+  if (sessionId !== state.session || detail?.id !== sessionId) return;
+  const fresh = entries.filter((entry) => !state.entryIds.has(entry.id));
+  if (!fresh.length) return;
+  detail.entries.push(...fresh);
+  for (const entry of fresh) addUsage(detail.usage, entry.usage);
+  const added = appendEntries(fresh);
+  updateSessionHead(detail);
+  followAdded(added);
+}
+
+function followAdded(added) {
+  if (!added) return;
+  if (state.conversationPinned) {
+    requestAnimationFrame(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" }));
+  } else {
+    showNewMessages();
+  }
+}
+
+function applyRow(row) {
+  state.sessionRows.set(row.id, row);
+  if (row.id === state.session && state.sessionDetail) {
+    state.sessionDetail.summary = row.summary;
+    updateSessionHead(state.sessionDetail);
+  }
+  if (state.search.trim()) {
+    clearTimeout(listRefreshTimer);
+    listRefreshTimer = setTimeout(() => refreshList().catch(() => {}), 300);
+    return;
+  }
+  const list = document.getElementById("session-list");
+  if (!list) return;
+  const existing = [...list.querySelectorAll("button[data-id]")].find((button) => button.dataset.id === row.id);
+  if (existing) {
+    existing.outerHTML = sessionItem(row);
+  } else {
+    list.querySelector(".empty")?.remove();
+    const template = document.createElement("template");
+    template.innerHTML = sessionItem(row);
+    const button = template.content.firstElementChild;
+    const stamp = Number(button.dataset.timestamp);
+    const next = [...list.querySelectorAll("button[data-id]")].find((item) => Number(item.dataset.timestamp) < stamp);
+    if (next) next.before(button);
+    else list.append(button);
+  }
+  if (!state.session) selectSession(row.id);
+}
+
+function startConversationLive() {
+  startConversationPoll();
+  openConversationStream();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      closeConversationStream();
+      stopConversationPoll();
+      return;
+    }
+    conversations().catch(() => {});
+    startConversationPoll();
+    openConversationStream();
+  });
+}
+
+function startConversationPoll() {
+  if (conversationPoll) return;
+  conversationPoll = setInterval(() => conversations().catch(() => {}), CONVERSATION_POLL_MS);
+}
+
+function stopConversationPoll() {
+  clearInterval(conversationPoll);
+  conversationPoll = null;
+}
+
+function openConversationStream() {
+  if (conversationStream || !("EventSource" in window)) return;
+  conversationStream = new EventSource("/api/conversations/stream");
+  conversationStream.addEventListener("session", (event) => {
+    const payload = eventPayload(event);
+    if (payload) applyRow(payload.session);
+  });
+  conversationStream.addEventListener("entries", (event) => {
+    const payload = eventPayload(event);
+    if (payload) applyEntries(payload.session_id, payload.entries);
+  });
+}
+
+function closeConversationStream() {
+  conversationStream?.close();
+  conversationStream = null;
+}
+
+function eventPayload(event) {
+  try {
+    return JSON.parse(event.data);
+  } catch {
+    return null;
+  }
+}
+
+function showNewMessages() {
+  document.getElementById("new-messages")?.removeAttribute("hidden");
+}
+
+function hideNewMessages() {
+  document.getElementById("new-messages")?.setAttribute("hidden", "");
+}
+
 function renderSession(session) {
   if (!session) return `<div class="empty">Session not found.</div>`;
+  return `<div id="session-head">${renderSessionHead(session)}</div>
+    <div class="filters"><span class="muted">show</span>
+      <button type="button" data-filter="showTimings" aria-pressed="${state.showTimings}">timings</button>
+      <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>
+      <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
+    </div>
+    <div class="transcript">${renderTranscript(session)}</div>`;
+}
+
+function renderSessionHead(session) {
   const stamps = session.entries.map((entry) => new Date(entry.timestamp).getTime());
   const duration = stamps.length ? (Math.max(...stamps) - Math.min(...stamps)) / 1000 : 0;
   const cacheHit = session.usage.input
@@ -1021,57 +1177,162 @@ function renderSession(session) {
     ["Cache hit", cacheHit],
     ["Cost", `$${Number(session.usage.cost || 0).toFixed(4)}`],
   ];
+  return `<div class="detail-head">
+      <div class="detail-title"><h2>${esc(session.summary?.title || session.name)}</h2>${session.summary ? `<p>${esc(session.name)}</p>` : ""}<span class="mono muted">${esc(session.id)}</span></div>
+      <a class="action" href="/api/conversations/${encodeURIComponent(session.id)}/export">export .jsonl</a>
+    </div>
+    <div class="stats-grid">${stats.map(([key, value]) => `<div class="stat-cell"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
+    ${session.summary ? `<ul class="summary-points">${session.summary.points.map((point) => `<li>${esc(point)}</li>`).join("")}</ul>` : ""}`;
+}
+
+function renderTranscript(session) {
+  const context = transcriptContext(session);
+  const messages = session.entries.map((entry) => renderTranscriptEntry(entry, context)).join("");
+  return `${state.showSystem && session.system_prompt ? renderContext("system-prompt", "S", "System prompt", session.system_prompt) : ""}${messages}`;
+}
+
+function transcriptContext(session, rendered = new Set()) {
   const results = new Map(
     session.entries
       .filter((entry) => entry.role === "tool" && entry.tool_call_id)
       .map((entry) => [entry.tool_call_id, entry]),
   );
   const used = new Set();
-  const turns = new Map((session.turns || []).map((item) => [item.trace_id, item]));
-  const recordingIds = session.recording_ids || {};
   const measured = new Set();
-  const messages = session.entries.map((entry) => {
-    const turn = turns.get(entry.trace_id) || null;
+  for (const entry of session.entries) {
+    if (!rendered.has(entry.id)) continue;
+    if (entry.role === "user" && entry.trace_id) measured.add(entry.trace_id);
+    if (entry.role === "assistant") {
+      for (const block of entry.blocks) {
+        if (block.type === "tool_call") used.add(block.id);
+      }
+    }
+  }
+  return {
+    results,
+    used,
+    measured,
+    turns: new Map((session.turns || []).map((item) => [item.trace_id, item])),
+    recordingIds: session.recording_ids || {},
+  };
+}
+
+function renderTranscriptEntry(entry, context) {
+  const turn = context.turns.get(entry.trace_id) || null;
+  if (entry.role === "user") {
+    const first = !context.measured.has(entry.trace_id);
+    if (first) context.measured.add(entry.trace_id);
+    return renderUserMessage(entry, first ? turn : null, first ? context.recordingIds[entry.trace_id] : null);
+  }
+  if (entry.role === "assistant") {
+    const calls = entry.blocks.filter((block) => block.type === "tool_call");
+    const rows = state.showTools
+      ? calls
+          .map((block) => {
+            const result = context.results.get(block.id);
+            if (result) context.used.add(block.id);
+            return renderToolCallMessage(entry, block, result);
+          })
+          .join("")
+      : "";
+    const answer = entry.text ? renderAssistantMessage(entry, turn) : "";
+    return answer + rows;
+  }
+  if (entry.role === "tool") {
+    if (!state.showTools || context.used.has(entry.tool_call_id)) return "";
+    return renderToolResult(entry);
+  }
+  return "";
+}
+
+function visibleEntry(entry) {
+  if (entry.role === "user") return true;
+  if (entry.role === "assistant") {
+    return Boolean(entry.text) || (state.showTools && entry.blocks.some((block) => block.type === "tool_call"));
+  }
+  return entry.role === "tool" && state.showTools;
+}
+
+function appendEntries(entries) {
+  const detail = state.sessionDetail;
+  const transcript = document.querySelector("#session-detail .transcript");
+  if (!detail || !transcript) return 0;
+  const context = transcriptContext(detail, new Set(state.entryIds));
+  let added = 0;
+  for (const entry of entries) {
+    if (state.entryIds.has(entry.id)) continue;
+    state.entryIds.add(entry.id);
+    if (entry.role === "tool" && entry.tool_call_id && updateToolResult(entry)) continue;
+    const html = renderTranscriptEntry(entry, context);
+    if (!html) continue;
+    transcript.insertAdjacentHTML("beforeend", html);
+    if (visibleEntry(entry)) added += 1;
+  }
+  bindTimeline();
+  return added;
+}
+
+function updateToolResult(entry) {
+  if (!state.showTools) return true;
+  const row = [...document.querySelectorAll("#session-detail [data-tool-result]")].find((node) => node.dataset.toolResult === entry.tool_call_id);
+  if (!row) return false;
+  row.innerHTML = toolResultMarkup(entry.tool_call_id, entry);
+  return true;
+}
+
+function addUsage(totals, usage) {
+  if (!usage) return;
+  totals.input += usage.prompt_tokens;
+  totals.output += usage.completion_tokens;
+  totals.cache_read += usage.cache_read_tokens;
+  totals.cache_write += usage.cache_write_tokens;
+  totals.cost += usage.cost || 0;
+  totals.total = totals.input + totals.output;
+}
+
+function updateSessionHead(session) {
+  const head = document.getElementById("session-head");
+  if (head) updateView(head, renderSessionHead(session));
+}
+
+function refreshMetadata(detail) {
+  const slots = new Map([...document.querySelectorAll("#session-detail [data-meta-entry]")].map((node) => [node.dataset.metaEntry, node]));
+  const recordings = new Map([...document.querySelectorAll("#session-detail [data-recording-entry]")].map((node) => [node.dataset.recordingEntry, node]));
+  const turns = new Map((detail.turns || []).map((item) => [item.trace_id, item]));
+  const recordingIds = detail.recording_ids || {};
+  const measured = new Set();
+  for (const entry of detail.entries) {
     if (entry.role === "user") {
       const first = !measured.has(entry.trace_id);
       if (first) measured.add(entry.trace_id);
-      return renderUserMessage(entry, first ? turn : null, first ? recordingIds[entry.trace_id] : null);
+      const slot = slots.get(entry.id);
+      if (slot && first) slot.innerHTML = turns.has(entry.trace_id) ? userMeta(turns.get(entry.trace_id)) : "";
+      const controls = recordings.get(entry.id);
+      if (controls && first) controls.innerHTML = recordingIds[entry.trace_id] ? recordingControls(recordingIds[entry.trace_id]) : "";
+    } else if (entry.role === "assistant") {
+      const slot = slots.get(entry.id);
+      if (slot) slot.innerHTML = assistantMetaMarkup(entry, turns.get(entry.trace_id));
     }
-    if (entry.role === "assistant") {
-      const calls = entry.blocks.filter((block) => block.type === "tool_call");
-      const rows = state.showTools
-        ? calls
-            .map((block) => {
-              const result = results.get(block.id);
-              if (result) used.add(block.id);
-              return renderToolCallMessage(entry, block, result);
-            })
-            .join("")
-        : "";
-      const answer = entry.text ? renderAssistantMessage(entry, turn) : "";
-      return answer + rows;
-    }
-    if (entry.role === "tool") {
-      if (!state.showTools || used.has(entry.tool_call_id)) return "";
-      return renderToolResult(entry);
-    }
-    return "";
+  }
+}
+
+function bindFilters() {
+  document.querySelectorAll("[data-filter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state[button.dataset.filter] = !state[button.dataset.filter];
+      button.setAttribute("aria-pressed", String(state[button.dataset.filter]));
+      rerenderTranscript();
+    });
   });
-  return `<div class="detail-head">
-      <div class="detail-title"><h2>${esc(session.summary?.title || session.name)}</h2>${session.summary ? `<p>${esc(session.name)}</p>` : ""}<span class="mono muted">${esc(session.id)}</span></div>
-      <a class="action" href="/api/conversations/${encodeURIComponent(session.id)}/export">export .jsonl</a>
-    </div>
-    <div class="stats-grid">${stats.map(([key, value]) => `<div class="stat-cell"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`).join("")}</div>
-    ${session.summary ? `<ul class="summary-points">${session.summary.points.map((point) => `<li>${esc(point)}</li>`).join("")}</ul>` : ""}
-    <div class="filters"><span class="muted">show</span>
-      <button type="button" data-filter="showTimings" aria-pressed="${state.showTimings}">timings</button>
-      <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>
-      <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
-    </div>
-    <div class="transcript">
-      ${state.showSystem && session.system_prompt ? renderContext("system-prompt", "S", "System prompt", session.system_prompt) : ""}
-      ${messages.join("")}
-    </div>`;
+}
+
+function rerenderTranscript() {
+  const detail = state.sessionDetail;
+  const transcript = document.querySelector("#session-detail .transcript");
+  if (!detail || !transcript) return;
+  updateView(transcript, renderTranscript(detail));
+  bindTimeline();
+  state.conversationPinned = pinnedToBottom();
 }
 
 function renderContext(kind, letter, label, text) {
@@ -1086,7 +1347,6 @@ function renderContext(kind, letter, label, text) {
   </article>`;
 }
 
-
 function messageShell(entry, body, roleClass, letter, label, meta = "") {
   return `<article class="message ${roleClass}">
     <div class="avatar-col"><span class="role">${letter}</span><span class="thread"></span></div>
@@ -1098,9 +1358,9 @@ function messageShell(entry, body, roleClass, letter, label, meta = "") {
 }
 
 function renderUserMessage(entry, turn, recordingId) {
-  const meta = turn ? userMeta(turn) : "";
-  const controls = recordingId ? recordingControls(recordingId) : "";
-  return messageShell(entry, `<p>${esc(entry.text)}</p>${meta}`, "user", "U", "You", controls);
+  const controls = `<span class="meta-slot" data-recording-entry="${esc(entry.id)}">${recordingId ? recordingControls(recordingId) : ""}</span>`;
+  const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${turn ? userMeta(turn) : ""}</span>`;
+  return messageShell(entry, body, "user", "U", "You", controls);
 }
 
 function recordingControls(recordingId) {
@@ -1124,11 +1384,15 @@ function renderAssistantMessage(entry, turn) {
     .filter((block) => block.type === "text")
     .map((block) => block.content)
     .join("");
-  const timing = text && turn && state.showTimings ? latencyBar(turn) : "";
-  const body = `${text ? `<p>${esc(text)}</p>` : ""}${timing}`;
+  if (!text) return "";
+  const body = `<p>${esc(text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${assistantMetaMarkup(entry, turn)}</span>`;
   const model = entry.model || turn?.model;
   const meta = model ? `<span class="model">${esc(model)}</span>` : "";
-  return body.trim() ? messageShell(entry, body, "assistant", "R", "Me", meta) : "";
+  return messageShell(entry, body, "assistant", "R", "Me", meta);
+}
+
+function assistantMetaMarkup(entry, turn) {
+  return entry.text && turn && state.showTimings ? latencyBar(turn) : "";
 }
 
 function latencyBar(turn) {
@@ -1160,9 +1424,10 @@ function pretty(value) {
 }
 
 function renderToolCallMessage(entry, block, result) {
+  const resultRow = result ? toolResultMarkup(block.id, result) : `<span class="label">result</span><pre>(no result)</pre>`;
   const body = `<div class="tool-card">
     <div class="tool-row"><span class="label">input</span><pre data-scroll="tool-input-${esc(block.id)}">${esc(pretty(block.arguments || "{}"))}</pre></div>
-    ${result ? `<div class="tool-row"><span class="label">result</span><pre data-scroll="tool-result-${esc(block.id)}">${esc(pretty(result.text || "(empty)"))}</pre></div>` : '<div class="tool-row"><span class="label">result</span><pre>(no result)</pre></div>'}
+    <div class="tool-row" data-tool-result="${esc(block.id)}">${resultRow}</div>
   </div>`;
   return `<article class="message tool">
     <div class="avatar-col"><span class="role">T</span><span class="thread"></span></div>
@@ -1175,7 +1440,7 @@ function renderToolCallMessage(entry, block, result) {
 
 function renderToolResult(entry) {
   const body = `<div class="tool-card">
-    <div class="tool-row"><span class="label">result</span><pre data-scroll="tool-result-${esc(entry.id)}">${esc(pretty(entry.text || "(empty)"))}</pre></div>
+    <div class="tool-row">${toolResultMarkup(entry.tool_call_id || entry.id, entry)}</div>
   </div>`;
   return `<article class="message tool">
     <div class="avatar-col"><span class="role">T</span><span class="thread"></span></div>
@@ -1184,6 +1449,10 @@ function renderToolResult(entry) {
       ${body}
     </div>
   </article>`;
+}
+
+function toolResultMarkup(toolCallId, result) {
+  return `<span class="label">result</span><pre data-scroll="tool-result-${esc(toolCallId)}">${esc(pretty(result.text || "(empty)"))}</pre>`;
 }
 const player = new Audio();
 
@@ -1669,11 +1938,12 @@ const refreshEvery = Number(document.body.dataset.refreshMs);
 const render = renderers[page];
 
 if (render) {
+  if (page === "conversations") startConversationLive();
   render().catch((error) => {
     const target = document.querySelector(".content");
     if (target) target.insertAdjacentHTML("beforeend", `<div class="panel"><div class="empty error">${esc(error.message)}</div></div>`);
   });
-  if (refreshEvery) setInterval(() => render().catch(() => {}), refreshEvery);
+  if (page !== "conversations" && refreshEvery) setInterval(() => render().catch(() => {}), refreshEvery);
   setInterval(status, 10000);
   status();
 }
@@ -1682,7 +1952,17 @@ const search = document.getElementById("session-search");
 search?.addEventListener("input", (event) => {
   state.search = event.target.value;
   clearTimeout(search._timer);
-  search._timer = setTimeout(conversations, 200);
+  search._timer = setTimeout(() => refreshList().catch(() => {}), 200);
+});
+
+document.getElementById("session-list")?.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("button[data-id]") : null;
+  if (button) selectSession(button.dataset.id);
+});
+
+document.getElementById("new-messages")?.addEventListener("click", () => {
+  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+  hideNewMessages();
 });
 
 
@@ -1722,8 +2002,8 @@ window.addEventListener(
   "scroll",
   () => {
     if (document.body.dataset.page !== "conversations") return;
-    state.conversationPinned =
-      window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+    state.conversationPinned = pinnedToBottom();
+    if (state.conversationPinned) hideNewMessages();
   },
   { passive: true },
 );

@@ -8,7 +8,11 @@ from ricky.llm.storage.base import (
     SessionStore,
     SummaryEntry,
 )
-from ricky.llm.storage.jsonl import JsonlSessionStore
+from ricky.llm.storage.jsonl import (
+    JsonlSessionStore,
+    read_session_entries,
+    read_session_header,
+)
 
 __all__ = [
     "EntryID",
@@ -20,4 +24,6 @@ __all__ = [
     "SessionMetadata",
     "SessionStore",
     "SummaryEntry",
+    "read_session_entries",
+    "read_session_header",
 ]

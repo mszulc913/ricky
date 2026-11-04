@@ -49,7 +49,10 @@ PAGES = (
             '<div class="detail" id="session-detail">'
             '<div class="empty">Select a session.</div></div>'
             "</div>"
+            '<button type="button" class="action new-messages" id="new-messages" hidden>'
+            "new messages</button>"
         ),
+        refresh_ms=None,
     ),
     Page(
         name="recordings",

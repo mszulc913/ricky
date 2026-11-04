@@ -6,6 +6,7 @@ import socket
 import subprocess
 import time
 from collections.abc import AsyncIterator
+from dataclasses import asdict
 from datetime import UTC, datetime
 
 import pytest
@@ -72,6 +73,7 @@ def test_a_page_escapes_the_robot_name_and_marks_the_current_tab() -> None:
     ("name", "body", "refreshed"),
     [
         ("vitals", '<body data-page="vitals" data-refresh-ms="10000">', "updated every 10 s"),
+        ("conversations", '<body data-page="conversations">', "live"),
         ("listening", '<body data-page="listening">', "live"),
     ],
 )
@@ -93,7 +95,7 @@ def test_the_login_page_escapes_the_error() -> None:
     assert 'rel="icon" href="/static/favicon.svg"' in html
 
 
-@pytest.mark.parametrize("path", ["/login", "/api/listening/stream"])
+@pytest.mark.parametrize("path", ["/login", "/api/listening/stream", "/api/conversations/stream"])
 async def test_every_response_carries_the_security_headers(client: TestClient, path: str) -> None:
     response = await client.get(path, headers=signed_in())
     response.close()
@@ -527,6 +529,96 @@ async def test_a_stored_conversation_is_listed_shown_and_exported(
         f'attachment; filename="{path.name}"',
         path.read_bytes(),
     )
+
+
+def wire_entry(entry: MessageEntry) -> dict[str, object]:
+    return {
+        "id": str(entry.id),
+        "timestamp": entry.timestamp.isoformat(),
+        "role": entry.message.role,
+        "model": entry.usage.model if entry.usage else None,
+        "trace_id": entry.trace_id,
+        "tool_call_id": entry.message.tool_call_id,
+        "blocks": [asdict(block) for block in entry.message.content],
+        "text": entry.message.text,
+        "usage": asdict(entry.usage) if entry.usage is not None else None,
+    }
+
+
+async def test_the_conversation_stream_sends_new_entries(store: ConfigStore) -> None:
+    app = create_app(store)
+    sessions = JsonlSessionStore(store.current.session_store.root)
+    async with TestClient(TestServer(app)) as client:
+        feed = app[dashboard_app._TRANSCRIPTS]
+        await feed.stop()
+        response = await client.get("/api/conversations/stream", headers=signed_in())
+        metadata = await sessions.create_session("Weather", trace_id="a" * 32)
+        start = datetime.now(UTC)
+        question = Message(role="user", content=[Text(content="Is it raining?")])
+        user = MessageEntry(message=question, timestamp=start)
+        await sessions.append(metadata.id, user)
+        await feed.poll()
+        created, created_payload = await next_event(response)
+        entries, entries_payload = await next_event(response)
+
+        answer = MessageEntry(
+            message=Message(role="assistant", content=[Text(content="Yes.")]),
+            timestamp=start,
+        )
+        await sessions.append(metadata.id, answer)
+        await feed.poll()
+        appended, appended_payload = await next_event(response)
+        appended_entries, appended_entries_payload = await next_event(response)
+        response.close()
+
+    assert created == "session"
+    assert created_payload == {
+        "session": {
+            "id": str(metadata.id),
+            "name": "Weather",
+            "summary": None,
+            "timestamp": metadata.timestamp.isoformat(),
+            "trace_id": "a" * 32,
+            "turns": 1,
+            "tokens": 0,
+            "duration": None,
+            "live": True,
+        }
+    }
+    assert (entries, entries_payload) == (
+        "entries",
+        {"session_id": str(metadata.id), "entries": [wire_entry(user)]},
+    )
+    assert appended == "session"
+    assert appended_payload == {
+        "session": {
+            "id": str(metadata.id),
+            "name": "Weather",
+            "summary": None,
+            "timestamp": metadata.timestamp.isoformat(),
+            "trace_id": "a" * 32,
+            "turns": 1,
+            "tokens": 0,
+            "duration": 0.0,
+            "live": True,
+        }
+    }
+    assert (appended_entries, appended_entries_payload) == (
+        "entries",
+        {"session_id": str(metadata.id), "entries": [wire_entry(answer)]},
+    )
+
+
+async def test_the_conversation_stream_ends_once_the_session_is_revoked(
+    store: ConfigStore,
+) -> None:
+    async with TestClient(TestServer(create_app(store))) as client:
+        response = await client.get("/api/conversations/stream", headers=signed_in())
+        store.apply({"dashboard.token": "rotated-token"})
+        async with asyncio.timeout(5):
+            rest = await response.content.read()
+
+    assert rest == b""
 
 
 async def test_a_saved_recording_is_listed_shown_and_played(

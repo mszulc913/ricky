@@ -1,25 +1,30 @@
 import asyncio
-from dataclasses import asdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import UnionType
-from typing import Literal, Union, get_args, get_origin
+from typing import Literal, Self, Union, get_args, get_origin
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from ricky.config import Config, ConfigOption, config_options
 from ricky.dashboard import queries
-from ricky.dashboard.usage import usage_totals
+from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
 from ricky.llm.storage import (
     JsonlSessionStore,
     MessageEntry,
+    Session,
+    SessionEntry,
     SessionID,
+    SessionMetadata,
     SummaryEntry,
 )
 from ricky.memory import READ_ERRORS, NotesFile
 from ricky.recordings import FalseWake, Recording, RecordingStore
 
 _MAX_RECORDINGS_LISTED = 200
+_LIVE_SECONDS = 120
 
 type RecordingKind = Literal["recordings", "false-wakes"]
 RECORDING_KINDS: tuple[RecordingKind, ...] = ("recordings", "false-wakes")
@@ -34,34 +39,76 @@ _TYPE_LABELS: dict[type, str] = {
 }
 
 
+@dataclass
+class SessionStats:
+    turns: set[str] = field(default_factory=set)
+    usage: dict[str, float] = field(default_factory=empty_usage)
+    messages: int = 0
+    first_at: datetime | None = None
+    last_at: datetime | None = None
+    summary: SummaryEntry | None = None
+
+    @classmethod
+    def from_session(cls, session: Session) -> Self:
+        stats = cls()
+        stats.add(session.entries)
+        return stats
+
+    def add(self, entries: Iterable[SessionEntry]) -> None:
+        for entry in entries:
+            if isinstance(entry, SummaryEntry):
+                self.summary = entry
+            elif entry.message.role != "system":
+                self.messages += 1
+                self.first_at = (
+                    entry.timestamp
+                    if self.first_at is None
+                    else min(self.first_at, entry.timestamp)
+                )
+                self.last_at = (
+                    entry.timestamp if self.last_at is None else max(self.last_at, entry.timestamp)
+                )
+                if entry.message.role == "user":
+                    self.turns.add(entry.trace_id or str(entry.id))
+            if entry.usage is not None:
+                add_usage(self.usage, entry.usage)
+
+    def row(self, metadata: SessionMetadata, *, now: datetime | None = None) -> dict[str, object]:
+        last = self.last_at or metadata.timestamp
+        duration = (
+            (self.last_at - self.first_at).total_seconds()
+            if self.messages >= 2 and self.first_at is not None and self.last_at is not None
+            else None
+        )
+        return {
+            "id": str(metadata.id),
+            "name": metadata.name,
+            "summary": summary_json(self.summary),
+            "timestamp": metadata.timestamp.isoformat(),
+            "trace_id": metadata.trace_id,
+            "turns": len(self.turns),
+            "tokens": self.usage["input"] + self.usage["output"],
+            "duration": duration,
+            "live": ((now or datetime.now(UTC)) - last).total_seconds() < _LIVE_SECONDS,
+        }
+
+
 async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
     store = JsonlSessionStore(config.session_store.root)
     rows: list[dict[str, object]] = []
     needle = search.casefold().strip()
+    now = datetime.now(UTC)
     async for session in store.recent_sessions():
-        metadata = session.metadata
         transcript = [entry for entry in session.message_entries if entry.message.role != "system"]
-        text = "\n".join(entry.message.text for entry in transcript)
         summary = session.summary
-        searchable = [metadata.name, text, *((summary.title, *summary.points) if summary else ())]
+        searchable = [
+            session.metadata.name,
+            "\n".join(entry.message.text for entry in transcript),
+            *((summary.title, *summary.points) if summary else ()),
+        ]
         if needle and needle not in "\n".join(searchable).casefold():
             continue
-        amounts = usage_totals(session.usages)
-        turns = {entry.trace_id or entry.id for entry in transcript if entry.message.role == "user"}
-        last = max((entry.timestamp for entry in transcript), default=metadata.timestamp)
-        rows.append(
-            {
-                "id": str(metadata.id),
-                "name": metadata.name,
-                "summary": _summary_json(summary),
-                "timestamp": metadata.timestamp.isoformat(),
-                "trace_id": metadata.trace_id,
-                "turns": len(turns),
-                "tokens": amounts["total"],
-                "duration": _duration(transcript),
-                "live": (datetime.now(UTC) - last).total_seconds() < 120,
-            }
-        )
+        rows.append(SessionStats.from_session(session).row(session.metadata, now=now))
     return rows
 
 
@@ -76,10 +123,12 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
     return {
         "id": str(session.metadata.id),
         "name": session.metadata.name,
-        "summary": _summary_json(session.summary),
+        "summary": summary_json(session.summary),
         "timestamp": session.metadata.timestamp.isoformat(),
         "trace_id": session.metadata.trace_id,
-        "entries": [_entry(entry) for entry in message_entries if entry.message.role != "system"],
+        "entries": [
+            entry_json(entry) for entry in message_entries if entry.message.role != "system"
+        ],
         "system_prompt": next(
             (entry.message.text for entry in message_entries if entry.message.role == "system"),
             "",
@@ -99,6 +148,24 @@ def session_file(config: Config, session_id: str) -> Path | None:
         return None
     path = JsonlSessionStore(config.session_store.root).session_path(SessionID(identifier))
     return path if path.is_file() else None
+
+
+def entry_json(entry: MessageEntry) -> dict[str, object]:
+    return {
+        "id": str(entry.id),
+        "timestamp": entry.timestamp.isoformat(),
+        "role": entry.message.role,
+        "model": entry.usage.model if entry.usage else None,
+        "trace_id": entry.trace_id,
+        "tool_call_id": entry.message.tool_call_id,
+        "blocks": [asdict(block) for block in entry.message.content],
+        "text": entry.message.text,
+        "usage": asdict(entry.usage) if entry.usage is not None else None,
+    }
+
+
+def summary_json(summary: SummaryEntry | None) -> dict[str, object] | None:
+    return None if summary is None else {"title": summary.title, "points": list(summary.points)}
 
 
 def recordings(config: Config, kind: RecordingKind) -> dict[str, object]:
@@ -184,30 +251,6 @@ def _recording_store(
             return RecordingStore.heard(config.stt.recordings)
         case "false-wakes":
             return RecordingStore.false_wakes(config.stt.recordings)
-
-
-def _entry(entry: MessageEntry) -> dict[str, object]:
-    return {
-        "id": str(entry.id),
-        "timestamp": entry.timestamp.isoformat(),
-        "role": entry.message.role,
-        "model": entry.usage.model if entry.usage else None,
-        "trace_id": entry.trace_id,
-        "tool_call_id": entry.message.tool_call_id,
-        "blocks": [asdict(block) for block in entry.message.content],
-        "text": entry.message.text,
-        "usage": asdict(entry.usage) if entry.usage is not None else None,
-    }
-
-
-def _summary_json(summary: SummaryEntry | None) -> dict[str, object] | None:
-    return None if summary is None else {"title": summary.title, "points": list(summary.points)}
-
-
-def _duration(entries: list[MessageEntry]) -> float | None:
-    if len(entries) < 2:
-        return None
-    return (entries[-1].timestamp - entries[0].timestamp).total_seconds()
 
 
 def _json_value(value: object) -> object:

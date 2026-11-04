@@ -13,6 +13,8 @@ from ricky.llm.storage import (
     MessageEntry,
     SessionID,
     SummaryEntry,
+    read_session_entries,
+    read_session_header,
 )
 from ricky.llm.types import Image, Message, Text, Thinking, ToolCall, Usage
 from tests.helpers import write_session_header
@@ -500,3 +502,69 @@ async def test_a_session_without_a_summary_reports_none(tmp_path: Path) -> None:
     session = await store.get_session(session_id)
 
     assert session.summary is None
+
+
+async def test_a_header_and_entries_can_be_read_incrementally(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    question = MessageEntry(message=USER_MESSAGE, timestamp=TIMESTAMP)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE, timestamp=TIMESTAMP)
+    await store.append(metadata.id, [question, answer])
+    path = store.session_path(metadata.id)
+
+    header = read_session_header(path)
+    assert header is not None
+    entries, offset = read_session_entries(path, header[1])
+
+    assert header == (metadata, len(path.read_bytes().splitlines(keepends=True)[0]))
+    assert entries == [question, answer]
+    assert offset == path.stat().st_size
+
+
+async def test_a_malformed_line_is_skipped_when_reading_incrementally(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    question = MessageEntry(message=USER_MESSAGE, timestamp=TIMESTAMP)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE, timestamp=TIMESTAMP)
+    await store.append(metadata.id, question)
+    with store.session_path(metadata.id).open("a", encoding="utf-8") as file:
+        file.write("not json\n")
+    await store.append(metadata.id, answer)
+    path = store.session_path(metadata.id)
+    header = read_session_header(path)
+    assert header is not None
+
+    with capture_logs() as logs:
+        entries, offset = read_session_entries(path, header[1])
+
+    assert entries == [question, answer]
+    assert offset == path.stat().st_size
+    assert logs == [
+        {
+            "event": "skipped a malformed session entry",
+            "path": str(path),
+            "log_level": "warning",
+        }
+    ]
+
+
+async def test_an_unfinished_line_is_not_read_incrementally(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    path = store.session_path(metadata.id)
+    header = read_session_header(path)
+    assert header is not None
+    path.write_bytes(path.read_bytes() + b'{"type": "message"')
+
+    entries, offset = read_session_entries(path, header[1])
+
+    assert entries == []
+    assert offset == header[1]
+
+
+async def test_a_file_without_a_header_has_no_readable_header(tmp_path: Path) -> None:
+    path = tmp_path / "broken.jsonl"
+    path.write_text("not json\n", encoding="utf-8")
+
+    assert read_session_header(path) is None
+    assert read_session_header(tmp_path / "missing.jsonl") is None
