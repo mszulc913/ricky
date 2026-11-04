@@ -22,6 +22,34 @@ from ricky.logging import get_logger
 logger = get_logger()
 
 
+def read_session_header(path: Path) -> tuple[SessionMetadata, int] | None:
+    parsed = _parse_header(path)
+    return (parsed[0].metadata, parsed[1]) if parsed is not None else None
+
+
+def read_session_entries(path: Path, offset: int) -> tuple[list[SessionEntry], int]:
+    with path.open("rb") as file:
+        file.seek(offset)
+        data = file.read()
+    end = data.rfind(b"\n")
+    if end < 0:
+        return [], offset
+    complete = data[: end + 1]
+    entries: list[SessionEntry] = []
+    for line in complete.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            record = _RecordAdapter.validate_json(line)
+        except ValueError:
+            logger.warning("skipped a malformed session entry", path=str(path))
+            continue
+        if isinstance(record, _SessionHeader):
+            continue
+        entries.append(record)
+    return entries, offset + len(complete)
+
+
 class JsonlSessionStore(SessionStore):
     def __init__(self, root: Path) -> None:
         self._root = root
@@ -83,14 +111,8 @@ class JsonlSessionStore(SessionStore):
         return self._root / f"{session_id}.jsonl"
 
     def _read_header(self, path: Path) -> "_SessionHeader | None":
-        if not path.is_file():
-            return None
-        with path.open(encoding="utf-8") as file:
-            try:
-                record = _RecordAdapter.validate_json(file.readline())
-            except ValueError:
-                return None
-        return record if isinstance(record, _SessionHeader) else None
+        parsed = _parse_header(path)
+        return parsed[0] if parsed is not None else None
 
 
 @dataclass(frozen=True)
@@ -111,6 +133,20 @@ class _SessionHeader:
             timestamp=self.timestamp,
             trace_id=self.trace_id,
         )
+
+
+def _parse_header(path: Path) -> tuple[_SessionHeader, int] | None:
+    if not path.is_file():
+        return None
+    with path.open("rb") as file:
+        line = file.readline()
+    try:
+        record = _RecordAdapter.validate_json(line)
+    except ValueError:
+        return None
+    if not isinstance(record, _SessionHeader):
+        return None
+    return record, len(line)
 
 
 _Record = MessageEntry | SummaryEntry | _SessionHeader

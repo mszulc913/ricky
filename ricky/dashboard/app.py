@@ -30,6 +30,7 @@ from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.listening import ListeningFeed
 from ricky.dashboard.network import dashboard_urls, local_addresses
 from ricky.dashboard.tls import ensure_certificate, server_context
+from ricky.dashboard.transcripts import EntriesEvent, SessionEvent, TranscriptFeed
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -39,6 +40,7 @@ _STATIC = Path(__file__).parent / "static"
 _CONFIG_STORE = web.AppKey("config_store", ConfigStore)
 _METRICS = web.AppKey("metrics", system.MetricsHistory)
 _LISTENING = web.AppKey("listening", ListeningFeed)
+_TRANSCRIPTS = web.AppKey("transcripts", TranscriptFeed)
 _REDIRECT = web.AppKey("redirect", web.AppRunner)
 _SESSION_TOKEN = web.RequestKey("session_token", str)
 _LISTENING_CLOCK_EVERY = 1.0
@@ -72,8 +74,11 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app[_CONFIG_STORE] = config_store
     app[_METRICS] = system.MetricsHistory()
     app[_LISTENING] = ListeningFeed(listening_socket_path())
+    app[_TRANSCRIPTS] = TranscriptFeed(lambda: config_store.current.session_store.root)
     app.on_startup.append(_start_metrics)
     app.on_startup.append(_start_listening)
+    app.on_startup.append(_start_transcripts)
+    app.on_shutdown.append(_stop_transcripts)
     app.on_shutdown.append(_stop_listening)
     app.on_cleanup.append(_stop_metrics)
     app.on_response_prepare.append(_add_security_headers)
@@ -89,6 +94,7 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_get("/api/vitals", _vitals)
     app.router.add_get("/api/listening/stream", _listening_stream)
     app.router.add_get("/api/conversations", _conversations)
+    app.router.add_get("/api/conversations/stream", _conversations_stream)
     app.router.add_get("/api/conversations/{session_id}", _conversation)
     app.router.add_get("/api/conversations/{session_id}/export", _export_conversation)
     for kind in data.RECORDING_KINDS:
@@ -249,6 +255,36 @@ async def _conversations(request: web.Request) -> web.Response:
     return web.json_response({"sessions": rows})
 
 
+async def _conversations_stream(request: web.Request) -> web.StreamResponse:
+    feed = request.app[_TRANSCRIPTS]
+    response = web.StreamResponse(
+        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"}
+    )
+    await response.prepare(request)
+    with feed.subscribe() as subscription, suppress(ConnectionResetError):
+        check_due = 0.0
+        while True:
+            if time.monotonic() >= check_due:
+                if not valid_session(_reload_token(request), request.cookies.get(_COOKIE, "")):
+                    break
+                check_due = time.monotonic() + 1.0
+            try:
+                async with asyncio.timeout(max(0.01, check_due - time.monotonic())):
+                    event = await subscription.next()
+            except TimeoutError:
+                continue
+            match event:
+                case None:
+                    break
+                case SessionEvent(session=session):
+                    await _send_event(response, "session", {"session": session})
+                case EntriesEvent(session_id=session_id, entries=entries):
+                    await _send_event(
+                        response, "entries", {"session_id": session_id, "entries": entries}
+                    )
+    return response
+
+
 async def _conversation(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     detail = await data.session_detail(config, request.match_info["session_id"])
@@ -373,6 +409,14 @@ async def _start_listening(app: web.Application) -> None:
 
 async def _stop_listening(app: web.Application) -> None:
     app[_LISTENING].stop()
+
+
+async def _start_transcripts(app: web.Application) -> None:
+    await app[_TRANSCRIPTS].start()
+
+
+async def _stop_transcripts(app: web.Application) -> None:
+    await app[_TRANSCRIPTS].stop()
 
 
 def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:

@@ -678,6 +678,26 @@ button.action:hover {
   background: rgba(235, 219, 178, 0.06);
 }
 
+.meta-slot {
+  display: contents;
+}
+
+button.new-messages {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  background: var(--bg);
+  border-color: var(--orange);
+  color: var(--orange);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+button.new-messages[hidden] {
+  display: none;
+}
+
 button.danger {
   border-color: rgba(251, 73, 52, 0.4);
   color: var(--red);
