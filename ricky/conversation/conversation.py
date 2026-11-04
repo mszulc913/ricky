@@ -9,12 +9,12 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
 from ricky.config import ConfigView, ConversationConfig
-from ricky.conversation.render import Renderer
+from ricky.conversation.render import Renderer, TurnOutput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
 from ricky.llm.summary import SessionSummarizer
-from ricky.llm.types import EndSession, TurnEvent
+from ricky.llm.types import EndSession, TurnEvent, TurnProgress
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
 from ricky.tracing import (
@@ -141,8 +141,8 @@ class Conversation:
                 )
                 if not done:
                     self.interrupt()
-                    # The cancelled turn still records what it said; closing before that
-                    # lands would start a new session from its partial reply.
+                    # A cancelled turn that delivered audio or ran a tool still records its
+                    # partial reply; closing before that lands would start a new session from it.
                     if self._teardown is not None:
                         await asyncio.wait({self._teardown})
             else:
@@ -163,10 +163,11 @@ class Conversation:
         with tracer.start_as_current_span(
             TURN, kind=SpanKind.CONSUMER, attributes=attributes
         ) as span:
-            events = self._agent.turn(text)
+            progress = TurnProgress()
+            events = self._agent.turn(text, progress)
             turn = Turn(events)
             try:
-                await self._renderer.render(turn)
+                await self._renderer.render(TurnOutput(turn, progress))
             except Exception as error:
                 fail_span(span, error)
                 _log_failed_response(error)

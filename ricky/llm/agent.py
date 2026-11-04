@@ -8,14 +8,23 @@ from opentelemetry.trace import Status, StatusCode
 from ricky.llm.completion import Completion, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.tools import Tool, ToolResult
-from ricky.llm.types import Effect, EndSession, Message, Text, ToolCall, TurnEvent
+from ricky.llm.types import (
+    Effect,
+    EndSession,
+    Message,
+    Text,
+    ToolCall,
+    TurnEvent,
+    TurnProgress,
+    Usage,
+)
 from ricky.logging import get_logger
 from ricky.tracing import EXECUTE_TOOL
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
-_INTERRUPTED_NOTE = "The user interrupted you here; you did not finish speaking."
+_INTERRUPTED_NOTE = "<system>The user interrupted you here; you did not finish speaking.</system>"
 _INTERRUPTED_TOOL_RESULT = "Interrupted by the user."
 
 
@@ -34,9 +43,10 @@ class Agent:
         self._max_iterations = max_iterations
         self._tool_timeout = tool_timeout
 
-    async def turn(self, text: str) -> AsyncGenerator[TurnEvent]:
+    async def turn(self, text: str, progress: TurnProgress) -> AsyncGenerator[TurnEvent]:
         await self._context.add_message(Message(role="user", content=[Text(content=text)]))
 
+        ran_tools = False
         for remaining in reversed(range(self._max_iterations)):
             request = Request(
                 self._context.messages(),
@@ -50,15 +60,8 @@ class Agent:
                 # CancelledError when this generator was the one awaiting
                 # GeneratorExit when it was parked on a yield and the consumer closed it.
                 except (asyncio.CancelledError, GeneratorExit):
-                    await self._context.add_message(stream.message, stream.usage)
-                    for block in stream.message.content:
-                        if isinstance(block, ToolCall):
-                            await self._context.add_message(
-                                _tool_message(block, _INTERRUPTED_TOOL_RESULT)
-                            )
-                    await self._context.add_message(
-                        Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
-                    )
+                    if progress.delivered or ran_tools:
+                        await self._record_interruption(stream.message, stream.usage)
                     raise
 
             await self._context.add_message(stream.message, stream.usage)
@@ -68,10 +71,20 @@ class Agent:
                 return
 
             effects = await self._call_tools(tool_calls)
+            ran_tools = True
             for effect in effects:
                 yield effect
             if any(isinstance(effect, EndSession) for effect in effects):
                 return
+
+    async def _record_interruption(self, message: Message, usage: Usage | None) -> None:
+        await self._context.add_message(message, usage)
+        for block in message.content:
+            if isinstance(block, ToolCall):
+                await self._context.add_message(_tool_message(block, _INTERRUPTED_TOOL_RESULT))
+        await self._context.add_message(
+            Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
+        )
 
     async def _call_tools(self, tool_calls: Sequence[ToolCall]) -> list[Effect]:
         effects = []

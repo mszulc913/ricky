@@ -1,8 +1,9 @@
 import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, AsyncIterator, Sequence
+from typing import override
 
-from ricky.llm.types import TurnEvent
+from ricky.llm.types import TurnEvent, TurnProgress
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -11,9 +12,18 @@ logger = get_logger()
 _QUEUE_SIZE = 128
 
 
+class TurnOutput:
+    def __init__(self, events: AsyncIterable[TurnEvent], progress: TurnProgress) -> None:
+        self._events = events
+        self.progress = progress
+
+    def __aiter__(self) -> AsyncIterator[TurnEvent]:
+        return aiter(self._events)
+
+
 class Renderer(ABC):
     @abstractmethod
-    async def render(self, events: AsyncIterable[TurnEvent]) -> None: ...
+    async def render(self, turn: TurnOutput) -> None: ...
 
 
 class BroadcastRenderer(Renderer):
@@ -26,19 +36,20 @@ class BroadcastRenderer(Renderer):
         self._renderers = renderers
         self._queue_size = queue_size
 
-    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+    @override
+    async def render(self, turn: TurnOutput) -> None:
         # every renderer reads its own queue, so a fast one (text) is not paced by a
         # slow one (speech)
         queues = [asyncio.Queue[TurnEvent](maxsize=self._queue_size) for _ in self._renderers]
         async with asyncio.TaskGroup() as tg:
             for renderer, queue in zip(self._renderers, queues, strict=True):
-                tg.create_task(_render(renderer, queue))
-            tg.create_task(_broadcast(events, queues))
+                tg.create_task(_render(renderer, TurnOutput(_stream(queue), turn.progress), queue))
+            tg.create_task(_broadcast(turn, queues))
 
 
-async def _render(renderer: Renderer, queue: asyncio.Queue[TurnEvent]) -> None:
+async def _render(renderer: Renderer, turn: TurnOutput, queue: asyncio.Queue[TurnEvent]) -> None:
     try:
-        await renderer.render(_stream(queue))
+        await renderer.render(turn)
     except Exception:
         # a dead motor or a TTS outage must not silence the other surfaces
         logger.exception("renderer failed", renderer=type(renderer).__name__)

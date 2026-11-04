@@ -1,4 +1,4 @@
-from ricky.conversation.render.base import BroadcastRenderer, Renderer
+from ricky.conversation.render.base import BroadcastRenderer, Renderer, TurnOutput
 from ricky.conversation.render.motion import MotionRenderer
 from ricky.conversation.render.speech import SpeechRenderer
 from ricky.conversation.render.text import ConsoleRenderer
@@ -9,4 +9,5 @@ __all__ = [
     "MotionRenderer",
     "Renderer",
     "SpeechRenderer",
+    "TurnOutput",
 ]

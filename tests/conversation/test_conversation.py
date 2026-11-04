@@ -1,9 +1,10 @@
 import asyncio
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import override
 
 import pytest
 from opentelemetry import trace
@@ -12,13 +13,13 @@ from structlog.testing import capture_logs
 
 from ricky.config import ConfigStore, ConversationConfig
 from ricky.conversation import Conversation, ConversationState
-from ricky.conversation.render import Renderer
+from ricky.conversation.render import Renderer, TurnOutput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext, ClosedSession
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.summary import SessionSummarizer
-from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent
+from ricky.llm.types import EndSession, Message, Text, TextDelta, TurnEvent, TurnProgress
 from ricky.llm.urls import UrlAllowlist
 from ricky.robot import Activity
 from tests.fakes import FakeCompletion, FakeMotionDevice
@@ -36,7 +37,9 @@ TIMEOUT = 0.05
 RECORDED_ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="recorded")])
 INTERRUPTED_MESSAGE = Message(
     role="user",
-    content=[Text(content="The user interrupted you here; you did not finish speaking.")],
+    content=[
+        Text(content="<system>The user interrupted you here; you did not finish speaking.</system>")
+    ],
 )
 
 
@@ -46,7 +49,8 @@ class FakeAgent(Agent):
         self.texts: list[str] = []
         self.closed = 0
 
-    async def turn(self, text: str) -> AsyncGenerator[TurnEvent]:
+    @override
+    async def turn(self, text: str, progress: TurnProgress) -> AsyncGenerator[TurnEvent]:
         self.texts.append(text)
         events = self._turns.popleft() if self._turns else ()
         try:
@@ -63,19 +67,20 @@ class FakeRenderer(Renderer):
     ) -> None:
         self.blockers = deque(blockers)
         self.stop_after = stop_after
-        self.rendered: list[AsyncIterable[TurnEvent]] = []
+        self.rendered: list[TurnOutput] = []
         self.received: list[TurnEvent] = []
-        self.cancelled: list[AsyncIterable[TurnEvent]] = []
+        self.cancelled: list[TurnOutput] = []
         self.calls: list[str] = []
         self.failure: BaseException | None = None
         self.cancel_failure: BaseException | None = None
 
-    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
-        self.rendered.append(events)
+    @override
+    async def render(self, turn: TurnOutput) -> None:
+        self.rendered.append(turn)
         self.calls.append("start")
         blocker = self.blockers.popleft() if self.blockers else None
         try:
-            async for event in events:
+            async for event in turn:
                 self.received.append(event)
                 if self.stop_after is not None and len(self.received) >= self.stop_after:
                     break
@@ -86,7 +91,7 @@ class FakeRenderer(Renderer):
             if blocker is not None:
                 await blocker.wait()
         except asyncio.CancelledError:
-            self.cancelled.append(events)
+            self.cancelled.append(turn)
             self.calls.append("cancelled")
             if self.cancel_failure is not None:
                 # a TaskGroup cancelled while a child was failing raises a group,
@@ -107,11 +112,14 @@ class RecordingSummarizer(SessionSummarizer):
 
 
 class StallingRenderer(Renderer):
-    def __init__(self) -> None:
+    def __init__(self, *, delivered: bool) -> None:
+        self.delivered = delivered
         self.first_event_received = asyncio.Event()
 
-    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
-        async for _event in events:
+    @override
+    async def render(self, turn: TurnOutput) -> None:
+        async for _event in turn:
+            turn.progress.delivered = self.delivered
             self.first_event_received.set()
             await asyncio.Event().wait()
 
@@ -525,7 +533,7 @@ async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path
     conversation = Conversation(
         Agent(completion, context, max_iterations=1, tool_timeout=60.0),
         context,
-        StallingRenderer(),
+        StallingRenderer(delivered=True),
         FakeMotionDevice(),
         config=build_config_store(
             conversation=ConversationConfig(timeout=TIMEOUT, turn_grace=TIMEOUT)
@@ -548,6 +556,46 @@ async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path
         )
     ]
     assert context.session_id is None
+
+
+@pytest.mark.parametrize(
+    ("delivered", "cut_off"),
+    [
+        pytest.param(False, (), id="undelivered"),
+        pytest.param(
+            True,
+            (Message(role="assistant", content=[Text(content="Sounds")]), INTERRUPTED_MESSAGE),
+            id="delivered",
+        ),
+    ],
+)
+async def test_an_utterance_cutting_off_a_turn_keeps_it_only_if_it_was_delivered(
+    delivered: bool, cut_off: tuple[Message, ...]
+) -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    completion = FakeCompletion([[TextDelta(content="Sounds")], [TextDelta(content="Rest")]])
+    renderer = StallingRenderer(delivered=delivered)
+    conversation = Conversation(
+        Agent(completion, context, max_iterations=1, tool_timeout=60.0),
+        context,
+        renderer,
+        FakeMotionDevice(),
+        config=build_config_store().conversation,
+        summarizer=RecordingSummarizer(),
+    )
+
+    conversation.submit("it is a model router")
+    await renderer.first_event_received.wait()
+    conversation.submit("what should I do tonight?")
+    await until(lambda: len(completion.requests) == 2)
+
+    assert completion.requests[1].messages == (
+        Message(role="user", content=[Text(content="it is a model router")]),
+        *cut_off,
+        Message(role="user", content=[Text(content="what should I do tonight?")]),
+    )
+
+    await conversation.aclose()
 
 
 async def test_a_turn_the_renderer_stopped_reading_is_closed() -> None:
@@ -779,7 +827,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
     context = AgentContext(sections=(), urls=UrlAllowlist())
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
     agent = Agent(completion, context, max_iterations=1, tool_timeout=60.0)
-    renderer = StallingRenderer()
+    renderer = StallingRenderer(delivered=True)
     conversation = Conversation(
         agent,
         context,

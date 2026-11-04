@@ -3,14 +3,15 @@ import re
 from collections.abc import AsyncGenerator, AsyncIterable, Iterator
 from contextlib import aclosing
 from dataclasses import dataclass
+from typing import override
 
 import numpy as np
 from opentelemetry import trace
 from opentelemetry.trace import Span
 
 from ricky.config import ConfigView, TtsConfig
-from ricky.conversation.render.base import Renderer
-from ricky.llm.types import TextDelta, ToolCall, TurnEvent
+from ricky.conversation.render.base import Renderer, TurnOutput
+from ricky.llm.types import TextDelta, ToolCall, TurnEvent, TurnProgress
 from ricky.robot import PCM, Activity, ActivitySwitch, Audio, AudioDevice, MotionDevice
 from ricky.tracing import SPEAK, SPEECH_DURATION, SPEECH_STARTED_NS
 from ricky.voice.effects import TimeStretch, amplify
@@ -39,7 +40,8 @@ class SpeechRenderer(Renderer):
         self._config = config
         self._motion = motion
 
-    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+    @override
+    async def render(self, turn: TurnOutput) -> None:
         match self._config.read().chunking:
             case "message":
                 buffer = _MessageBuffer()
@@ -47,8 +49,8 @@ class SpeechRenderer(Renderer):
                 buffer = _SentenceBuffer()
         with self._motion.switch(Activity.SPEAKING) as speaking:
             try:
-                async with aclosing(_chunks(events, buffer)) as chunks:
-                    reply = _Reply(speaking)
+                async with aclosing(_chunks(turn, buffer)) as chunks:
+                    reply = _Reply(speaking, turn.progress)
                     async for chunk in chunks:
                         await self._speak(chunk, reply)
                 await self._audio.wait_until_drained()
@@ -71,7 +73,7 @@ class SpeechRenderer(Renderer):
 @dataclass
 class _Reply:
     speaking: ActivitySwitch
-    has_spoken: bool = False
+    progress: TurnProgress
 
 
 class _Playback:
@@ -82,8 +84,8 @@ class _Playback:
         self._sample_rate = audio.playback_rate
         self._gain = config.volume_boost
         self._stretch = TimeStretch(sample_rate=self._sample_rate, speed=config.speed)
-        pause_samples = round(config.pause_seconds * self._sample_rate) if reply.has_spoken else 0
-        self._pause = np.zeros(pause_samples, dtype=np.float32)
+        pause_seconds = config.pause_seconds if reply.progress.delivered else 0.0
+        self._pause = np.zeros(round(pause_seconds * self._sample_rate), dtype=np.float32)
         self._started = False
         self._duration = 0.0
 
@@ -93,7 +95,6 @@ class _Playback:
     async def finish(self) -> None:
         self._play(self._stretch.flush())
         self._span.set_attribute(SPEECH_DURATION, self._duration)
-        self._reply.has_spoken = True
 
     def _play(self, pcm: PCM) -> None:
         if len(pcm) == 0:
@@ -107,6 +108,7 @@ class _Playback:
             started_ns = self._audio.play(Audio(pcm=pcm, sample_rate=self._sample_rate))
             self._span.set_attribute(SPEECH_STARTED_NS, started_ns)
             self._started = True
+            self._reply.progress.delivered = True
         self._reply.speaking.on()
 
 

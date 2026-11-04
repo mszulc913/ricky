@@ -96,4 +96,10 @@ class UsageEvent:
 Event = Delta | ToolCall | UsageEvent
 TurnEvent = Delta | ToolCall | Effect
 
+
+@dataclass
+class TurnProgress:
+    delivered: bool = False
+
+
 ToolChoice = Literal["auto", "none"]

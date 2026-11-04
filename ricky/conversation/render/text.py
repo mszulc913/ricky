@@ -1,19 +1,19 @@
 import sys
-from collections.abc import AsyncIterable
-from typing import TextIO
+from typing import TextIO, override
 
-from ricky.conversation.render.base import Renderer
-from ricky.llm.types import TextDelta, TurnEvent
+from ricky.conversation.render.base import Renderer, TurnOutput
+from ricky.llm.types import TextDelta
 
 
 class ConsoleRenderer(Renderer):
     def __init__(self, out: TextIO | None = None) -> None:
         self._out = out if out is not None else sys.stdout
 
-    async def render(self, events: AsyncIterable[TurnEvent]) -> None:
+    @override
+    async def render(self, turn: TurnOutput) -> None:
         written = False
         try:
-            async for event in events:
+            async for event in turn:
                 if isinstance(event, TextDelta):
                     self._write(event.content)
                     written = True
