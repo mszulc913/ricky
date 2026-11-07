@@ -184,10 +184,7 @@ async def test_an_animation_failing_tick_after_tick_logs_once_until_it_recovers(
         for log in logs
         if log["event"].startswith("motion animation")
     ] == [
-        (
-            "motion animation failed",
-            "Your idle motion animation stopped working: daemon unreachable",
-        ),
+        ("motion animation failed", "Your idle motion animation failed."),
         ("motion animation recovered", None),
     ]
 
