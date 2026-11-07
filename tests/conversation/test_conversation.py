@@ -38,6 +38,7 @@ from tests.helpers import (
     TIMEZONE,
     RecordedTelemetry,
     build_config_store,
+    llm_config,
     logged_errors,
     spans_named,
     until,
@@ -734,7 +735,7 @@ async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path
     completion = FakeCompletion([[TextDelta(content="Let me check"), TextDelta(content=".")]])
     summarizer = RecordingSummarizer()
     conversation = Conversation(
-        Agent(completion, context, max_iterations=1, tool_timeout=60.0),
+        Agent(completion, context, llm_config(max_iterations=1)),
         context,
         StallingRenderer(delivered=True),
         FakeMotionDevice(),
@@ -781,7 +782,7 @@ async def test_an_utterance_cutting_off_a_turn_keeps_it_only_if_it_was_delivered
     completion = FakeCompletion([[TextDelta(content="Sounds")], [TextDelta(content="Rest")]])
     renderer = StallingRenderer(delivered=delivered)
     conversation = Conversation(
-        Agent(completion, context, max_iterations=1, tool_timeout=60.0),
+        Agent(completion, context, llm_config(max_iterations=1)),
         context,
         renderer,
         FakeMotionDevice(),
@@ -1089,7 +1090,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
 ) -> None:
     context = AgentContext(sections=(), urls=UrlAllowlist())
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
-    agent = Agent(completion, context, max_iterations=1, tool_timeout=60.0)
+    agent = Agent(completion, context, llm_config(max_iterations=1))
     renderer = StallingRenderer(delivered=True)
     conversation = Conversation(
         agent,

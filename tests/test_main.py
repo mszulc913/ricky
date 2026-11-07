@@ -410,7 +410,12 @@ def test_the_default_config_command_dumps_a_default_settings_file(
     assert settings == {
         "log_level": "info",
         "api": {"url": "", "key": ""},
-        "llm": {"model": "", "max_iterations": 10, "tool_timeout": 30.0},
+        "llm": {
+            "model": "",
+            "max_iterations": 10,
+            "reasoning_effort": "medium",
+            "tool_timeout": 30.0,
+        },
         "stt": {
             "model": "",
             "language": "en",

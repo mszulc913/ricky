@@ -10,8 +10,14 @@ import pytest
 from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
+from ricky.config import LlmConfig
 from ricky.llm.agent import Agent
-from ricky.llm.completion import CompletionError, Request, RetryableCompletionError
+from ricky.llm.completion import (
+    CompletionError,
+    Reasoning,
+    Request,
+    RetryableCompletionError,
+)
 from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult
@@ -21,6 +27,7 @@ from ricky.llm.types import (
     IncomingMessage,
     Message,
     PerformMove,
+    ReasoningEffort,
     Text,
     TextDelta,
     ToolCall,
@@ -31,7 +38,15 @@ from ricky.llm.types import (
 )
 from ricky.llm.urls import UrlAllowlist
 from tests.fakes import FakeCompletion
-from tests.helpers import RecordedTelemetry, point_count, recorded_points, spans_named, until
+from tests.helpers import (
+    RecordedTelemetry,
+    build_config_store,
+    llm_config,
+    point_count,
+    recorded_points,
+    spans_named,
+    until,
+)
 
 USAGE = Usage(
     prompt_tokens=120,
@@ -150,10 +165,7 @@ def build(
         sections=(), tools=tools or [Move(["nod"]), Sleep()], urls=UrlAllowlist(), storage=storage
     )
     agent = Agent(
-        completion,
-        context,
-        max_iterations=max_iterations,
-        tool_timeout=tool_timeout,
+        completion, context, llm_config(max_iterations=max_iterations, tool_timeout=tool_timeout)
     )
     return Harness(agent, completion, context)
 
@@ -644,7 +656,7 @@ async def test_closing_an_undelivered_turn_after_a_tool_ran_records_the_partial_
 async def test_cancelling_an_undelivered_turn_mid_stream_keeps_only_the_request() -> None:
     completion = StallingCompletion([TextDelta(content="hi ")])
     context = AgentContext(sections=(), urls=UrlAllowlist())
-    agent = Agent(completion, context, max_iterations=1, tool_timeout=60.0)
+    agent = Agent(completion, context, llm_config(max_iterations=1))
     task = asyncio.create_task(collect(agent.turn(Pending("hello"), TurnProgress())))
     await completion.stalled.wait()
 
@@ -767,6 +779,36 @@ async def test_last_iteration_forbids_further_tool_calls() -> None:
     _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
 
     assert [request.tool_choice for request in harness.completion.requests] == ["auto", "none"]
+
+
+@pytest.mark.parametrize("effort", ["none", "medium", "xhigh"])
+async def test_requests_carry_the_configured_reasoning_effort(effort: ReasoningEffort) -> None:
+    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    completion = FakeCompletion([[tool_call], [TextDelta(content="done")]])
+    context = AgentContext(sections=(), tools=[Move(["nod"])], urls=UrlAllowlist())
+    agent = Agent(completion, context, llm_config(reasoning_effort=effort))
+
+    _events = await collect(agent.turn(Pending("hello"), TurnProgress()))
+
+    assert [request.reasoning for request in completion.requests] == [
+        Reasoning(effort=effort),
+        Reasoning(effort=effort),
+    ]
+
+
+async def test_a_changed_reasoning_effort_applies_to_the_next_turn() -> None:
+    store = build_config_store(llm=LlmConfig(model="test/model"))
+    completion = FakeCompletion([[TextDelta(content="hi")], [TextDelta(content="hi again")]])
+    agent = Agent(completion, AgentContext(sections=(), urls=UrlAllowlist()), store.llm)
+    _events = await collect(agent.turn(Pending("hello"), TurnProgress()))
+
+    store.apply({"llm.reasoning_effort": "high"})
+    _events = await collect(agent.turn(Pending("hello"), TurnProgress()))
+
+    assert [request.reasoning for request in completion.requests] == [
+        Reasoning(effort="medium"),
+        Reasoning(effort="high"),
+    ]
 
 
 async def test_turn_stops_at_max_iterations() -> None:

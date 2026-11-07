@@ -119,6 +119,10 @@ def build_config_store(**overrides: Any) -> ConfigStore:
     return ConfigStore(config_dump(build_config(**overrides)))
 
 
+def llm_config(**fields: Any) -> ConfigView[LlmConfig]:
+    return build_config_store(llm=LlmConfig(model="test/model", **fields)).llm
+
+
 TIMEZONE: ConfigView[ZoneInfo] = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
 
 

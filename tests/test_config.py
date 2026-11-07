@@ -685,6 +685,7 @@ def test_config_options_lists_every_setting() -> None:
         "api.key",
         "llm.model",
         "llm.max_iterations",
+        "llm.reasoning_effort",
         "llm.tool_timeout",
         "stt.model",
         "stt.language",
@@ -800,6 +801,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "timezone",
         "llm.model",
         "llm.max_iterations",
+        "llm.reasoning_effort",
         "stt.model",
         "stt.language",
         "tts.provider",
@@ -828,6 +830,7 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
 
     assert paths == [
         "timezone",
+        "llm.reasoning_effort",
         "tts.volume_boost",
         "tts.speed",
         "tts.chunking",

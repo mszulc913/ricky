@@ -137,12 +137,7 @@ def build_assistant(
         urls=urls,
         storage=store,
     )
-    agent = Agent(
-        completion,
-        context,
-        max_iterations=config.llm.max_iterations,
-        tool_timeout=config.llm.tool_timeout,
-    )
+    agent = Agent(completion, context, config_store.llm)
     summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
     summarizer.schedule_sweep()
     conversation = Conversation(

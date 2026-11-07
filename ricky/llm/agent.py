@@ -5,7 +5,8 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
-from ricky.llm.completion import Completion, Request
+from ricky.config import ConfigView, LlmConfig
+from ricky.llm.completion import Completion, Reasoning, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.tools import Tool, ToolResult
 from ricky.llm.types import (
@@ -34,21 +35,18 @@ class Agent:
         self,
         completion: Completion,
         context: AgentContext,
-        *,
-        max_iterations: int,
-        tool_timeout: float,
+        config: ConfigView[LlmConfig],
     ) -> None:
         self._completion = completion
         self._context = context
         self._tools = {tool.name: tool for tool in context.tools}
-        self._max_iterations = max_iterations
-        self._tool_timeout = tool_timeout
+        self._config = config
 
     async def turn(
         self, drain: Callable[[], IncomingMessage | None], progress: TurnProgress
     ) -> AsyncGenerator[TurnEvent]:
         ran_tools = False
-        for remaining in reversed(range(self._max_iterations)):
+        for remaining in reversed(range(self._config.read().max_iterations)):
             incoming = drain()
             if incoming is not None:
                 await self._context.add_message(
@@ -58,6 +56,7 @@ class Agent:
                 self._context.messages(),
                 tools=self._context.tools,
                 tool_choice="auto" if remaining else "none",
+                reasoning=Reasoning(effort=self._config.read().reasoning_effort),
             )
             async with self._completion.stream(request) as stream:
                 try:
@@ -129,7 +128,7 @@ class Agent:
         except json.JSONDecodeError:
             return ToolResult.error(f"Arguments for '{tool_call.name}' are not valid JSON")
         logger.info("tool called", tool=tool_call.name, content={"arguments": arguments})
-        timeout = self._tool_timeout
+        timeout = self._config.read().tool_timeout
         try:
             async with asyncio.timeout(timeout):
                 try:

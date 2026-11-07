@@ -280,6 +280,7 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
             ("timezone",                  "Europe/Warsaw",                          True),
             ("llm.model",                 "test/model",                             False),
             ("llm.max_iterations",        10,                                       False),
+            ("llm.reasoning_effort",      "medium",                                 True),
             ("stt.model",                 "test/stt",                               False),
             ("stt.language",              "en",                                     False),
             ("tts.provider",              "openrouter",                             False),

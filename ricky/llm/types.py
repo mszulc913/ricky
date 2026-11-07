@@ -109,3 +109,4 @@ class TurnProgress:
 
 
 ToolChoice = Literal["auto", "none"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]

@@ -15,6 +15,7 @@ from ricky.llm.types import (
     Delta,
     Event,
     Message,
+    ReasoningEffort,
     Text,
     TextDelta,
     Thinking,
@@ -50,7 +51,7 @@ class RetryableCompletionError(CompletionError): ...
 
 @dataclass(frozen=True)
 class Reasoning:
-    effort: str | None = None
+    effort: ReasoningEffort | None = None
     max_tokens: int | None = None
     exclude: bool = False
 

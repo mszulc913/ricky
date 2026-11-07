@@ -23,6 +23,7 @@ from pydantic import (
 from pydantic.fields import FieldInfo
 
 from ricky.files import write_atomic
+from ricky.llm.types import ReasoningEffort
 
 
 class ConfigError(Exception): ...
@@ -148,6 +149,13 @@ class LlmConfig(_Model):
         default=10,
         ge=1,
         description="Maximum number of tool-call rounds the agent may spend on one request.",
+    )
+    reasoning_effort: Annotated[ReasoningEffort, ModelVisible(editable=True)] = Field(
+        default="medium",
+        description=(
+            "How hard the chat model thinks before it answers. Higher effort is slower "
+            "but more careful; none turns reasoning off."
+        ),
     )
     tool_timeout: float = Field(
         default=30.0,
