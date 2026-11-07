@@ -1449,6 +1449,10 @@ nav,
   --accent: var(--yellow);
 }
 
+.message.thinking {
+  --accent: var(--purple);
+}
+
 .message.context .role {
   border-color: var(--accent);
   color: var(--accent);

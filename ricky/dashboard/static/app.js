@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
+const state = { trendAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -1157,6 +1157,7 @@ function renderSession(session) {
     <div class="filters"><span class="muted">show</span>
       <button type="button" data-filter="showTimings" aria-pressed="${state.showTimings}">timings</button>
       <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>
+      <button type="button" data-filter="showThinking" aria-pressed="${state.showThinking}">reasoning</button>
       <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
     </div>
     <div class="transcript">${renderTranscript(session)}</div>`;
@@ -1188,7 +1189,7 @@ function renderSessionHead(session) {
 function renderTranscript(session) {
   const context = transcriptContext(session);
   const messages = session.entries.map((entry) => renderTranscriptEntry(entry, context)).join("");
-  return `${state.showSystem && session.system_prompt ? renderContext("system-prompt", "S", "System prompt", session.system_prompt) : ""}${messages}`;
+  return `${state.showSystem && session.system_prompt ? renderContext("system-prompt", "system-prompt", "S", "System prompt", session.system_prompt) : ""}${messages}`;
 }
 
 function transcriptContext(session, rendered = new Set()) {
@@ -1235,8 +1236,14 @@ function renderTranscriptEntry(entry, context) {
           })
           .join("")
       : "";
+    const thinking = state.showThinking
+      ? entry.blocks
+          .filter((block) => block.type === "thinking" && block.content)
+          .map((block, index) => renderContext("thinking", `thinking-${entry.id}-${index}`, "R", "Reasoning", block.content))
+          .join("")
+      : "";
     const answer = entry.text ? renderAssistantMessage(entry, turn) : "";
-    return answer + rows;
+    return thinking + answer + rows;
   }
   if (entry.role === "tool") {
     if (!state.showTools || context.used.has(entry.tool_call_id)) return "";
@@ -1248,7 +1255,11 @@ function renderTranscriptEntry(entry, context) {
 function visibleEntry(entry) {
   if (entry.role === "user") return true;
   if (entry.role === "assistant") {
-    return Boolean(entry.text) || (state.showTools && entry.blocks.some((block) => block.type === "tool_call"));
+    return (
+      Boolean(entry.text) ||
+      (state.showTools && entry.blocks.some((block) => block.type === "tool_call")) ||
+      (state.showThinking && entry.blocks.some((block) => block.type === "thinking" && block.content))
+    );
   }
   return entry.role === "tool" && state.showTools;
 }
@@ -1335,12 +1346,12 @@ function rerenderTranscript() {
   state.conversationPinned = pinnedToBottom();
 }
 
-function renderContext(kind, letter, label, text) {
+function renderContext(kind, key, letter, label, text) {
   const lines = text.split("\n").length;
   const markup = esc(text).replace(/&lt;\/?[a-z_]+(?:(?!&gt;).)*&gt;/g, (tag) => `<span class="markup">${tag}</span>`);
   return `<article class="message context ${kind}">
     <div class="avatar-col"><span class="role">${letter}</span><span class="thread"></span></div>
-    <details class="message-body" data-key="${kind}">
+    <details class="message-body" data-key="${esc(key)}">
       <summary class="message-head"><strong>${esc(label)}</strong><span>${num(lines)} lines</span></summary>
       <pre class="context-card">${markup}</pre>
     </details>
