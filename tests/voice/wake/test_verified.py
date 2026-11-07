@@ -78,6 +78,7 @@ def saved_false_wakes(store: ConfigStore) -> list[FalseWake]:
     [
         pytest.param("Hey Ricky, what time is it?", "Hey Ricky, what time is it?", id="sentence"),
         pytest.param("Hey Ricky.", "", id="bare-phrase"),
+        pytest.param("Hey, Ricky .", "", id="bare-phrase-detached-period"),
     ],
 )
 async def test_a_model_wake_confirmed_by_the_transcript_wakes_when_the_utterance_closes(

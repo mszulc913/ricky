@@ -37,6 +37,8 @@ def test_phrase_followed_by_a_command_wakes_with_the_command() -> None:
         "Hey, Ricky. stop",
         "Hey Ricky! stop",
         "'Hey, Ricky' stop",
+        "Hey, Ricky . stop .",
+        "Hey , Ricky , stop",
     ],
 )
 def test_case_whitespace_and_punctuation_are_normalized(utterance: str) -> None:
@@ -53,6 +55,8 @@ def test_case_whitespace_and_punctuation_are_normalized(utterance: str) -> None:
         "Hey, Ricky.",
         "Hey Ricky!",
         "hey ricky?",
+        "Hey, Ricky .",
+        "Hey , Ricky .",
     ],
 )
 def test_punctuated_phrase_alone_wakes_with_an_empty_remainder(utterance: str) -> None:

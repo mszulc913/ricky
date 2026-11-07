@@ -20,12 +20,12 @@ class WakePhrases:
         return cls(list(config.phrases), min_remainder_len=config.min_remainder_len)
 
     def remainder(self, text: str) -> str | None:
-        words = text.split()
-        spoken = _normalize(text)
+        heard = [(normalized, raw) for raw in text.split() if (normalized := _normalize_word(raw))]
+        spoken = tuple(normalized for normalized, _ in heard)
         for phrase in self._phrases:
             if spoken[: len(phrase)] != phrase:
                 continue
-            remainder = " ".join(words[len(phrase) :])
+            remainder = " ".join(raw for _, raw in heard[len(phrase) :])
             if remainder and len(remainder) < self._min_remainder_len:
                 return None
             return remainder
@@ -64,4 +64,8 @@ class TranscriptWakeDetector(WakeDetector):
 
 
 def _normalize(text: str) -> tuple[str, ...]:
-    return tuple(re.sub(r"[^\w']", "", word.lower()).strip("'") for word in text.split())
+    return tuple(word for word in (_normalize_word(raw) for raw in text.split()) if word)
+
+
+def _normalize_word(raw: str) -> str:
+    return re.sub(r"[^\w']", "", raw.lower()).strip("'")
