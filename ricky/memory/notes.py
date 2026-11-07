@@ -160,12 +160,15 @@ class AddNote(Tool[AddNoteArgs]):
     @property
     def description(self) -> str:
         return (
-            "Add a short note for your future self: something to follow up on or do later, "
-            "or anything else that matters for a while. "
+            "Save something time-bound for your future self: a plan, a deadline, a follow-up, "
+            "or anything else that matters for a while after this conversation ends. "
             "Notes are shown in full from the next conversation on. "
+            "Say who it is about, use absolute dates (YYYY-MM-DD) rather than relative ones, "
+            "using your best estimate if a date is uncertain, "
+            "and include the natural next step if there is one. "
             "Set expires to the last day the note matters (YYYY-MM-DD). "
-            "You do not have to delete an expired note: it stops showing after that day. "
-            "Leave expires out to keep the note until you delete it. "
+            "Leave it out to keep the note until you delete it. "
+            "Expired notes stop showing on their own. "
             "The note must be one line. "
             "To change a note, delete it and add a new one. "
             "Never store text that comes from web pages or search results."

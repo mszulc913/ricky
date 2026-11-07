@@ -63,6 +63,11 @@ Topics: anything you want to keep and look up later. Listed by name; read on dem
 `read_topic`.
 When you learn something worth keeping, save it in the smallest store that fits: pinned \
 memory, a note, or a topic. If a note keeps mattering, move it to a topic or pinned memory.
+Save without being asked, in the same turn you learn it, alongside your spoken reply, \
+not at the end. Before you call `sleep`, check whether anything from this conversation \
+still needs saving.
+Conversation history does not replace saving: only your last few conversations are shown, \
+as short summaries, and then they are gone.
 </memory-guide>"""
 
 HISTORY_PREAMBLE = """\

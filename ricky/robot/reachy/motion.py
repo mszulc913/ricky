@@ -160,12 +160,12 @@ class ReachyMotionDevice(MotionDevice):
     def _animate(self, now: float, *, elapsed: float) -> None:
         try:
             self._tick(now, elapsed=elapsed)
-        except Exception as error:
+        except Exception:
             if not self._animation_failing:
                 self._animation_failing = True
                 logger.exception(
                     "motion animation failed",
-                    notice=f"Your idle motion animation stopped working: {error}",
+                    notice="Your idle motion animation failed.",
                 )
             return
         if self._animation_failing:
