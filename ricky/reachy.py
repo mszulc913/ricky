@@ -40,7 +40,12 @@ async def _serve(
 ) -> None:
     await serve(
         config_store=config_store,
-        audio=partial(ReachyAudioDevice, reachy_mini, config_store.current.audio.processor),
+        audio=partial(
+            ReachyAudioDevice,
+            reachy_mini,
+            config_store.current.audio.processor,
+            vad_channel=config_store.current.audio.vad_channel,
+        ),
         motion=partial(ReachyMotionDevice.for_robot, reachy_mini),
         stopped=partial(_wait_until_stopped, stop_event),
     )

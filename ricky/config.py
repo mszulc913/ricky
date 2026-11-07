@@ -430,6 +430,16 @@ class AudioConfig(_Model):
             "conversation app; empty keeps the values stored on the board."
         ),
     )
+    vad_channel: int = Field(
+        default=1,
+        ge=0,
+        le=1,
+        description=(
+            "Reachy Mini microphone channel that voice-activity detection listens to. "
+            "Channel 0 is the processed beam that speech-to-text and the wake word hear; "
+            "its noise suppression can hide soft speech from the detector."
+        ),
+    )
 
 
 class WebConfig(_Model):

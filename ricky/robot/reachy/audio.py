@@ -6,7 +6,7 @@ import numpy as np
 from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
-from ricky.robot import Audio, AudioDevice, AudioFrame, Doa
+from ricky.robot import PCM, Audio, AudioDevice, AudioFrame, Doa
 from ricky.robot.playback import PlaybackClock, wall_clock_ns
 
 logger = get_logger()
@@ -30,7 +30,13 @@ LEAD_IN = 0.15
 
 
 class ReachyAudioDevice(AudioDevice):
-    def __init__(self, mini: ReachyMini, processor: Mapping[str, tuple[int | float, ...]]) -> None:
+    def __init__(
+        self,
+        mini: ReachyMini,
+        processor: Mapping[str, tuple[int | float, ...]],
+        *,
+        vad_channel: int,
+    ) -> None:
         capture_rate = mini.media.get_input_audio_samplerate()
         playback_rate = mini.media.get_output_audio_samplerate()
         if capture_rate <= 0 or playback_rate <= 0:
@@ -40,7 +46,8 @@ class ReachyAudioDevice(AudioDevice):
         self._mini = mini
         self._capture_rate = capture_rate
         self._frame_samples = capture_rate * FRAME_MILLISECONDS // 1000
-        self._pending = np.zeros(0, dtype=np.float32)
+        self._channels = (PROCESSED_CHANNEL, vad_channel)
+        self._pending = self._no_samples()
         self._doa: Doa | None = None
         self._doa_read_at = 0.0
         self._playback = PlaybackClock()
@@ -54,6 +61,7 @@ class ReachyAudioDevice(AudioDevice):
             capture_rate=capture_rate,
             playback_rate=playback_rate,
             frame_samples=self._frame_samples,
+            vad_channel=vad_channel,
         )
 
     async def read_frame(self) -> AudioFrame:
@@ -64,7 +72,9 @@ class ReachyAudioDevice(AudioDevice):
             self._pending[: self._frame_samples],
             self._pending[self._frame_samples :],
         )
-        return AudioFrame(pcm=pcm, sample_rate=self._capture_rate, doa=self._doa)
+        return AudioFrame(
+            pcm=pcm[:, 0], sample_rate=self._capture_rate, doa=self._doa, vad_channel=pcm[:, 1]
+        )
 
     async def discard_backlog(self) -> None:
         await asyncio.to_thread(self._drain)
@@ -105,7 +115,7 @@ class ReachyAudioDevice(AudioDevice):
             sample = self._mini.media.get_audio_sample()
             self._read_doa()
             if sample is not None:
-                self._pending = np.concatenate([self._pending, sample[:, PROCESSED_CHANNEL]])
+                self._pending = np.concatenate([self._pending, sample[:, self._channels]])
                 continue
 
             if not stalled and time.monotonic() - started > _STALL_WARNING_AFTER:
@@ -116,9 +126,12 @@ class ReachyAudioDevice(AudioDevice):
             logger.info("microphone recovered", stalled_for=time.monotonic() - started)
 
     def _drain(self) -> None:
-        self._pending = np.zeros(0, dtype=np.float32)
+        self._pending = self._no_samples()
         while self._mini.media.get_audio_sample() is not None:
             pass
+
+    def _no_samples(self) -> PCM:
+        return np.zeros((0, len(self._channels)), dtype=np.float32)
 
     def _read_doa(self) -> None:
         now = time.monotonic()

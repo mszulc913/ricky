@@ -712,6 +712,7 @@ def test_config_options_lists_every_setting() -> None:
         "audio.input_device",
         "audio.output_device",
         "audio.processor",
+        "audio.vad_channel",
         "web.exa_api_key",
         "web.search_provider",
         "web.fetch_provider",

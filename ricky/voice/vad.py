@@ -51,7 +51,7 @@ class PublishedVAD(VAD):
             ListeningSample(
                 at_ns=time.time_ns(),
                 probability=activity.probability,
-                rms=float(np.sqrt(np.mean(np.square(frame.pcm)))),
+                rms=float(np.sqrt(np.mean(np.square(frame.vad_pcm)))),
                 is_speech=activity.is_speech,
                 threshold=activity.threshold,
                 release_threshold=activity.release_threshold,
@@ -76,8 +76,8 @@ class SileroVAD(VAD):
         self.reset()
 
     async def detect(self, frame: AudioFrame) -> VoiceActivity:
-        probability = await asyncio.to_thread(self._score_frame, frame.pcm)
-        rms = float(np.sqrt(np.mean(np.square(frame.pcm))))
+        probability = await asyncio.to_thread(self._score_frame, frame.vad_pcm)
+        rms = float(np.sqrt(np.mean(np.square(frame.vad_pcm))))
         self._report_level(probability, rms, frame.duration)
         threshold = self._release_threshold if self._was_speech else self._threshold
         is_speech = probability >= threshold

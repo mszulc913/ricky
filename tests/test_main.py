@@ -448,6 +448,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
                 "PP_NLATTENONOFF": [0],
                 "PP_MGSCALE": [4.0, 1.0, 1.0],
             },
+            "vad_channel": 1,
         },
         "web": {
             "exa_api_key": "",

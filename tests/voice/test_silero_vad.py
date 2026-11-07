@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 
@@ -53,6 +55,27 @@ async def test_speech_like_signal_is_speech() -> None:
     ]
 
     assert any(detections)
+
+
+@pytest.mark.parametrize(
+    ("pcm", "vad_channel", "expected"),
+    [
+        (silence, speech_like, True),
+        (speech_like, silence, False),
+    ],
+)
+async def test_the_vad_channel_is_scored_instead_of_the_frame_pcm(
+    pcm: Callable[[], PCM], vad_channel: Callable[[], PCM], expected: bool
+) -> None:
+    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
+    frames = [
+        AudioFrame(pcm=heard, sample_rate=SAMPLE_RATE, vad_channel=detected)
+        for heard, detected in zip(chunks(pcm()), chunks(vad_channel()), strict=False)
+    ]
+
+    detections = [(await vad.detect(frame)).is_speech for frame in frames]
+
+    assert any(detections) is expected
 
 
 async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:

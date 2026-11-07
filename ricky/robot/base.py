@@ -38,6 +38,11 @@ class Doa:
 @dataclass(frozen=True)
 class AudioFrame(Audio):
     doa: Doa | None = None
+    vad_channel: PCM | None = None
+
+    @property
+    def vad_pcm(self) -> PCM:
+        return self.pcm if self.vad_channel is None else self.vad_channel
 
 
 class AudioDevice(ABC):

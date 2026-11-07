@@ -104,8 +104,10 @@ class FakeMini:
 
 
 # ReachyMini connects to a running robot daemon on construction.
-def reachy_audio(mini: FakeMini, processor: Tuning | None = None) -> ReachyAudioDevice:
-    return ReachyAudioDevice(cast("ReachyMini", mini), processor or {})
+def reachy_audio(
+    mini: FakeMini, processor: Tuning | None = None, *, vad_channel: int = 1
+) -> ReachyAudioDevice:
+    return ReachyAudioDevice(cast("ReachyMini", mini), processor or {}, vad_channel=vad_channel)
 
 
 async def elapsed(waiting: Awaitable[None]) -> float:
@@ -265,14 +267,20 @@ async def test_a_rejected_tuning_still_opens_the_microphone() -> None:
     assert np.array_equal(pcm, frame[:, 0])
 
 
-async def test_frames_carry_the_first_channel() -> None:
+@pytest.mark.parametrize("vad_channel", [0, 1])
+async def test_frames_carry_the_first_channel_and_the_chosen_channel_for_vad(
+    vad_channel: int,
+) -> None:
     mini = FakeMini(samples=[])
-    device = reachy_audio(mini)
+    device = reachy_audio(mini, vad_channel=vad_channel)
     frame_samples = CAPTURE_RATE * FRAME_MILLISECONDS // 1000
-    first = np.full(frame_samples, 0.1, dtype=np.float32)
-    second = np.full(frame_samples, 0.9, dtype=np.float32)
-    mini.media.feed(np.column_stack([first, second]))
+    channels = [
+        np.full(frame_samples, 0.1, dtype=np.float32),
+        np.full(frame_samples, 0.9, dtype=np.float32),
+    ]
+    mini.media.feed(np.column_stack(channels))
 
-    pcm = (await device.read_frame()).pcm
+    frame = await device.read_frame()
 
-    assert np.array_equal(pcm, first)
+    assert np.array_equal(frame.pcm, channels[0])
+    assert np.array_equal(frame.vad_pcm, channels[vad_channel])

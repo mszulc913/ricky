@@ -11,8 +11,10 @@ start downloads into `~/.cache/ricky`. It scores each frame and uses two thresho
 starts when the score reaches `stt.vad_threshold` and ends only when it
 drops below `stt.vad_release_threshold`. Soft syllables in the middle
 of a sentence score between the two, so they do not split the utterance. An utterance
-ends after `stt.silence_seconds` of frames that are not speech. Run `ricky config` for
-the value of each setting.
+ends after `stt.silence_seconds` of frames that are not speech. On the Reachy Mini, the
+VAD listens to the microphone channel `audio.vad_channel`. Speech-to-text and the wake
+word always hear channel 0, the beam that the microphone array cleans of noise.
+Run `ricky config` for the value of each setting.
 
 ## Conversation states
 

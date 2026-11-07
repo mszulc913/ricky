@@ -2,7 +2,7 @@ import asyncio
 import itertools
 import math
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -14,7 +14,7 @@ import numpy as np
 import soundfile
 from reachy_mini import ReachyMini
 
-from ricky.config import ConfigStore, ConfigView, SttConfig
+from ricky.config import AudioConfig, ConfigStore, ConfigView, SttConfig
 from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
@@ -60,7 +60,7 @@ async def record_wake_clips(
     console.say("Starting the microphone...")
     tally: Counter[Label] = Counter()
     try:
-        async with _open_microphone(config_store.current.audio.processor) as audio:
+        async with _open_microphone(config_store.current.audio) as audio:
             recorder = UtteranceRecorder(
                 audio,
                 partial(
@@ -171,11 +171,9 @@ async def _record_session(
 
 
 @asynccontextmanager
-async def _open_microphone(
-    processor: Mapping[str, tuple[int | float, ...]],
-) -> AsyncIterator[AudioDevice]:
+async def _open_microphone(config: AudioConfig) -> AsyncIterator[AudioDevice]:
     with ReachyMini() as mini:
-        audio = ReachyAudioDevice(mini, processor)
+        audio = ReachyAudioDevice(mini, config.processor, vad_channel=config.vad_channel)
         try:
             yield audio
         finally:
