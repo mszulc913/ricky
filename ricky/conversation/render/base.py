@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from typing import ClassVar, override
 
+from ricky.failures import Failures, RendererFailed
 from ricky.llm.types import TurnEvent, TurnProgress
 from ricky.logging import get_logger
 
@@ -32,10 +33,12 @@ class BroadcastRenderer(Renderer):
     def __init__(
         self,
         renderers: Sequence[Renderer],
+        failures: Failures,
         *,
         queue_size: int = _QUEUE_SIZE,
     ) -> None:
         self._renderers = renderers
+        self._failures = failures
         self._queue_size = queue_size
 
     @override
@@ -45,21 +48,29 @@ class BroadcastRenderer(Renderer):
         queues = [asyncio.Queue[TurnEvent](maxsize=self._queue_size) for _ in self._renderers]
         async with asyncio.TaskGroup() as tg:
             for renderer, queue in zip(self._renderers, queues, strict=True):
-                tg.create_task(_render(renderer, TurnOutput(_stream(queue), turn.progress), queue))
+                tg.create_task(
+                    _render(
+                        renderer,
+                        TurnOutput(_stream(queue), turn.progress),
+                        queue,
+                        self._failures,
+                    )
+                )
             tg.create_task(_broadcast(turn, queues))
 
 
-async def _render(renderer: Renderer, turn: TurnOutput, queue: asyncio.Queue[TurnEvent]) -> None:
+async def _render(
+    renderer: Renderer,
+    turn: TurnOutput,
+    queue: asyncio.Queue[TurnEvent],
+    failures: Failures,
+) -> None:
     try:
         await renderer.render(turn)
-    except Exception as error:
+    except Exception:
         # a dead motor or a TTS outage must not silence the other surfaces
-        logger.exception(
-            "renderer failed",
-            renderer=type(renderer).__name__,
-            notice=f"Your last response was not fully delivered, your {renderer.surface} failed: "
-            f"{error}",
-        )
+        logger.exception("renderer failed", renderer=type(renderer).__name__)
+        failures.report(RendererFailed(renderer.surface))
     finally:
         # a renderer that stops consuming would otherwise block the broadcast on a full
         # queue forever, hanging the group

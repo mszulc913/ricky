@@ -13,6 +13,7 @@ from ricky.conversation.render import (
     Renderer,
     SpeechRenderer,
 )
+from ricky.failures import Failures
 from ricky.input import Input, TextInput, VoiceInput
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.search import SearchEngine
@@ -92,6 +93,7 @@ def build_assistant(
     voice_io: VoiceIO | None,
     tasks: BackgroundTasks,
     inbox: Inbox,
+    failures: Failures,
     lines: AsyncIterable[str] | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Assistant:
@@ -143,14 +145,16 @@ def build_assistant(
     conversation = Conversation(
         agent,
         context,
-        _build_renderer(motion, voice_io, config_store.tts),
+        _build_renderer(motion, voice_io, config_store.tts, failures),
         motion,
         config=config_store.conversation,
         summarizer=summarizer,
         inbox=inbox,
+        failures=failures,
     )
     return Assistant(
-        conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)
+        conversation,
+        _build_inputs(conversation, motion, voice_io, lines, config_store, failures),
     )
 
 
@@ -158,11 +162,12 @@ def _build_renderer(
     motion: MotionDevice,
     voice_io: VoiceIO | None,
     config: ConfigView[TtsConfig],
+    failures: Failures,
 ) -> Renderer:
     speech = []
     if voice_io is not None:
         speech.append(SpeechRenderer(voice_io.tts, voice_io.audio, config, motion))
-    return BroadcastRenderer([*speech, MotionRenderer(motion)])
+    return BroadcastRenderer([*speech, MotionRenderer(motion)], failures)
 
 
 def _build_inputs(
@@ -171,6 +176,7 @@ def _build_inputs(
     voice_io: VoiceIO | None,
     lines: AsyncIterable[str] | None,
     config_store: ConfigStore,
+    failures: Failures,
 ) -> Sequence[Input]:
     inputs: list[Input] = []
     if voice_io is not None:
@@ -184,6 +190,7 @@ def _build_inputs(
                 wake_detector=voice_io.wake_detector,
                 wake_phrases=WakePhrases.from_config(config_store.current.wake),
                 config=config_store.stt,
+                failures=failures,
             )
         )
     if lines is not None:

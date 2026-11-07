@@ -16,6 +16,7 @@ from ricky.config import ConfigStore, ConversationConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import Renderer, TurnOutput
+from ricky.failures import ResponseFailed, ResponseTeardownFailed, SessionCloseFailed
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext, ClosedSession
@@ -33,7 +34,7 @@ from ricky.llm.types import (
 )
 from ricky.llm.urls import UrlAllowlist
 from ricky.robot import Activity
-from tests.fakes import FakeCompletion, FakeMotionDevice
+from tests.fakes import FakeCompletion, FakeFailures, FakeMotionDevice
 from tests.helpers import (
     TIMEZONE,
     RecordedTelemetry,
@@ -184,6 +185,15 @@ class SlowClosingContext(AgentContext):
         return await super().close_session()
 
 
+class FailingClosingContext(AgentContext):
+    def __init__(self) -> None:
+        super().__init__(sections=(), urls=UrlAllowlist())
+
+    @override
+    async def close_session(self) -> ClosedSession | None:
+        raise OSError("disk full")
+
+
 @dataclass
 class Harness:
     conversation: Conversation
@@ -194,6 +204,7 @@ class Harness:
     config_store: ConfigStore
     summarizer: RecordingSummarizer
     inbox: Inbox
+    failures: FakeFailures
 
 
 def build(
@@ -214,6 +225,7 @@ def build(
     )
     summarizer = RecordingSummarizer()
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    failures = FakeFailures()
     conversation = Conversation(
         agent,
         context,
@@ -222,8 +234,11 @@ def build(
         config=config_store.conversation,
         summarizer=summarizer,
         inbox=inbox,
+        failures=failures,
     )
-    return Harness(conversation, agent, context, renderer, motion, config_store, summarizer, inbox)
+    return Harness(
+        conversation, agent, context, renderer, motion, config_store, summarizer, inbox, failures
+    )
 
 
 async def test_new_conversation_is_idle() -> None:
@@ -515,6 +530,21 @@ async def test_an_expired_session_is_idle_before_it_finishes_closing() -> None:
     await harness.conversation.aclose()
 
 
+async def test_a_session_that_fails_to_close_is_reported_and_still_sleeps() -> None:
+    harness = build(context=FailingClosingContext(), timeout=10 * TIMEOUT)
+    harness.conversation.wake()
+
+    with capture_logs() as logs:
+        await harness.conversation.sleep()
+
+    assert logged_errors(logs) == ["closing the session failed"]
+    assert harness.failures.reported == [SessionCloseFailed()]
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+
+    await harness.conversation.aclose()
+
+
 async def test_a_submission_while_the_session_closes_wakes_a_new_one() -> None:
     context = SlowClosingContext()
     harness = build(context=context, timeout=10 * TIMEOUT)
@@ -744,6 +774,7 @@ async def test_a_turn_cut_off_at_expiry_is_summarized_with_what_it_said(tmp_path
         ).conversation,
         summarizer=summarizer,
         inbox=Inbox(TIMEZONE),
+        failures=FakeFailures(),
     )
 
     conversation.submit("will it rain?")
@@ -789,6 +820,7 @@ async def test_an_utterance_cutting_off_a_turn_keeps_it_only_if_it_was_delivered
         config=build_config_store().conversation,
         summarizer=RecordingSummarizer(),
         inbox=Inbox(TIMEZONE),
+        failures=FakeFailures(),
     )
 
     conversation.submit("it is a model router")
@@ -856,10 +888,8 @@ async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
     harness.conversation.submit("again")
     await until(lambda: len(harness.renderer.rendered) == 2)
 
-    assert harness.agent.texts == [
-        "hello",
-        f"{notice('Your last response failed: render failed')}\nagain",
-    ]
+    assert harness.agent.texts == ["hello", "again"]
+    assert harness.failures.reported == [ResponseFailed(None)]
 
     await harness.conversation.aclose()
 
@@ -873,7 +903,9 @@ async def test_render_failure_keeps_session_alive(failure: Exception) -> None:
         ),
     ],
 )
-async def test_a_refused_request_is_logged_as_its_message_alone(failure: Exception) -> None:
+async def test_a_refused_request_is_logged_and_reported_as_its_message_alone(
+    failure: Exception,
+) -> None:
     harness = build()
     harness.renderer.failure = failure
 
@@ -888,6 +920,9 @@ async def test_a_refused_request_is_logged_as_its_message_alone(failure: Excepti
             "error": "OpenRouterCompletion request failed: status 400",
         }
     ]
+    assert harness.failures.reported == [
+        ResponseFailed("OpenRouterCompletion request failed: status 400")
+    ]
 
     await harness.conversation.aclose()
 
@@ -900,25 +935,6 @@ async def test_a_notice_left_while_idle_reaches_the_next_turn_before_the_request
     await harness.conversation.wait_until_responded()
 
     assert harness.agent.texts == [f"{notice('A motion command failed')}\nhello"]
-
-    await harness.conversation.aclose()
-
-
-async def test_a_failed_response_leaves_a_notice_for_the_next_turn() -> None:
-    harness = build()
-    harness.renderer.failure = CompletionError("OpenRouterCompletion request failed: status 400")
-    harness.conversation.submit("hello")
-    await harness.conversation.wait_until_responded()
-    harness.renderer.failure = None
-
-    harness.conversation.submit("again")
-    await harness.conversation.wait_until_responded()
-
-    assert harness.agent.texts == [
-        "hello",
-        notice("Your last response failed: OpenRouterCompletion request failed: status 400")
-        + "\nagain",
-    ]
 
     await harness.conversation.aclose()
 
@@ -958,10 +974,12 @@ async def test_interrupt_during_render_failure_is_contained() -> None:
     harness.conversation.interrupt()
 
     await until(lambda: len(harness.renderer.cancelled) == 1)
-
-    assert harness.conversation.state is ConversationState.LISTENING
+    state = harness.conversation.state
     # the mixed CancelledError/failure group must not escape through the drain task
     await harness.conversation.aclose()
+
+    assert state is ConversationState.LISTENING
+    assert harness.failures.reported == [ResponseTeardownFailed()]
 
 
 async def test_waiting_until_responded_waits_for_the_response_in_flight() -> None:
@@ -1100,6 +1118,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
         config=build_config_store().conversation,
         summarizer=RecordingSummarizer(),
         inbox=Inbox(TIMEZONE),
+        failures=FakeFailures(),
     )
 
     conversation.submit("hello")

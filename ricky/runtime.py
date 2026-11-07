@@ -3,10 +3,11 @@ import signal
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager, suppress
 
-from ricky.alerts import Alerts, sounding_logged_errors
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import ConfigError, ConfigStore, check_config, listening_socket_path
-from ricky.conversation.inbox import Inbox, noticing_logged_failures
+from ricky.conversation.inbox import Inbox
+from ricky.failures import Failures
+from ricky.failures.reporter import FailureReporter
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
 from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
@@ -18,6 +19,7 @@ from ricky.logging import get_logger
 from ricky.recordings import Recorder
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.sounds import Sound, Sounds
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
 from ricky.voice.stt import SpeechToText
@@ -38,7 +40,7 @@ async def serve(
     *,
     config_store: ConfigStore,
     audio: Callable[[], AudioDevice] | None,
-    motion: Callable[[], MotionDevice],
+    motion: Callable[[Failures], MotionDevice],
     lines: Callable[[], AsyncIterable[str]] | None = None,
     stopped: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
@@ -46,11 +48,10 @@ async def serve(
     async with AsyncExitStack() as stack:
         stack.enter_context(telemetry(config_store.current.telemetry))
         inbox = Inbox(config_store.timezone)
-        stack.enter_context(noticing_logged_failures(inbox))
-        motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
-        alerts = Alerts(audio_device, config_store.alerts)
-        stack.enter_context(sounding_logged_errors(alerts))
+        sounds = Sounds(audio_device, config_store.alerts)
+        failures = FailureReporter(sounds, inbox)
+        motion_device = stack.enter_context(motion(failures))
         completion = await stack.enter_async_context(_build_completion(config_store))
         tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
@@ -60,18 +61,19 @@ async def serve(
             fetch=_build_fetch(config_store),
             motion=motion_device,
             search=_build_search(config_store),
-            voice_io=await _build_voice_io(stack, config_store, audio_device),
+            voice_io=await _build_voice_io(stack, config_store, audio_device, failures),
             lines=None if lines is None else lines(),
             tasks=tasks,
             inbox=inbox,
+            failures=failures,
         )
-        alerts.online()
+        sounds.play(Sound.ONLINE)
         stack.enter_context(_control_signals(assistant))
         stop_event = asyncio.Event()
         stack.enter_context(_stop_signals(stop_event))
         await _run(assistant, stop_event, stopped)
         # an exception above skips the farewell: only a planned stop says goodbye
-        alerts.offline()
+        sounds.play(Sound.OFFLINE)
         if audio_device is not None:
             await audio_device.wait_until_drained()
 
@@ -140,7 +142,10 @@ def _stop_signals(stop_event: asyncio.Event) -> Iterator[None]:
 
 
 async def _build_voice_io(
-    stack: AsyncExitStack, config_store: ConfigStore, audio: AudioDevice | None
+    stack: AsyncExitStack,
+    config_store: ConfigStore,
+    audio: AudioDevice | None,
+    failures: Failures,
 ) -> VoiceIO | None:
     if audio is None:
         return None
@@ -159,6 +164,7 @@ async def _build_voice_io(
             stt,
             features=FeatureModels.download,
             recorder=recorder,
+            failures=failures,
         ),
     )
 

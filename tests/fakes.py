@@ -10,6 +10,7 @@ import numpy as np
 from opentelemetry import trace
 
 from ricky.conversation import Conversation, ConversationState
+from ricky.failures import Failure
 from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
@@ -321,6 +322,14 @@ class FakeCompletion(Completion):
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+class FakeFailures:
+    def __init__(self) -> None:
+        self.reported: list[Failure] = []
+
+    def report(self, failure: Failure) -> None:
+        self.reported.append(failure)
 
 
 @dataclass(frozen=True)

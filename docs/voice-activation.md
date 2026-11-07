@@ -71,7 +71,7 @@ selects it:
   `OpenWakeWordDetector`, but does not wake when the model fires. When the utterance
   closes, it sends the utterance to the speech-to-text model and matches `wake.phrases`,
   like `TranscriptWakeDetector`. The utterance does not go into the Recordings tab. A
-  failed transcription sounds the error alert. A transcript without a phrase is a false
+  failed transcription plays the error sound. A transcript without a phrase is a false
   wake. The detector keeps only the audio of the peak model score: the last 2 s that the
   model scored, not the full utterance. It sends this audio to the speech-to-text model.
   Then it logs the result with the utterance transcript and the score, and `Recorder`

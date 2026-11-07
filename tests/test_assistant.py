@@ -9,10 +9,12 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
+from structlog.testing import capture_logs
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import AlertsConfig, Config, ConfigError, TtsConfig, open_config_store
 from ricky.conversation.inbox import Inbox
+from ricky.failures import Failures, MotionAnimationFailed
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
@@ -33,6 +35,7 @@ from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FakeAudioDevice,
     FakeCompletion,
+    FakeFailures,
     FakeMotionDevice,
     FakePageFetcher,
     FakeSearchEngine,
@@ -152,6 +155,7 @@ def build(
         ),
         lines=None if lines is None else stream(lines),
         inbox=Inbox(TIMEZONE),
+        failures=FakeFailures(),
         now=lambda: NOW,
     )
     return SpokenHarness(assistant, completion, motion, audio, stt, fake_tts)
@@ -181,6 +185,7 @@ def build_typed(
         voice_io=None,
         lines=stream(lines),
         inbox=Inbox(TIMEZONE),
+        failures=FakeFailures(),
         now=lambda: NOW,
     )
     return Harness(assistant, completion, motion)
@@ -215,8 +220,12 @@ def exploding_audio() -> FakeAudioDevice:
     raise RuntimeError("no microphone")
 
 
-def unopened_motion() -> FakeMotionDevice:
-    raise AssertionError("the config must be checked before a device is opened")
+def exploding_motion(_failures: Failures) -> FakeMotionDevice:
+    raise RuntimeError("no motors")
+
+
+def unopened_motion(_failures: Failures) -> FakeMotionDevice:
+    raise AssertionError("the motion device must not be opened")
 
 
 async def test_serve_closes_owned_devices() -> None:
@@ -226,7 +235,7 @@ async def test_serve_closes_owned_devices() -> None:
     await serve(
         config_store=build_config_store(),
         audio=lambda: audio,
-        motion=lambda: motion,
+        motion=lambda _failures: motion,
         stopped=stopped,
     )
 
@@ -240,12 +249,38 @@ async def test_serve_sounds_the_start_and_the_stop() -> None:
     await serve(
         config_store=build_config_store(),
         audio=lambda: audio,
-        motion=FakeMotionDevice,
+        motion=lambda _failures: FakeMotionDevice(),
         stopped=stopped,
     )
 
     assert len(audio.played) == 2
     assert not np.array_equal(audio.played[0], audio.played[1])
+
+
+async def test_serve_sounds_a_failure_reported_by_the_motion_device() -> None:
+    reporters: list[Failures] = []
+
+    def motion(failures: Failures) -> FakeMotionDevice:
+        reporters.append(failures)
+        return FakeMotionDevice()
+
+    async def failed_then_stopped() -> None:
+        reporters[0].report(MotionAnimationFailed())
+        await asyncio.sleep(0)
+
+    with capture_logs() as logs:
+        await serve(
+            config_store=build_config_store(),
+            audio=FakeAudioDevice,
+            motion=motion,
+            stopped=failed_then_stopped,
+        )
+
+    assert [log["sound"] for log in logs if log["event"] == "sound played"] == [
+        "online",
+        "error",
+        "offline",
+    ]
 
 
 async def test_serve_stays_silent_when_the_sounds_are_disabled() -> None:
@@ -254,7 +289,7 @@ async def test_serve_stays_silent_when_the_sounds_are_disabled() -> None:
     await serve(
         config_store=build_config_store(alerts=AlertsConfig(enabled=False)),
         audio=lambda: audio,
-        motion=FakeMotionDevice,
+        motion=lambda _failures: FakeMotionDevice(),
         stopped=stopped,
     )
 
@@ -268,7 +303,7 @@ async def test_serve_does_not_say_goodbye_when_the_assistant_fails() -> None:
         await serve(
             config_store=build_config_store(),
             audio=lambda: audio,
-            motion=FakeMotionDevice,
+            motion=lambda _failures: FakeMotionDevice(),
             lines=exploding_lines,
         )
 
@@ -283,7 +318,7 @@ async def test_serve_closes_devices_and_reraises_when_the_assistant_fails() -> N
         await serve(
             config_store=build_config_store(),
             audio=lambda: audio,
-            motion=lambda: motion,
+            motion=lambda _failures: motion,
             lines=exploding_lines,
         )
 
@@ -295,22 +330,31 @@ async def test_serve_closes_owned_devices_when_the_assistant_cannot_be_built() -
     motion = FakeMotionDevice()
 
     with pytest.raises(ValueError, match="no way to be talked to"):
-        await serve(config_store=build_config_store(), audio=None, motion=lambda: motion)
+        await serve(config_store=build_config_store(), audio=None, motion=lambda _failures: motion)
 
     assert motion.closed
 
 
-async def test_serve_closes_the_motion_device_when_the_audio_device_cannot_open() -> None:
-    motion = FakeMotionDevice()
-
+async def test_serve_does_not_open_the_motion_device_when_the_audio_device_cannot_open() -> None:
     with pytest.raises(RuntimeError, match="no microphone"):
         await serve(
             config_store=build_config_store(),
             audio=exploding_audio,
-            motion=lambda: motion,
+            motion=unopened_motion,
         )
 
-    assert motion.closed
+
+async def test_serve_closes_the_audio_device_when_the_motion_device_cannot_open() -> None:
+    audio = FakeAudioDevice()
+
+    with pytest.raises(RuntimeError, match="no motors"):
+        await serve(
+            config_store=build_config_store(),
+            audio=lambda: audio,
+            motion=exploding_motion,
+        )
+
+    assert audio.closed
 
 
 async def test_serve_refuses_an_unconfigured_setup_before_opening_a_device() -> None:

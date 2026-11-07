@@ -7,6 +7,7 @@ from opentelemetry.trace import Span, SpanKind
 
 from ricky.config import ConfigView, SttConfig
 from ricky.conversation import Conversation, ConversationState
+from ricky.failures import Failures, TranscriptionFailed
 from ricky.input.base import Input
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, Doa, MotionDevice
@@ -33,6 +34,7 @@ class VoiceInput(Input):
         wake_detector: WakeDetector,
         wake_phrases: WakePhrases,
         config: ConfigView[SttConfig],
+        failures: Failures,
     ) -> None:
         self._audio = audio
         self._vad = vad
@@ -42,6 +44,7 @@ class VoiceInput(Input):
         self._wake_detector = wake_detector
         self._wake_phrases = wake_phrases
         self._config = config
+        self._failures = failures
         self._segmenter = Segmenter(config)
         self._recording: _Recording | None = None
         self._was_listening_for_wake = False
@@ -112,12 +115,9 @@ class VoiceInput(Input):
                     return
                 try:
                     transcript = await self._stt.transcribe(utterance.frames)
-                except TranscriptionError as error:
-                    logger.exception(
-                        "transcription failed",
-                        notice="Speech recognition failed; you did not hear what the user said: "
-                        f"{error}",
-                    )
+                except TranscriptionError:
+                    logger.exception("transcription failed")
+                    self._failures.report(TranscriptionFailed())
                     return
                 if not transcript:
                     return

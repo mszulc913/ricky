@@ -1,7 +1,6 @@
-import logging
 from datetime import UTC, datetime
 
-from ricky.conversation.inbox import Inbox, noticing_logged_failures
+from ricky.conversation.inbox import Inbox
 from ricky.llm.types import IncomingMessage, Message, Text
 from tests.helpers import TIMEZONE
 
@@ -131,29 +130,3 @@ def test_clearing_drops_inputs_notices_and_takes() -> None:
 
     assert inbox.take() is None
     assert inbox.taken_text == ""
-
-
-def test_a_failure_logged_with_a_notice_reaches_the_inbox() -> None:
-    inbox = Inbox(TIMEZONE, now=lambda: NOW)
-
-    with noticing_logged_failures(inbox):
-        logging.getLogger("ricky.robot").error(
-            "motion command failed", extra={"notice": "Your body failed."}
-        )
-        logging.getLogger("ricky.robot").error("motion command failed")
-        logging.getLogger("websockets").error("failed", extra={"notice": "Not ours."})
-
-    assert inbox.take() == IncomingMessage(
-        user_message('<system-notice at="2026-11-05 14:02">Your body failed.</system-notice>'),
-        session_name=None,
-    )
-
-
-def test_a_notice_logged_after_the_scope_is_dropped() -> None:
-    inbox = Inbox(TIMEZONE, now=lambda: NOW)
-    with noticing_logged_failures(inbox):
-        pass
-
-    logging.getLogger("ricky.robot").error("failed", extra={"notice": "Your body failed."})
-
-    assert inbox.take() is None

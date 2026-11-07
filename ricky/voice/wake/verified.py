@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import NamedTuple
 
+from ricky.failures import Failures, WakeVerificationFailed
 from ricky.logging import get_logger
 from ricky.recordings import Recorder
 from ricky.robot import SAMPLE_RATE, AudioFrame
@@ -27,11 +28,13 @@ class VerifiedWakeDetector(WakeDetector):
         phrases: WakePhrases,
         *,
         recorder: Recorder,
+        failures: Failures,
     ) -> None:
         self._detector = detector
         self._stt = stt
         self._phrases = phrases
         self._recorder = recorder
+        self._failures = failures
         self._peak: _Peak | None = None
 
     async def detect(self, heard: HeardFrame, utterance: Utterance | None) -> Wake | None:
@@ -47,6 +50,7 @@ class VerifiedWakeDetector(WakeDetector):
             transcript = await self._stt.transcribe(utterance.frames)
         except TranscriptionError:
             logger.exception("transcription failed")
+            self._failures.report(WakeVerificationFailed())
             return None
         wake = self._phrases.wake(transcript)
         if wake is None:

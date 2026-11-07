@@ -10,6 +10,7 @@ from opentelemetry.context import Context, get_current
 from reachy_mini import ReachyMini
 from reachy_mini.motion.recorded_move import RecordedMoves
 
+from ricky.failures import Failures, MotionAnimationFailed, MotionCommandFailed
 from ricky.logging import get_logger
 from ricky.robot import Activity, Doa, MotionDevice
 from ricky.robot.reachy.animation import Animation
@@ -85,9 +86,12 @@ class _QueuedCommand:
 
 
 class ReachyMotionDevice(MotionDevice):
-    def __init__(self, mini: ReachyMini, libraries: Sequence[RecordedMoves]) -> None:
+    def __init__(
+        self, mini: ReachyMini, libraries: Sequence[RecordedMoves], failures: Failures
+    ) -> None:
         super().__init__()
         self._mini = mini
+        self._failures = failures
         self._libraries = {move: library for library in libraries for move in library.list_moves()}
         logger.info("registered moves", moves=len(self._libraries))
 
@@ -103,8 +107,10 @@ class ReachyMotionDevice(MotionDevice):
         self._worker.start()
 
     @classmethod
-    def for_robot(cls, mini: ReachyMini) -> Self:
-        return cls(mini, [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)])
+    def for_robot(cls, mini: ReachyMini, failures: Failures) -> Self:
+        return cls(
+            mini, [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)], failures
+        )
 
     @property
     def moves(self) -> Sequence[str]:
@@ -163,10 +169,8 @@ class ReachyMotionDevice(MotionDevice):
         except Exception:
             if not self._animation_failing:
                 self._animation_failing = True
-                logger.exception(
-                    "motion animation failed",
-                    notice="Your idle motion animation failed.",
-                )
+                logger.exception("motion animation failed")
+                self._failures.report(MotionAnimationFailed())
             return
         if self._animation_failing:
             self._animation_failing = False
@@ -191,11 +195,8 @@ class ReachyMotionDevice(MotionDevice):
                 self._handle_command(command)
             except Exception as error:
                 fail_span(span, error)
-                logger.exception(
-                    "motion command failed",
-                    command=command,
-                    notice=f"Your body failed while {command.action}: {error}",
-                )
+                logger.exception("motion command failed", command=command)
+                self._failures.report(MotionCommandFailed(command.action))
 
     def _handle_command(self, command: _Command) -> None:
         match command:

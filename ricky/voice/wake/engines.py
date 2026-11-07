@@ -2,6 +2,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ricky.config import WakeConfig
+from ricky.failures import Failures
 from ricky.recordings import Recorder
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
@@ -19,6 +20,7 @@ def build_wake_detector(
     features: Callable[[], FeatureModels],
     *,
     recorder: Recorder,
+    failures: Failures,
 ) -> WakeDetector:
     match config.engine:
         case "transcript":
@@ -33,6 +35,7 @@ def build_wake_detector(
                 stt,
                 WakePhrases.from_config(config),
                 recorder=recorder,
+                failures=failures,
             )
 
 

@@ -39,7 +39,7 @@ Do not commit your changes.
 - Do not extract helpers for trivial transformations or single expressions; inline them at the call site. Extract only when the function names a meaningful concept, hides real complexity, or can refuse.
 - Keep related things together: similar items sit next to each other and every row in the block follows the same shape, so adding one more does not add cognitive load. A trailing comma forces one item per line; if ruff would still reformat only some rows of a uniform block (e.g., wrap long lines inconsistently), suppress it with `# fmt: off`.
 - Get loggers from `ricky.logging`: `logger = get_logger()` at module level, never `structlog.get_logger()` directly. Pass context as keyword arguments rather than interpolating it into the message.
-- `logger.error`/`logger.exception` means a failure the user notices: it plays the error sound. Log failures that the code recovers from with `logger.warning(..., exc_info=True)`.
+- Report a failure that the user notices with `failures.report(...)` and a type from `ricky.failures`. The report plays the error sound and, when `notice_for` gives one, leaves a notice for the model. A new failure type goes into the `Failure` union and into `notice_for`. 
 - Do not duct-tape. If something needs refactoring, say so rather than threading a special case through the call chain to make the current task pass.
 
 ### Tests

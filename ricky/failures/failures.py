@@ -1,0 +1,78 @@
+from dataclasses import dataclass
+from typing import Protocol, assert_never
+
+
+@dataclass(frozen=True)
+class MotionCommandFailed:
+    action: str
+
+
+@dataclass(frozen=True)
+class MotionAnimationFailed:
+    pass
+
+
+@dataclass(frozen=True)
+class RendererFailed:
+    surface: str
+
+
+@dataclass(frozen=True)
+class TranscriptionFailed:
+    pass
+
+
+@dataclass(frozen=True)
+class WakeVerificationFailed:
+    pass
+
+
+@dataclass(frozen=True)
+class ResponseFailed:
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class ResponseTeardownFailed:
+    pass
+
+
+@dataclass(frozen=True)
+class SessionCloseFailed:
+    pass
+
+
+type Failure = (
+    MotionCommandFailed
+    | MotionAnimationFailed
+    | RendererFailed
+    | TranscriptionFailed
+    | WakeVerificationFailed
+    | ResponseFailed
+    | ResponseTeardownFailed
+    | SessionCloseFailed
+)
+
+
+class Failures(Protocol):
+    def report(self, failure: Failure) -> None: ...
+
+
+def notice_for(failure: Failure) -> str | None:
+    match failure:
+        case MotionCommandFailed(action=action):
+            return f"Your body failed while {action}."
+        case MotionAnimationFailed():
+            return "Your idle motion animation failed."
+        case RendererFailed(surface=surface):
+            return f"Your last response was not fully delivered, your {surface} failed."
+        case TranscriptionFailed():
+            return "Speech recognition failed; you did not hear what the user said."
+        case ResponseFailed(reason=None):
+            return "Your last response failed."
+        case ResponseFailed(reason=reason):
+            return f"Your last response failed: {reason}"
+        case WakeVerificationFailed() | ResponseTeardownFailed() | SessionCloseFailed():
+            return None
+        case _:
+            assert_never(failure)

@@ -12,6 +12,7 @@ from structlog.testing import capture_logs
 
 from ricky.config import RecordingsConfig, SttConfig
 from ricky.conversation import ConversationState
+from ricky.failures import TranscriptionFailed
 from ricky.input import VoiceInput
 from ricky.recordings import Recorder, Recording, RecordingStore
 from ricky.robot import AudioFrame, Doa
@@ -26,6 +27,7 @@ from tests.fakes import (
     FRAME_SECONDS,
     FakeAudioDevice,
     FakeConversation,
+    FakeFailures,
     FakeMotionDevice,
     FakeSpeechToText,
     FakeVoiceActivityDetector,
@@ -69,6 +71,7 @@ class Harness:
     stt: FakeSpeechToText
     conversation: FakeConversation
     motion: FakeMotionDevice
+    failures: FakeFailures
 
 
 def build(
@@ -89,6 +92,7 @@ def build(
     stt = FakeSpeechToText(transcripts) if stt is None else stt
     conversation = FakeConversation(state) if conversation is None else conversation
     motion = FakeMotionDevice() if motion is None else motion
+    failures = FakeFailures()
     config_store = build_config_store(
         stt=SttConfig(
             preroll_seconds=preroll,
@@ -108,8 +112,9 @@ def build(
         wake_detector=wake_detector,
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
+        failures=failures,
     )
-    return Harness(voice, audio, stt, conversation, motion)
+    return Harness(voice, audio, stt, conversation, motion, failures)
 
 
 class GatedAudio(FakeAudioDevice):
@@ -218,7 +223,7 @@ async def test_an_empty_transcript_submits_nothing() -> None:
     assert logged_errors(logs) == []
 
 
-async def test_a_failed_transcription_in_a_session_logs_an_error_with_a_notice() -> None:
+async def test_a_failed_transcription_in_a_session_logs_an_error_and_is_reported() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("status 429: rate limited")],
@@ -230,9 +235,7 @@ async def test_a_failed_transcription_in_a_session_logs_an_error_with_a_notice()
 
     assert harness.conversation.interactions == Interactions(keep_alives=2)
     assert logged_errors(logs) == ["transcription failed"]
-    assert [log["notice"] for log in logs if "notice" in log] == [
-        "Speech recognition failed; you did not hear what the user said: status 429: rate limited"
-    ]
+    assert harness.failures.reported == [TranscriptionFailed()]
 
 
 async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -> None:
@@ -452,6 +455,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
+        failures=FakeFailures(),
     )
     task = asyncio.create_task(voice.run())
     try:
@@ -483,6 +487,7 @@ async def test_a_failed_idle_transcription_is_dropped_quietly_and_listening_cont
     ]
     assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
     assert logged_errors(logs) == []
+    assert harness.failures.reported == []
 
 
 async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it() -> None:
@@ -532,7 +537,7 @@ async def test_a_pause_after_a_heard_wake_word_does_not_submit_the_wake_word() -
     )
 
 
-async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_logs_an_error() -> None:
+async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_is_reported() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("stt is down")],
@@ -544,6 +549,7 @@ async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_logs_an_e
 
     assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
     assert logged_errors(logs) == ["transcription failed"]
+    assert harness.failures.reported == [TranscriptionFailed()]
 
 
 async def test_idle_speech_without_a_heard_wake_word_is_not_transcribed() -> None:
@@ -736,6 +742,7 @@ async def test_a_recording_shares_the_trace_of_its_submission(
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
         config=config_store.stt,
+        failures=FakeFailures(),
     )
 
     async with recorder:
@@ -772,9 +779,11 @@ async def test_the_verified_engine_submits_the_whole_transcript_when_the_utteran
                     stt,
                     WakePhrases(PHRASES, min_remainder_len=2),
                     recorder=recorder,
+                    failures=FakeFailures(),
                 ),
                 wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
                 config=config_store.stt,
+                failures=FakeFailures(),
             )
             await run_until(voice, lambda: len(conversation.submissions) == 1)
 

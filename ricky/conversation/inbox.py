@@ -1,7 +1,5 @@
-import logging
 import threading
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -89,33 +87,11 @@ class Inbox:
         self._taken = []
 
 
-@contextmanager
-def noticing_logged_failures(inbox: Inbox) -> Iterator[None]:
-    handler = _NoticeHandler(inbox)
-    package_logger = logging.getLogger("ricky")
-    package_logger.addHandler(handler)
-    try:
-        yield
-    finally:
-        package_logger.removeHandler(handler)
-
-
 @dataclass(frozen=True)
 class _Taken:
     notices: list[SystemNotice]
     user_inputs: list[UserInput]
     message: Message
-
-
-class _NoticeHandler(logging.Handler):
-    def __init__(self, inbox: Inbox) -> None:
-        super().__init__()
-        self._inbox = inbox
-
-    def emit(self, record: logging.LogRecord) -> None:
-        notice = getattr(record, "notice", None)
-        if isinstance(notice, str):
-            self._inbox.add_notice(notice)
 
 
 def _merged(first: list[SystemNotice], second: list[SystemNotice]) -> list[SystemNotice]:

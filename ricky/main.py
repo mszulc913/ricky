@@ -152,7 +152,7 @@ async def _run_local(config_store: ConfigStore, *, text: bool) -> None:
             input_device=config.audio.input_device,
             output_device=config.audio.output_device,
         ),
-        motion=ConsoleMotionDevice,
+        motion=lambda _failures: ConsoleMotionDevice(),
         lines=stdin_lines if text else None,
     )
 

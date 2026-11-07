@@ -13,6 +13,7 @@ from opentelemetry.trace import SpanKind
 from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import Renderer, TurnOutput
+from ricky.failures import Failures, ResponseFailed, ResponseTeardownFailed, SessionCloseFailed
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
@@ -69,6 +70,7 @@ class Conversation:
         config: ConfigView[ConversationConfig],
         summarizer: SessionSummarizer,
         inbox: Inbox,
+        failures: Failures,
     ) -> None:
         self._agent = agent
         self._context = context
@@ -77,6 +79,7 @@ class Conversation:
         self._config = config
         self._summarizer = summarizer
         self._inbox = inbox
+        self._failures = failures
         self._state = ConversationState.IDLE
         self._turn: asyncio.Task[bool] | None = None
         self._jobs = asyncio.Queue[_Job]()
@@ -193,10 +196,11 @@ class Conversation:
         self._inbox.put_back_inputs_missing_from_history(self._context.messages())
         if turn.cancelled():
             return
-        failure = turn.exception()
-        if failure is not None:
+        error = turn.exception()
+        if error is not None:
             # A turn cancelled while a renderer failed ends with a mixed group, not as cancelled.
-            logger.error("response teardown failed", exc_info=failure)
+            logger.error("response teardown failed", exc_info=error)
+            self._failures.report(ResponseTeardownFailed())
             return
         if self._state is ConversationState.IDLE:
             return
@@ -216,6 +220,7 @@ class Conversation:
                 self._summarizer.schedule(closed)
         except Exception:
             logger.exception("closing the session failed")
+            self._failures.report(SessionCloseFailed())
         finally:
             if done is not None and not done.done():
                 done.set_result(None)
@@ -233,8 +238,12 @@ class Conversation:
                     await self._renderer.render(TurnOutput(turn, progress))
             except Exception as error:
                 fail_span(span, error)
-                _log_failed_response(error)
-                self._inbox.add_notice(f"Your last response failed: {_causes(error)}")
+                refusal = _refusal(error)
+                if refusal is None:
+                    logger.error("response failed", exc_info=error)
+                else:
+                    logger.error("response failed", error=refusal)
+                self._failures.report(ResponseFailed(refusal))
                 return False
             finally:
                 span.set_attribute(TURN_REQUEST, self._inbox.taken_text)
@@ -260,17 +269,12 @@ class _CloseSession:
 type _Job = _RunTurn | _CloseSession
 
 
-def _log_failed_response(error: BaseException) -> None:
-    # A provider that refused the request says everything in its message; a traceback
-    # would only bury it. Anything else is a bug and keeps the full one.
-    if all(isinstance(cause, CompletionError) for cause in _flatten(error)):
-        logger.error("response failed", error=_causes(error))
-    else:
-        logger.error("response failed", exc_info=error)
-
-
-def _causes(error: BaseException) -> str:
-    return "; ".join(str(cause) for cause in _flatten(error))
+# A refusal says everything in its message, so it needs no traceback; anything else is a bug.
+def _refusal(error: BaseException) -> str | None:
+    causes = _flatten(error)
+    if not all(isinstance(cause, CompletionError) for cause in causes):
+        return None
+    return "; ".join(str(cause) for cause in causes)
 
 
 # The renderers run in a TaskGroup, so whatever failed the turn arrives wrapped.

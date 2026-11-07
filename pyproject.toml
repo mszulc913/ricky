@@ -44,7 +44,7 @@ where = ["."]
 include = ["ricky*"]
 
 [tool.setuptools.package-data]
-"ricky.alerts" = ["sounds/*.wav"]
+"ricky.sounds" = ["*.wav"]
 "ricky.deploy_assets" = ["*.service"]
 "ricky.dashboard" = ["static/*", "static/fonts/*"]
 "ricky.voice.wake" = ["*.onnx"]
