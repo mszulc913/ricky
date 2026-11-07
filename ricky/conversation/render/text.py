@@ -6,6 +6,8 @@ from ricky.llm.types import TextDelta
 
 
 class ConsoleRenderer(Renderer):
+    surface = "text output"
+
     def __init__(self, out: TextIO | None = None) -> None:
         self._out = out if out is not None else sys.stdout
 

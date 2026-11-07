@@ -16,14 +16,15 @@ the value of each setting.
 
 ## Conversation states
 
-`Conversation` is always in one of three states. `Conversation.state` derives it from
-the session deadline and the response task. The deadline is the time the session
-expires; every wake, submit and keep-alive moves it to now plus
+`Conversation` is always in one of three states. Each of its methods changes the state
+at once, so `VoiceInput` always reads the current state. The deadline is the time the
+session expires; every wake, submit and keep-alive moves it to now plus
 `conversation.timeout`.
 
-- `IDLE`: no deadline, so the session is closed.
-- `LISTENING`: a deadline is set, and no response runs.
-- `RESPONDING`: a response runs, and the deadline is still set.
+- `IDLE`: the session is closed.
+- `LISTENING`: the session is open, and no turn runs.
+- `RESPONDING`: a turn runs. After the deadline, it gets `conversation.turn_grace`
+  more seconds, and then it is cut off.
 
 ```mermaid
 stateDiagram-v2
@@ -39,9 +40,10 @@ stateDiagram-v2
 ```
 
 `wake()` sets the deadline, moving `IDLE` to `LISTENING`. `submit()` cancels a running
-response and starts the next one, moving to `RESPONDING`. A finished turn calls
-`keep_alive()`, which extends the deadline; the `sleep` tool ends the turn with
-`EndSession`, which closes the session and returns to `IDLE`.
+turn and queues the next one, moving to `RESPONDING`. One worker task runs the turns and
+closes the sessions in order. So a new turn starts only after the cancelled one has
+stopped. A finished turn extends the deadline. The `sleep` tool ends
+the turn with `EndSession`, which closes the session and returns to `IDLE`.
 
 ## Hearing the wake word
 

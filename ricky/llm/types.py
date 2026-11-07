@@ -63,6 +63,12 @@ class Message:
 
 
 @dataclass(frozen=True)
+class IncomingMessage:
+    message: Message
+    session_name: str | None
+
+
+@dataclass(frozen=True)
 class PerformMove:
     move: str
 

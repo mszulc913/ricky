@@ -28,6 +28,8 @@ _LOOKAHEAD_SECONDS = 3.0
 
 
 class SpeechRenderer(Renderer):
+    surface = "speech"
+
     def __init__(
         self,
         tts: TextToSpeech,

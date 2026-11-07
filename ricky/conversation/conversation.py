@@ -1,7 +1,9 @@
 import asyncio
+import contextvars
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
 
@@ -9,6 +11,7 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
 from ricky.config import ConfigView, ConversationConfig
+from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import Renderer, TurnOutput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
@@ -37,7 +40,7 @@ class ConversationState(StrEnum):
 
 
 class Turn:
-    def __init__(self, events: AsyncIterator[TurnEvent]) -> None:
+    def __init__(self, events: AsyncGenerator[TurnEvent]) -> None:
         self._events = events
         self.ended_session = False
 
@@ -46,6 +49,13 @@ class Turn:
             if isinstance(event, EndSession):
                 self.ended_session = True
             yield event
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc_info: object) -> None:
+        # An `async for` left early leaves the generator parked at its yield until GC.
+        await self._events.aclose()
 
 
 class Conversation:
@@ -58,6 +68,7 @@ class Conversation:
         *,
         config: ConfigView[ConversationConfig],
         summarizer: SessionSummarizer,
+        inbox: Inbox,
     ) -> None:
         self._agent = agent
         self._context = context
@@ -65,51 +76,51 @@ class Conversation:
         self._motion = motion
         self._config = config
         self._summarizer = summarizer
-        self._response: asyncio.Task[None] | None = None
-        self._teardown: asyncio.Task[None] | None = None
-        self._deadline: float | None = None
-        self._expiry: asyncio.Task[None] | None = None
+        self._inbox = inbox
+        self._state = ConversationState.IDLE
+        self._turn: asyncio.Task[bool] | None = None
+        self._jobs = asyncio.Queue[_Job]()
+        self._worker: asyncio.Task[None] | None = None
+        self._deadline = 0.0
+        self._timer: asyncio.TimerHandle | None = None
+        self._responded = asyncio.Event()
+        self._responded.set()
 
     @property
     def state(self) -> ConversationState:
-        if self._deadline is None:
-            return ConversationState.IDLE
-        if self._response is not None and not self._response.done():
-            return ConversationState.RESPONDING
-        return ConversationState.LISTENING
+        return self._state
 
     def submit(self, text: str) -> None:
         self.interrupt()
         self.wake()
-        self._response = asyncio.create_task(self._respond(text, self._teardown, time.time_ns()))
+        self._inbox.add_user_input(text)
+        self._become(ConversationState.RESPONDING)
+        self._enqueue(_RunTurn(contextvars.copy_context(), time.time_ns()))
 
     def interrupt(self) -> None:
-        if self._response is None or self._response.done():
-            return
-        self._teardown = asyncio.create_task(self._tear_down(self._response, self._teardown))
-        self._response.cancel()
-        self._response = None
+        # cancel() does nothing on a finished turn, so the worker still acts on its result.
+        if self._turn is not None:
+            self._turn.cancel()
+        if self._state is ConversationState.RESPONDING:
+            self._become(ConversationState.LISTENING)
 
     def wake(self) -> None:
-        if self._deadline is None:
+        if self._state is ConversationState.IDLE:
             self._motion.wake()
+            self._become(ConversationState.LISTENING)
         self._extend()
-        if self._expiry is None:
-            self._expiry = asyncio.create_task(self._expire(), context=untraced_context())
-
-    async def sleep(self) -> None:
-        self.interrupt()
-        if self._teardown is not None:
-            await self._teardown
-        await self._close_session()
 
     def keep_alive(self) -> None:
-        if self._deadline is not None:
+        if self._state is not ConversationState.IDLE:
             self._extend()
 
+    async def sleep(self) -> None:
+        done = asyncio.get_running_loop().create_future()
+        self._end_session(done)
+        await done
+
     async def wait_until_responded(self) -> None:
-        if self._response is not None:
-            await asyncio.wait({self._response})
+        await self._responded.wait()
 
     async def __aenter__(self) -> Self:
         return self
@@ -118,114 +129,148 @@ class Conversation:
         await self.aclose()
 
     async def aclose(self) -> None:
-        self.interrupt()
-        if self._teardown is not None:
-            await self._teardown
-        if self._expiry is not None:
-            self._expiry.cancel()
+        await self.sleep()
+        if self._worker is not None:
+            self._worker.cancel()
             with suppress(asyncio.CancelledError):
-                await self._expiry
-        await self._close_session()
+                await self._worker
+            self._worker = None
 
-    async def _expire(self) -> None:
-        while self._deadline is not None:
-            remaining = max(self._deadline - time.monotonic(), 0)
-            if remaining:
-                await asyncio.sleep(remaining)
-            elif self._response is not None and not self._response.done():
-                # wait(), not await: an interrupted response would cancel us too.
-                # A turn still running past the deadline gets the grace period,
-                # then it is cut off.
-                done, _ = await asyncio.wait(
-                    {self._response}, timeout=self._config.read().turn_grace
-                )
-                if not done:
-                    self.interrupt()
-                    # A cancelled turn that delivered audio or ran a tool still records its
-                    # partial reply; closing before that lands would start a new session from it.
-                    if self._teardown is not None:
-                        await asyncio.wait({self._teardown})
-            else:
-                await self._close_session()
-                return
+    def _become(self, state: ConversationState) -> None:
+        self._state = state
+        if state is ConversationState.RESPONDING:
+            self._responded.clear()
+        else:
+            self._responded.set()
+        self._reset_deadline_timer()
 
-    async def _respond(
-        self, text: str, teardown: asyncio.Task[None] | None, submitted_ns: int
-    ) -> None:
-        if teardown is not None:
-            await teardown
+    def _extend(self) -> None:
+        self._deadline = asyncio.get_running_loop().time() + self._config.read().timeout
+        self._reset_deadline_timer()
 
-        with self._motion.switch(Activity.ACKNOWLEDGING, on=True):
-            await self._run_turn(text, submitted_ns)
+    def _reset_deadline_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if self._state is ConversationState.IDLE:
+            return
+        due = self._deadline
+        if self._state is ConversationState.RESPONDING:
+            due += self._config.read().turn_grace
+        self._timer = asyncio.get_running_loop().call_at(
+            due, self._end_session, context=untraced_context()
+        )
 
-    async def _run_turn(self, text: str, submitted_ns: int) -> None:
-        attributes = {TURN_REQUEST: text, TURN_SUBMITTED_NS: submitted_ns}
-        with tracer.start_as_current_span(
-            TURN, kind=SpanKind.CONSUMER, attributes=attributes
-        ) as span:
+    def _end_session(self, done: asyncio.Future[None] | None = None) -> None:
+        self.interrupt()
+        if self._state is not ConversationState.IDLE:
+            self._motion.sleep()
+            self._inbox.clear()
+            self._become(ConversationState.IDLE)
+        self._enqueue(_CloseSession(done))
+
+    def _enqueue(self, job: "_Job") -> None:
+        if self._worker is None:
+            self._worker = asyncio.create_task(self._work(), context=untraced_context())
+        self._jobs.put_nowait(job)
+
+    async def _work(self) -> None:
+        while True:
+            match await self._jobs.get():
+                case _RunTurn() as job:
+                    await self._supervise_turn(job)
+                case _CloseSession(done):
+                    await self._close_session(done)
+
+    async def _supervise_turn(self, job: "_RunTurn") -> None:
+        if self._state is not ConversationState.RESPONDING or not self._inbox.has_user_input:
+            return
+        turn = asyncio.create_task(self._run_turn(job.submitted_ns), context=job.trace_context)
+        self._turn = turn
+        # wait(), not await: awaiting a turn that was cancelled would raise here
+        await asyncio.wait({turn})
+        self._turn = None
+        self._inbox.put_back_inputs_missing_from_history(self._context.messages())
+        if turn.cancelled():
+            return
+        failure = turn.exception()
+        if failure is not None:
+            # A turn cancelled while a renderer failed ends with a mixed group, not as cancelled.
+            logger.error("response teardown failed", exc_info=failure)
+            return
+        if self._state is ConversationState.IDLE:
+            return
+        ended_session = turn.result()
+        if ended_session:
+            self._end_session()
+            return
+        self._extend()
+        # An input that came after the turn finished keeps RESPONDING for its own turn.
+        if not self._inbox.has_user_input:
+            self._become(ConversationState.LISTENING)
+
+    async def _close_session(self, done: asyncio.Future[None] | None) -> None:
+        try:
+            closed = await self._context.close_session()
+            if closed is not None:
+                self._summarizer.schedule(closed)
+        except Exception:
+            logger.exception("closing the session failed")
+        finally:
+            if done is not None and not done.done():
+                done.set_result(None)
+
+    async def _run_turn(self, submitted_ns: int) -> bool:
+        with (
+            self._motion.switch(Activity.ACKNOWLEDGING, on=True),
+            tracer.start_as_current_span(
+                TURN, kind=SpanKind.CONSUMER, attributes={TURN_SUBMITTED_NS: submitted_ns}
+            ) as span,
+        ):
             progress = TurnProgress()
-            events = self._agent.turn(text, progress)
-            turn = Turn(events)
             try:
-                await self._renderer.render(TurnOutput(turn, progress))
+                async with Turn(self._agent.turn(self._inbox.take, progress)) as turn:
+                    await self._renderer.render(TurnOutput(turn, progress))
             except Exception as error:
                 fail_span(span, error)
                 _log_failed_response(error)
-                return
+                self._inbox.add_notice(f"Your last response failed: {_causes(error)}")
+                return False
             finally:
-                # An `async for` left early does not close what it was iterating, so the
-                # generator stays parked at its yield until the loop finalizes it at some
-                # later tick. Closing it here keeps that teardown inside the turn.
-                await events.aclose()
+                span.set_attribute(TURN_REQUEST, self._inbox.taken_text)
 
             span.set_attribute("ricky.turn.ended_session", turn.ended_session)
-            if (session_id := self._context.session_id) is not None:
+            session_id = self._context.session_id
+            if session_id is not None:
                 span.set_attribute(CONVERSATION_ID, str(session_id))
-            if turn.ended_session:
-                await self._close_session()
-            else:
-                self.keep_alive()
+            return turn.ended_session
 
-    async def _tear_down(
-        self, response: asyncio.Task[None], previous: asyncio.Task[None] | None
-    ) -> None:
-        # chained: a second interrupt mid-drain must not let the new response
-        # start speaking before the older teardown released the speaker
-        if previous is not None:
-            await previous
-        try:
-            await response
-        # except*: a TaskGroup cancelled while a child was failing raises
-        # BaseExceptionGroup, which plain ``except Exception`` lets escape
-        except* asyncio.CancelledError:
-            pass
-        except* Exception:
-            logger.exception("response teardown failed")
 
-    def _extend(self) -> None:
-        self._deadline = time.monotonic() + self._config.read().timeout
+@dataclass(frozen=True)
+class _RunTurn:
+    trace_context: contextvars.Context
+    submitted_ns: int
 
-    async def _close_session(self) -> None:
-        if self._deadline is None:
-            return
-        if self._expiry is not None and self._expiry is not asyncio.current_task():
-            self._expiry.cancel()
-        self._expiry = None
-        self._motion.sleep()
-        closed = await self._context.close_session()
-        self._deadline = None
-        if closed is not None:
-            self._summarizer.schedule(closed)
+
+@dataclass(frozen=True)
+class _CloseSession:
+    done: asyncio.Future[None] | None
+
+
+type _Job = _RunTurn | _CloseSession
 
 
 def _log_failed_response(error: BaseException) -> None:
     # A provider that refused the request says everything in its message; a traceback
     # would only bury it. Anything else is a bug and keeps the full one.
-    causes = _flatten(error)
-    if all(isinstance(cause, CompletionError) for cause in causes):
-        logger.error("response failed", error="; ".join(str(cause) for cause in causes))
+    if all(isinstance(cause, CompletionError) for cause in _flatten(error)):
+        logger.error("response failed", error=_causes(error))
     else:
         logger.error("response failed", exc_info=error)
+
+
+def _causes(error: BaseException) -> str:
+    return "; ".join(str(cause) for cause in _flatten(error))
 
 
 # The renderers run in a TaskGroup, so whatever failed the turn arrives wrapped.

@@ -32,11 +32,13 @@ type _Command = _Wake | _Sleep | _Start | _Stop | _Play
 @dataclass(frozen=True)
 class _Wake:
     span_name: ClassVar[str] = "motion wake"
+    action: ClassVar[str] = "waking up"
 
 
 @dataclass(frozen=True)
 class _Sleep:
     span_name: ClassVar[str] = "motion sleep"
+    action: ClassVar[str] = "going to sleep"
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,10 @@ class _Start:
     def span_name(self) -> str:
         return f"motion start {self.activity.name.lower()}"
 
+    @property
+    def action(self) -> str:
+        return f"starting the {self.activity.name.lower()} motion"
+
 
 @dataclass(frozen=True)
 class _Stop:
@@ -56,11 +62,19 @@ class _Stop:
     def span_name(self) -> str:
         return f"motion stop {self.activity.name.lower()}"
 
+    @property
+    def action(self) -> str:
+        return f"stopping the {self.activity.name.lower()} motion"
+
 
 @dataclass(frozen=True)
 class _Play:
     span_name: ClassVar[str] = "motion play"
     move: str
+
+    @property
+    def action(self) -> str:
+        return f"playing the {self.move} move"
 
 
 @dataclass(frozen=True)
@@ -82,6 +96,7 @@ class ReachyMotionDevice(MotionDevice):
         self._stopped = threading.Event()
         self._awake = False
         self._animation = Animation()
+        self._animation_failing = False
 
         mini.enable_motors()
         self._worker = threading.Thread(target=self._run, daemon=True)
@@ -131,10 +146,7 @@ class ReachyMotionDevice(MotionDevice):
                 if self._stopped.is_set():
                     break
                 now = time.monotonic()
-                try:
-                    self._tick(now, elapsed=now - ticked_at)
-                except Exception:
-                    logger.exception("motion animation failed")
+                self._animate(now, elapsed=now - ticked_at)
                 ticked_at = now
                 continue
             if self._stopped.is_set():
@@ -144,6 +156,21 @@ class ReachyMotionDevice(MotionDevice):
             # A command owns the robot while it runs, so the animation stands still meanwhile.
             ticked_at += time.monotonic() - started
         self._execute(_QueuedCommand(_Sleep()))
+
+    def _animate(self, now: float, *, elapsed: float) -> None:
+        try:
+            self._tick(now, elapsed=elapsed)
+        except Exception as error:
+            if not self._animation_failing:
+                self._animation_failing = True
+                logger.exception(
+                    "motion animation failed",
+                    notice=f"Your idle motion animation stopped working: {error}",
+                )
+            return
+        if self._animation_failing:
+            self._animation_failing = False
+            logger.info("motion animation recovered")
 
     def _enqueue(self, command: _Command) -> None:
         if self._stopped.is_set():
@@ -164,7 +191,11 @@ class ReachyMotionDevice(MotionDevice):
                 self._handle_command(command)
             except Exception as error:
                 fail_span(span, error)
-                logger.exception("motion command failed", command=command)
+                logger.exception(
+                    "motion command failed",
+                    command=command,
+                    notice=f"Your body failed while {command.action}: {error}",
+                )
 
     def _handle_command(self, command: _Command) -> None:
         match command:

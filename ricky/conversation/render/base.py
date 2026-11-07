@@ -1,7 +1,7 @@
 import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterable, AsyncIterator, Sequence
-from typing import override
+from typing import ClassVar, override
 
 from ricky.llm.types import TurnEvent, TurnProgress
 from ricky.logging import get_logger
@@ -22,6 +22,8 @@ class TurnOutput:
 
 
 class Renderer(ABC):
+    surface: ClassVar[str]
+
     @abstractmethod
     async def render(self, turn: TurnOutput) -> None: ...
 
@@ -50,9 +52,14 @@ class BroadcastRenderer(Renderer):
 async def _render(renderer: Renderer, turn: TurnOutput, queue: asyncio.Queue[TurnEvent]) -> None:
     try:
         await renderer.render(turn)
-    except Exception:
+    except Exception as error:
         # a dead motor or a TTS outage must not silence the other surfaces
-        logger.exception("renderer failed", renderer=type(renderer).__name__)
+        logger.exception(
+            "renderer failed",
+            renderer=type(renderer).__name__,
+            notice=f"Your last response was not fully delivered, your {renderer.surface} failed: "
+            f"{error}",
+        )
     finally:
         # a renderer that stops consuming would otherwise block the broadcast on a full
         # queue forever, hanging the group

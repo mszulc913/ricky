@@ -12,10 +12,17 @@ import pytest
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import AlertsConfig, Config, ConfigError, TtsConfig, open_config_store
+from ricky.conversation.inbox import Inbox
 from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
-from ricky.llm.prompt import HISTORY_PREAMBLE, MEMORY_GUIDE, SUMMARY_PROMPT, SYSTEM_PROMPT
+from ricky.llm.prompt import (
+    HISTORY_PREAMBLE,
+    MEMORY_GUIDE,
+    STRUCTURED_SUMMARY_PROMPT,
+    SUMMARY_PROMPT,
+    SYSTEM_PROMPT,
+)
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.memory.notes import Note, NotesFile
@@ -34,7 +41,7 @@ from tests.fakes import (
     FakeVoiceActivityDetector,
     speech_frame,
 )
-from tests.helpers import build_config_store, stream, write_summarized_session
+from tests.helpers import TIMEZONE, build_config_store, stream, write_summarized_session
 
 RUN_TIMEOUT = 0.2
 SPEECH_FRAMES = 5
@@ -144,6 +151,7 @@ def build(
             ),
         ),
         lines=None if lines is None else stream(lines),
+        inbox=Inbox(TIMEZONE),
         now=lambda: NOW,
     )
     return SpokenHarness(assistant, completion, motion, audio, stt, fake_tts)
@@ -172,9 +180,20 @@ def build_typed(
         tasks=tasks or BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=None,
         lines=stream(lines),
+        inbox=Inbox(TIMEZONE),
         now=lambda: NOW,
     )
     return Harness(assistant, completion, motion)
+
+
+# A closed session is also summarized in the background.
+def agent_requests(completion: FakeCompletion) -> list[Request]:
+    summary_prompts = {SUMMARY_PROMPT, STRUCTURED_SUMMARY_PROMPT}
+    return [
+        request
+        for request in completion.requests
+        if request.messages[-1].text not in summary_prompts
+    ]
 
 
 async def run(assistant: Assistant) -> None:
@@ -285,7 +304,11 @@ async def test_serve_closes_the_motion_device_when_the_audio_device_cannot_open(
     motion = FakeMotionDevice()
 
     with pytest.raises(RuntimeError, match="no microphone"):
-        await serve(config_store=build_config_store(), audio=exploding_audio, motion=lambda: motion)
+        await serve(
+            config_store=build_config_store(),
+            audio=exploding_audio,
+            motion=lambda: motion,
+        )
 
     assert motion.closed
 
@@ -318,7 +341,7 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
 
     await run(harness.assistant)
 
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="hey ricky how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]
@@ -329,7 +352,7 @@ async def test_a_typed_line_reaches_the_model() -> None:
 
     await run(harness.assistant)
 
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
     ]
 
@@ -344,7 +367,7 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
 
     await run(harness.assistant)
 
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (
             Message(
                 role="system",
@@ -369,7 +392,7 @@ async def test_a_typed_session_leaves_the_emotion_tags_out_of_the_system_prompt(
 
     await run(harness.assistant)
 
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
     ]
 
@@ -384,7 +407,7 @@ async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
 
     await run(harness.assistant)
 
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="hey ricky how are you")])),
     ]
 
@@ -437,7 +460,7 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
 - shopping-list (updated 2026-10-07)
   milk
 </topics>"""
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (
             Message(
                 role="system",
@@ -475,7 +498,7 @@ async def test_the_history_closes_the_system_prompt(tmp_path: Path) -> None:
 - It rained.
 </conversation>
 </history>"""
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (
             Message(
                 role="system",
@@ -503,7 +526,7 @@ async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
     await run(harness.assistant)
 
     user_message = Message(role="user", content=[Text(content="remember I live in Warsaw")])
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, user_message),
         (
             SYSTEM_MESSAGE,
@@ -531,7 +554,7 @@ async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
     await run(harness.assistant)
 
     user_message = Message(role="user", content=[Text(content="add milk to my shopping list")])
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, user_message),
         (
             SYSTEM_MESSAGE,
@@ -564,7 +587,7 @@ async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
 
     user_message = Message(role="user", content=[Text(content="I'm ill this week")])
     utc_message = system_message()
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (utc_message, user_message),
         (
             utc_message,
@@ -606,7 +629,7 @@ async def test_a_url_a_search_returned_can_be_fetched() -> None:
 
     user_message = Message(role="user", content=[Text(content="find the plan")])
     assert fetch.urls == ["https://example.com/plan"]
-    assert harness.completion.requests[-1].messages == (
+    assert agent_requests(harness.completion)[-1].messages == (
         SYSTEM_MESSAGE,
         user_message,
         Message(role="assistant", content=[search_call]),
@@ -668,7 +691,7 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
         ],
     )
     user_message = Message(role="user", content=[Text(content="open my trip plan")])
-    assert harness.completion.requests[-1].messages == (
+    assert agent_requests(harness.completion)[-1].messages == (
         expected_system,
         user_message,
         Message(role="assistant", content=[read_call]),
@@ -696,7 +719,7 @@ async def test_a_typed_line_is_answered_out_loud_when_there_is_a_voice() -> None
 
     await run(harness.assistant)
 
-    assert [request.messages for request in harness.completion.requests] == [
+    assert [request.messages for request in agent_requests(harness.completion)] == [
         (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]

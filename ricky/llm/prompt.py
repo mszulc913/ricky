@@ -35,6 +35,12 @@ Your input is a speech transcript and may be noisy: the room is not quiet and th
 audio processing is imperfect, so expect misheard words and other transcription errors.
 </input>
 
+<system-notices>
+A `<system-notice at="...">` block in a user message is not from the human. It reports \
+something that happened to you, such as a failure, at the given local time. Use it when \
+it matters to the conversation, and do not read it aloud.
+</system-notices>
+
 <language>
 Always respond in English, no matter what.
 </language>

@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -11,6 +11,7 @@ from ricky.llm.tools import Tool, ToolResult
 from ricky.llm.types import (
     Effect,
     EndSession,
+    IncomingMessage,
     Message,
     Text,
     ToolCall,
@@ -43,11 +44,16 @@ class Agent:
         self._max_iterations = max_iterations
         self._tool_timeout = tool_timeout
 
-    async def turn(self, text: str, progress: TurnProgress) -> AsyncGenerator[TurnEvent]:
-        await self._context.add_message(Message(role="user", content=[Text(content=text)]))
-
+    async def turn(
+        self, drain: Callable[[], IncomingMessage | None], progress: TurnProgress
+    ) -> AsyncGenerator[TurnEvent]:
         ran_tools = False
         for remaining in reversed(range(self._max_iterations)):
+            incoming = drain()
+            if incoming is not None:
+                await self._context.add_message(
+                    incoming.message, session_name=incoming.session_name
+                )
             request = Request(
                 self._context.messages(),
                 tools=self._context.tools,

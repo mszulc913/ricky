@@ -49,6 +49,8 @@ class DeliveringRenderer(Renderer):
 
 
 class FailingRenderer(Renderer):
+    surface = "speech"
+
     @override
     async def render(self, turn: TurnOutput) -> None:
         async for _event in turn:
@@ -139,13 +141,21 @@ async def test_a_failing_renderer_does_not_fail_the_turn() -> None:
     await BroadcastRenderer([FailingRenderer()]).render(TurnOutput(stream(DELTAS), TurnProgress()))
 
 
-async def test_a_failing_renderer_logs_an_error() -> None:
+async def test_a_failing_renderer_logs_an_error_with_a_notice() -> None:
     with capture_logs() as logs:
         await BroadcastRenderer([FailingRenderer()]).render(
             TurnOutput(stream(DELTAS), TurnProgress())
         )
 
-    assert logged_errors(logs) == ["renderer failed"]
+    assert logs == [
+        {
+            "event": "renderer failed",
+            "log_level": "error",
+            "exc_info": True,
+            "renderer": "FailingRenderer",
+            "notice": "Your last response was not fully delivered, your speech failed: boom",
+        }
+    ]
 
 
 async def test_a_failing_source_still_propagates() -> None:
