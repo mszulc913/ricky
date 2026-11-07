@@ -112,8 +112,12 @@ class VoiceInput(Input):
                     return
                 try:
                     transcript = await self._stt.transcribe(utterance.frames)
-                except TranscriptionError:
-                    logger.exception("transcription failed")
+                except TranscriptionError as error:
+                    logger.exception(
+                        "transcription failed",
+                        notice="Speech recognition failed; you did not hear what the user said: "
+                        f"{error}",
+                    )
                     return
                 if not transcript:
                     return

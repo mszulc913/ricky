@@ -45,9 +45,11 @@ class AgentContext:
     def messages(self) -> Sequence[Message]:
         return tuple(self._messages)
 
-    async def add_message(self, message: Message, usage: Usage | None = None) -> None:
+    async def add_message(
+        self, message: Message, usage: Usage | None = None, *, session_name: str | None = None
+    ) -> None:
         if not self._is_active_session:
-            await self._start_session(message)
+            await self._start_session(message.text if session_name is None else session_name)
 
         await self._record(MessageEntry(message=message, usage=usage, trace_id=current_trace_id()))
 
@@ -68,13 +70,13 @@ class AgentContext:
         self._urls.clear()
         return closed
 
-    async def _start_session(self, first: Message) -> None:
+    async def _start_session(self, name: str) -> None:
         prompt = await _compose_prompt(self._sections)
         session_id = None
         if self._session_store is not None:
             session_id = (
                 await self._session_store.create_session(
-                    _session_name(first), trace_id=current_trace_id()
+                    _shortened(name), trace_id=current_trace_id()
                 )
             ).id
 
@@ -91,9 +93,8 @@ class AgentContext:
             await self._session_store.append(self._session_id, entry)
 
 
-def _session_name(message: Message) -> str:
-    text = message.text
-    return text if len(text) <= _NAME_LENGTH else f"{text[:_NAME_LENGTH]}..."
+def _shortened(name: str) -> str:
+    return name if len(name) <= _NAME_LENGTH else f"{name[:_NAME_LENGTH]}..."
 
 
 async def _compose_prompt(sections: Sequence[PromptSection]) -> str:

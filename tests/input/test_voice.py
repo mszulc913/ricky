@@ -218,7 +218,7 @@ async def test_an_empty_transcript_submits_nothing() -> None:
     assert logged_errors(logs) == []
 
 
-async def test_a_failed_transcription_in_a_session_logs_an_error() -> None:
+async def test_a_failed_transcription_in_a_session_logs_an_error_with_a_notice() -> None:
     harness = build(
         frames=[speech_frame()] * 3,
         transcripts=[TranscriptionError("status 429: rate limited")],
@@ -230,6 +230,9 @@ async def test_a_failed_transcription_in_a_session_logs_an_error() -> None:
 
     assert harness.conversation.interactions == Interactions(keep_alives=2)
     assert logged_errors(logs) == ["transcription failed"]
+    assert [log["notice"] for log in logs if "notice" in log] == [
+        "Speech recognition failed; you did not hear what the user said: status 429: rate limited"
+    ]
 
 
 async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -> None:

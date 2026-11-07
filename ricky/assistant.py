@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from ricky.config import ConfigStore, ConfigView, TtsConfig
 from ricky.conversation import Conversation
+from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import (
     BroadcastRenderer,
     MotionRenderer,
@@ -90,6 +91,7 @@ def build_assistant(
     search: SearchEngine,
     voice_io: VoiceIO | None,
     tasks: BackgroundTasks,
+    inbox: Inbox,
     lines: AsyncIterable[str] | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Assistant:
@@ -150,6 +152,7 @@ def build_assistant(
         motion,
         config=config_store.conversation,
         summarizer=summarizer,
+        inbox=inbox,
     )
     return Assistant(
         conversation, _build_inputs(conversation, motion, voice_io, lines, config_store)

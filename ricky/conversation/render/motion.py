@@ -6,6 +6,8 @@ from ricky.robot import Activity, MotionDevice
 
 
 class MotionRenderer(Renderer):
+    surface = "motion"
+
     def __init__(self, motion: MotionDevice) -> None:
         self._motion = motion
 

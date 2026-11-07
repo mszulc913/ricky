@@ -9,6 +9,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanContext, StatusCode
 from opentelemetry.util.types import AttributeValue
+from structlog.testing import capture_logs
 
 from ricky.robot import Activity, Doa
 from ricky.robot.reachy import ReachyMotionDevice
@@ -32,8 +33,9 @@ class SetTargetCall:
 
 
 class FakeMini:
-    def __init__(self, failure: Exception | None = None) -> None:
+    def __init__(self, failure: Exception | None = None, *, failed_targets: int = 0) -> None:
         self._failure = failure
+        self._failed_targets = failed_targets
         self.targets: list[SetTargetCall] = []
         self.goto_body_yaws: list[float | None] = []
 
@@ -61,6 +63,9 @@ class FakeMini:
         antennas: list[float] | None = None,
         body_yaw: float | None = None,
     ) -> None:
+        if self._failed_targets:
+            self._failed_targets -= 1
+            raise RuntimeError("daemon unreachable")
         self.targets.append(SetTargetCall(head, antennas, body_yaw))
 
     def play_move(self, _move: object) -> None:
@@ -151,6 +156,40 @@ async def test_a_failed_command_is_an_error_span(otel: RecordedTelemetry) -> Non
     assert play.status.status_code is StatusCode.ERROR
     assert play.status.description == "motor stalled"
     assert [event.name for event in play.events] == ["exception"]
+
+
+async def test_a_failed_command_logs_a_notice(otel: RecordedTelemetry) -> None:
+    with (
+        capture_logs() as logs,
+        reachy_motion(FakeMini(failure=RuntimeError("motor stalled"))) as motion,
+    ):
+        motion.wake()
+        motion.play("nod")
+        await wait_for_commands(otel, 2)
+
+    assert [log["notice"] for log in logs if "notice" in log] == [
+        "Your body failed while playing the nod move: motor stalled"
+    ]
+
+
+async def test_an_animation_failing_tick_after_tick_logs_once_until_it_recovers() -> None:
+    mini = FakeMini(failed_targets=5)
+
+    with capture_logs() as logs, reachy_motion(mini) as motion:
+        motion.wake()
+        await collect_targets(mini, 1)
+
+    assert [
+        (log["event"], log.get("notice"))
+        for log in logs
+        if log["event"].startswith("motion animation")
+    ] == [
+        (
+            "motion animation failed",
+            "Your idle motion animation stopped working: daemon unreachable",
+        ),
+        ("motion animation recovered", None),
+    ]
 
 
 async def test_the_animation_drives_the_robot_while_awake(otel: RecordedTelemetry) -> None:

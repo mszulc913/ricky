@@ -384,6 +384,19 @@ async def test_a_long_first_message_is_cut_down_to_a_name(tmp_path: Path) -> Non
     assert session.metadata.name == "w" * 100 + "..."
 
 
+async def test_a_given_session_name_replaces_the_first_message(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+
+    await context.add_message(USER_MESSAGE, session_name="turn off the lights")
+    await context.add_message(ASSISTANT_MESSAGE, session_name="ignored")
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+
+    assert session.metadata.name == "turn off the lights"
+
+
 async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)

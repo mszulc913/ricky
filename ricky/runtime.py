@@ -6,6 +6,7 @@ from contextlib import AsyncExitStack, contextmanager, suppress
 from ricky.alerts import Alerts, sounding_logged_errors
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import ConfigError, ConfigStore, check_config, listening_socket_path
+from ricky.conversation.inbox import Inbox, noticing_logged_failures
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
 from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
@@ -44,6 +45,8 @@ async def serve(
     check_config(config_store.current, voice=audio is not None)
     async with AsyncExitStack() as stack:
         stack.enter_context(telemetry(config_store.current.telemetry))
+        inbox = Inbox(config_store.timezone)
+        stack.enter_context(noticing_logged_failures(inbox))
         motion_device = stack.enter_context(motion())
         audio_device = None if audio is None else stack.enter_context(audio())
         alerts = Alerts(audio_device, config_store.alerts)
@@ -60,6 +63,7 @@ async def serve(
             voice_io=await _build_voice_io(stack, config_store, audio_device),
             lines=None if lines is None else lines(),
             tasks=tasks,
+            inbox=inbox,
         )
         alerts.online()
         stack.enter_context(_control_signals(assistant))
