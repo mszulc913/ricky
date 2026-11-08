@@ -409,6 +409,7 @@ def test_memory_reads_the_memory_file_the_notes_and_the_topics() -> None:
                 "id": 1,
                 "text": "Ask about the vet.",
                 "created": "2026-11-03",
+                "due": None,
                 "expires": "2099-01-01",
             }
         ],

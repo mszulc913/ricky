@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import pytest
+from reachy_mini.apps.app import ReachyMiniApp
 
 from ricky.config import (
     Config,
@@ -17,6 +19,7 @@ from ricky.config import (
     settings_path,
 )
 from ricky.deploy import SettingOverride
+from ricky.log_reader import log_tail
 from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
 from ricky.remote import ShellHost
 from ricky.robot import AudioDevice
@@ -262,6 +265,36 @@ def test_the_deploy_command_asks_about_a_settings_file(
     assert prompts == [
         'copy "/home/me/RICKY.md" to the robot as "/home/pollen/.config/ricky/RICKY.md"? [y/N] '
     ]
+
+
+# ReachyMiniApp probes the network for a daemon and wrapped_run connects to one; the
+# stubs stand in for a daemon that refuses the connection.
+def test_a_crash_on_the_robot_is_written_to_the_log_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    def init(_self: ReachyMiniApp, running_on_wireless: bool = False) -> None:
+        pass
+
+    def refused(_self: ReachyMiniApp) -> None:
+        raise ConnectionError("Could not connect to daemon on localhost.")
+
+    monkeypatch.setattr(ReachyMiniApp, "__init__", init)
+    monkeypatch.setattr(ReachyMiniApp, "wrapped_run", refused)
+    monkeypatch.setattr(sys, "argv", ["ricky", "reachy"])
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", root.handlers[:])
+    monkeypatch.setattr(root, "level", root.level)
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    [entry] = log_tail(10).entries
+    assert excinfo.value.code == 1
+    assert (entry.service, entry.level, entry.event) == (
+        "assistant",
+        "error",
+        "ricky stopped on an error",
+    )
+    assert entry.exception is not None
+    assert entry.exception.endswith("ConnectionError: Could not connect to daemon on localhost.")
 
 
 def test_the_dashboard_command_shows_a_new_token_once(

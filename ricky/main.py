@@ -42,7 +42,7 @@ def main() -> None:
     try:
         match args.command:
             case "reachy":
-                RickyApp(_build_config_store(debug=args.debug)).wrapped_run()
+                _run_on_robot(_build_config_store(debug=args.debug))
             case "local":
                 with suppress(KeyboardInterrupt):
                     asyncio.run(_run_local(_build_config_store(debug=args.debug), text=args.text))
@@ -107,6 +107,14 @@ def main() -> None:
         WakeRecordingError,
     ) as e:
         raise SystemExit(str(e)) from None
+
+
+def _run_on_robot(config_store: ConfigStore) -> None:
+    try:
+        RickyApp(config_store).wrapped_run()
+    except Exception:
+        logger.exception("ricky stopped on an error")
+        raise SystemExit(1) from None
 
 
 def _build_config_store(*, debug: bool) -> ConfigStore:

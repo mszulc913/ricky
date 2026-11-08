@@ -1612,7 +1612,7 @@ async function memory() {
           ? `<div class="empty">Notes could not be read: ${esc(data.notes_error)}</div>`
           : data.notes
               .map(
-                (note) => `<article class="note note-row expanded"><div class="note-head"><span class="note-topic">#${esc(note.id)}</span><span>${esc(note.expires ? `until ${note.expires}` : "no expiry")}</span></div><p>${esc(note.text)}</p><div class="note-foot"><span>${esc(note.created)}</span></div></article>`,
+                (note) => `<article class="note note-row expanded"><div class="note-head"><span class="note-topic">#${esc(note.id)}</span><span>${esc([note.due ? `due ${note.due}` : null, note.expires ? `until ${note.expires}` : "no expiry"].filter(Boolean).join(" / "))}</span></div><p>${esc(note.text)}</p><div class="note-foot"><span>${esc(note.created)}</span></div></article>`,
               )
               .join("") || '<div class="empty">No notes yet.</div>'}
       </div>

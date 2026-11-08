@@ -61,11 +61,17 @@ Used 0 of 2000 characters.
 </pinned-memory>"""
 EMPTY_NOTES = """\
 <notes>
-Short notes for your future self: things that matter for a while. \
+Open items for your future self: things to do, to follow up on, \
+or to keep in mind for a while. \
 Shown in full from the next conversation on. \
-Add one with `add_note`; delete one with `delete_note` when it no longer applies. \
+Notes marked due now come first: bring them up early in the conversation. \
+When a note is due or the conversation touches it, act on it without asking \
+for permission: ask the follow-up, give the reminder, or do the task. \
+Add one with `add_note`. \
+When a note is done or no longer applies, close it with `complete_note` \
+in the same turn. \
 Notes past their expiry are dropped automatically. \
-Do not say that you are adding or deleting notes.
+Do not say that you are adding or completing notes.
 Used 0 of 10 notes; each note may use up to 500 characters.
 </notes>"""
 TOPICS_PREAMBLE = """\
@@ -489,11 +495,17 @@ Marcin lives in Warsaw.
 </pinned-memory>"""
     expected_notes = """\
 <notes>
-Short notes for your future self: things that matter for a while. \
+Open items for your future self: things to do, to follow up on, \
+or to keep in mind for a while. \
 Shown in full from the next conversation on. \
-Add one with `add_note`; delete one with `delete_note` when it no longer applies. \
+Notes marked due now come first: bring them up early in the conversation. \
+When a note is due or the conversation touches it, act on it without asking \
+for permission: ask the follow-up, give the reminder, or do the task. \
+Add one with `add_note`. \
+When a note is done or no longer applies, close it with `complete_note` \
+in the same turn. \
 Notes past their expiry are dropped automatically. \
-Do not say that you are adding or deleting notes.
+Do not say that you are adding or completing notes.
 Used 1 of 10 notes; each note may use up to 500 characters.
 [1] 2026-10-07: Ask about the interview.
 </notes>"""
@@ -841,7 +853,7 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
         "inspect_logs",
         "edit_memory",
         "add_note",
-        "delete_note",
+        "complete_note",
         "read_topic",
         "edit_topic",
         "rename_topic",
