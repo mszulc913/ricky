@@ -15,8 +15,9 @@ from ricky.failures import MotionAnimationFailed, MotionCommandFailed
 from ricky.robot import Activity, Doa
 from ricky.robot.reachy import ReachyMotionDevice
 from ricky.robot.reachy.animation import BODY_YAW_STEP
+from ricky.robot.reachy.connection import RobotConnection
 from ricky.robot.reachy.speaker_tracking import MIN_VOTES
-from tests.fakes import FakeFailures
+from tests.fakes import FakeDaemon, FakeFailures, FakeRobotClient
 from tests.helpers import RecordedTelemetry, spans_named, until
 
 if TYPE_CHECKING:
@@ -35,29 +36,38 @@ class SetTargetCall:
 
 
 class FakeMini:
-    def __init__(self, failure: Exception | None = None, *, failed_targets: int = 0) -> None:
+    def __init__(
+        self,
+        failure: Exception | None = None,
+        *,
+        failed_targets: int = 0,
+        drops_on: str | None = None,
+    ) -> None:
         self._failure = failure
         self._failed_targets = failed_targets
+        self._drops_on = drops_on
+        self.client = FakeRobotClient()
+        self.sent: list[str] = []
         self.targets: list[SetTargetCall] = []
         self.goto_body_yaws: list[float | None] = []
 
     def enable_motors(self) -> None:
-        pass
+        self._send("enable_motors")
 
     def disable_motors(self) -> None:
-        pass
+        self._send("disable_motors")
 
     def wake_up(self) -> None:
-        pass
+        self._send("wake_up")
 
     def goto_sleep(self) -> None:
-        pass
+        self._send("goto_sleep")
 
     def enable_wobbling(self) -> None:
-        pass
+        self._send("enable_wobbling")
 
     def disable_wobbling(self) -> None:
-        pass
+        self._send("disable_wobbling")
 
     def set_target(
         self,
@@ -65,6 +75,7 @@ class FakeMini:
         antennas: list[float] | None = None,
         body_yaw: float | None = None,
     ) -> None:
+        self._send("set_target")
         if self._failed_targets:
             self._failed_targets -= 1
             raise RuntimeError("daemon unreachable")
@@ -76,6 +87,15 @@ class FakeMini:
 
     def goto_target(self, _head: object, _antennas: object, body_yaw: float | None) -> None:
         self.goto_body_yaws.append(body_yaw)
+
+    def _send(self, command: str) -> None:
+        if command == self._drops_on:
+            self._drops_on = None
+            self.client.lost = True
+        if self.client.lost:
+            raise ConnectionError("Lost connection with the server.")
+        if command != "set_target":
+            self.sent.append(command)
 
 
 class FakeMoves:
@@ -89,10 +109,12 @@ class FakeMoves:
 # ReachyMini connects to a running robot daemon, RecordedMoves downloads a dataset.
 @contextmanager
 def reachy_motion(
-    mini: FakeMini, failures: FakeFailures | None = None
+    mini: FakeMini, failures: FakeFailures | None = None, daemon: FakeDaemon | None = None
 ) -> Iterator[ReachyMotionDevice]:
+    robot = cast("ReachyMini", mini)
     motion = ReachyMotionDevice(
-        cast("ReachyMini", mini),
+        robot,
+        RobotConnection(robot, FakeDaemon() if daemon is None else daemon),
         [cast("RecordedMoves", FakeMoves())],
         FakeFailures() if failures is None else failures,
     )
@@ -190,6 +212,60 @@ async def test_an_animation_failing_tick_after_tick_reports_once_until_it_recove
         "motion animation recovered",
     ]
     assert failures.reported == [MotionAnimationFailed()]
+
+
+async def test_a_command_on_a_lost_connection_runs_again_on_a_new_one(
+    otel: RecordedTelemetry,
+) -> None:
+    mini = FakeMini(drops_on="disable_wobbling")
+    failures = FakeFailures()
+    daemon = FakeDaemon()
+
+    with reachy_motion(mini, failures, daemon) as motion:
+        motion.wake()
+        motion.sleep()
+        await wait_for_commands(otel, 2)
+
+    assert mini.sent == [
+        "enable_motors",
+        "wake_up",
+        "enable_wobbling",
+        "disable_wobbling",
+        "goto_sleep",
+        "disable_motors",
+    ]
+    assert motion_span_summaries(otel) == [
+        ("motion wake", {}, None),
+        ("motion sleep", {}, None),
+        ("motion sleep", {}, None),
+    ]
+    assert daemon.connects == [("localhost", 8000)]
+    assert failures.reported == []
+
+
+async def test_a_command_fails_when_the_daemon_is_unreachable(otel: RecordedTelemetry) -> None:
+    mini = FakeMini(drops_on="wake_up")
+    failures = FakeFailures()
+
+    with reachy_motion(mini, failures, FakeDaemon(reachable=False)) as motion:
+        motion.wake()
+        await wait_for_commands(otel, 1)
+        mini.client.lost = False
+
+    assert failures.reported == [MotionCommandFailed("waking up")]
+
+
+async def test_the_animation_survives_a_lost_connection() -> None:
+    mini = FakeMini(drops_on="set_target")
+    failures = FakeFailures()
+    daemon = FakeDaemon()
+
+    with reachy_motion(mini, failures, daemon) as motion:
+        motion.wake()
+        await collect_targets(mini, 3)
+
+    assert daemon.connects == [("localhost", 8000)]
+    assert failures.reported == []
 
 
 async def test_the_animation_drives_the_robot_while_awake(otel: RecordedTelemetry) -> None:

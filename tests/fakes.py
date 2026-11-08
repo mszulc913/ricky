@@ -4,7 +4,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from opentelemetry import trace
@@ -25,6 +25,7 @@ from ricky.voice.wake.detector import Wake, WakeDetector
 
 if TYPE_CHECKING:
     from opentelemetry.trace import SpanContext
+    from reachy_mini.io.ws_client import WSClient
 
 SAMPLE_RATE = 16_000
 FRAME_SECONDS = CHUNK_SAMPLES / SAMPLE_RATE
@@ -322,6 +323,30 @@ class FakeCompletion(Completion):
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+class FakeRobotClient:
+    def __init__(self, host: str = "localhost", port: int = 8000) -> None:
+        self.host = host
+        self.port = port
+        self.lost = False
+        self.disconnected = False
+
+    def disconnect(self) -> None:
+        self.disconnected = True
+
+
+# WSClient opens a websocket to a running robot daemon on construction.
+class FakeDaemon:
+    def __init__(self, *, reachable: bool = True) -> None:
+        self.reachable = reachable
+        self.connects: list[tuple[str, int]] = []
+
+    def __call__(self, host: str, port: int) -> "WSClient":
+        self.connects.append((host, port))
+        if not self.reachable:
+            raise ConnectionError("connection refused")
+        return cast("WSClient", FakeRobotClient(host, port))
 
 
 class FakeFailures:

@@ -14,6 +14,7 @@ from ricky.failures import Failures, MotionAnimationFailed, MotionCommandFailed
 from ricky.logging import get_logger
 from ricky.robot import Activity, Doa, MotionDevice
 from ricky.robot.reachy.animation import Animation
+from ricky.robot.reachy.connection import RobotConnection
 from ricky.robot.reachy.speaker_tracking import SpeakerDirection
 from ricky.tracing import fail_span
 
@@ -87,10 +88,15 @@ class _QueuedCommand:
 
 class ReachyMotionDevice(MotionDevice):
     def __init__(
-        self, mini: ReachyMini, libraries: Sequence[RecordedMoves], failures: Failures
+        self,
+        mini: ReachyMini,
+        connection: RobotConnection,
+        libraries: Sequence[RecordedMoves],
+        failures: Failures,
     ) -> None:
         super().__init__()
         self._mini = mini
+        self._connection = connection
         self._failures = failures
         self._libraries = {move: library for library in libraries for move in library.list_moves()}
         logger.info("registered moves", moves=len(self._libraries))
@@ -109,7 +115,10 @@ class ReachyMotionDevice(MotionDevice):
     @classmethod
     def for_robot(cls, mini: ReachyMini, failures: Failures) -> Self:
         return cls(
-            mini, [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)], failures
+            mini,
+            RobotConnection(mini),
+            [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)],
+            failures,
         )
 
     @property
@@ -134,7 +143,7 @@ class ReachyMotionDevice(MotionDevice):
         if self._worker.is_alive():
             logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
         # The worker sleeps before exiting; disabling here is the fallback for a hang past the join.
-        self._mini.disable_motors()
+        self._connection.call(self._mini.disable_motors)
 
     def _start(self, activity: Activity) -> None:
         self._enqueue(_Start(activity=activity))
@@ -192,7 +201,7 @@ class ReachyMotionDevice(MotionDevice):
             set_status_on_exception=False,
         ) as span:
             try:
-                self._handle_command(command)
+                self._connection.call(lambda: self._handle_command(command))
             except Exception as error:
                 fail_span(span, error)
                 logger.exception("motion command failed", command=command)
@@ -209,10 +218,10 @@ class ReachyMotionDevice(MotionDevice):
                 self._animation.reset_pose()
             case _Sleep() if self._awake:
                 logger.info("going to sleep")
-                self._awake = False
                 self._animation.reset_pose()
                 self._mini.disable_wobbling()
                 self._mini.goto_sleep()
+                self._awake = False
             case _Start(activity=activity):
                 logger.info("started activity", activity=activity.name)
                 self._animation.start(activity)
@@ -231,8 +240,10 @@ class ReachyMotionDevice(MotionDevice):
                 self._animation.track_speaker_direction(direction, now)
         if self._awake:
             target = self._animation.tick(elapsed)
-            self._mini.set_target(
-                head=target.head, antennas=target.antennas, body_yaw=target.body_yaw
+            self._connection.call(
+                lambda: self._mini.set_target(
+                    head=target.head, antennas=target.antennas, body_yaw=target.body_yaw
+                )
             )
 
     def _play(self, move: str) -> None:
