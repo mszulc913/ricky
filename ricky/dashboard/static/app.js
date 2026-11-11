@@ -1223,7 +1223,7 @@ function renderTranscriptEntry(entry, context) {
   if (entry.role === "user") {
     const first = !context.measured.has(entry.trace_id);
     if (first) context.measured.add(entry.trace_id);
-    return renderUserMessage(entry, first ? turn : null, first ? context.recordingIds[entry.trace_id] : null);
+    return renderUserMessage(entry, first ? turn : null, first ? context.recordingIds[entry.trace_id] || [] : []);
   }
   if (entry.role === "assistant") {
     const calls = entry.blocks.filter((block) => block.type === "tool_call");
@@ -1319,7 +1319,7 @@ function refreshMetadata(detail) {
       const slot = slots.get(entry.id);
       if (slot && first) slot.innerHTML = turns.has(entry.trace_id) ? userMeta(turns.get(entry.trace_id)) : "";
       const controls = recordings.get(entry.id);
-      if (controls && first) controls.innerHTML = recordingIds[entry.trace_id] ? recordingControls(recordingIds[entry.trace_id]) : "";
+      if (controls && first) controls.innerHTML = (recordingIds[entry.trace_id] || []).map(recordingControls).join("");
     } else if (entry.role === "assistant") {
       const slot = slots.get(entry.id);
       if (slot) slot.innerHTML = assistantMetaMarkup(entry, turns.get(entry.trace_id));
@@ -1368,8 +1368,8 @@ function messageShell(entry, body, roleClass, letter, label, meta = "") {
   </article>`;
 }
 
-function renderUserMessage(entry, turn, recordingId) {
-  const controls = `<span class="meta-slot" data-recording-entry="${esc(entry.id)}">${recordingId ? recordingControls(recordingId) : ""}</span>`;
+function renderUserMessage(entry, turn, recordingIds) {
+  const controls = `<span class="meta-slot" data-recording-entry="${esc(entry.id)}">${recordingIds.map(recordingControls).join("")}</span>`;
   const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${turn ? userMeta(turn) : ""}</span>`;
   return messageShell(entry, body, "user", "U", "You", controls);
 }

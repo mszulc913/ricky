@@ -2,6 +2,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -37,7 +38,27 @@ CREATE TABLE IF NOT EXISTS spans (
 )
 """
 
+_LINKS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS links (
+  trace_id TEXT NOT NULL,
+  span_id TEXT NOT NULL,
+  linked_trace_id TEXT NOT NULL,
+  linked_span_id TEXT NOT NULL,
+  attributes TEXT,
+  PRIMARY KEY (trace_id, span_id, linked_trace_id, linked_span_id)
+)
+"""
+
 _SELECT = f"SELECT {', '.join(_COLUMNS)} FROM spans"
+
+_TRACE_IDS_PER_QUERY = 500
+
+
+@dataclass(frozen=True)
+class SpanLink:
+    trace_id: str
+    span_id: str
+    attributes: Mapping[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -51,6 +72,7 @@ class Span:
     parent_span_id: str | None = None
     error_type: str | None = None
     attributes: Mapping[str, object] = field(default_factory=dict)
+    links: tuple[SpanLink, ...] = ()
 
     @property
     def duration_ms(self) -> float | None:
@@ -79,6 +101,26 @@ class SpanStore:
                 f"VALUES ({', '.join(f':{column}' for column in _COLUMNS)})",
                 [_row(span) for span in spans],
             )
+            connection.executemany(
+                "DELETE FROM links WHERE trace_id = ? AND span_id = ?",
+                [(span.trace_id, span.span_id) for span in spans],
+            )
+            connection.executemany(
+                "INSERT INTO links "
+                "(trace_id, span_id, linked_trace_id, linked_span_id, attributes) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [
+                    (
+                        span.trace_id,
+                        span.span_id,
+                        link.trace_id,
+                        link.span_id,
+                        _json_attributes(link.attributes),
+                    )
+                    for span in spans
+                    for link in span.links
+                ],
+            )
             connection.commit()
 
     def close(self) -> None:
@@ -94,6 +136,7 @@ class SpanStore:
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("PRAGMA busy_timeout=5000")
         connection.execute(_SCHEMA)
+        connection.execute(_LINKS_SCHEMA)
         connection.execute("CREATE INDEX IF NOT EXISTS spans_name_start ON spans (name, start_ns)")
         connection.commit()
         self._connection = connection
@@ -105,12 +148,23 @@ class SpanStore:
             return
         cutoff_ns = int((now - RETENTION_DAYS * 24 * 60 * 60) * 1_000_000_000)
         connection.execute("DELETE FROM spans WHERE start_ns < ?", (cutoff_ns,))
+        connection.execute(
+            "DELETE FROM links WHERE (trace_id, span_id) NOT IN "
+            "(SELECT trace_id, span_id FROM spans)"
+        )
         self._last_prune = now
 
 
 class SpanReader:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
+        # A database the store has not opened since links were added has no links table.
+        self._has_links = (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'links'"
+            ).fetchone()
+            is not None
+        )
 
     def since(self, start_ns: int) -> list[Span]:
         return self._spans(f"{_SELECT} WHERE start_ns >= ? ORDER BY start_ns", (start_ns,))
@@ -128,7 +182,31 @@ class SpanReader:
         )
 
     def _spans(self, query: str, parameters: tuple[object, ...]) -> list[Span]:
-        return [_span(row) for row in self._connection.execute(query, parameters).fetchall()]
+        rows = self._connection.execute(query, parameters).fetchall()
+        links = self._links(list(dict.fromkeys(row["trace_id"] for row in rows)))
+        return [_span(row, links.get((row["trace_id"], row["span_id"]), ())) for row in rows]
+
+    def _links(self, trace_ids: Sequence[str]) -> dict[tuple[str, str], list[SpanLink]]:
+        links: dict[tuple[str, str], list[SpanLink]] = defaultdict(list)
+        if not self._has_links:
+            return links
+        for start in range(0, len(trace_ids), _TRACE_IDS_PER_QUERY):
+            batch = trace_ids[start : start + _TRACE_IDS_PER_QUERY]
+            placeholders = ",".join("?" for _ in batch)
+            rows = self._connection.execute(
+                "SELECT trace_id, span_id, linked_trace_id, linked_span_id, attributes "
+                f"FROM links WHERE trace_id IN ({placeholders}) ORDER BY rowid",
+                tuple(batch),
+            ).fetchall()
+            for row in rows:
+                links[row["trace_id"], row["span_id"]].append(
+                    SpanLink(
+                        trace_id=row["linked_trace_id"],
+                        span_id=row["linked_span_id"],
+                        attributes=_attributes(row["attributes"]),
+                    )
+                )
+        return links
 
 
 @contextmanager
@@ -154,11 +232,15 @@ def _row(span: Span) -> dict[str, object]:
         "end_ns": span.end_ns,
         "status": span.status,
         "error_type": span.error_type,
-        "attributes": json.dumps(span.attributes, default=_json_value, sort_keys=True),
+        "attributes": _json_attributes(span.attributes),
     }
 
 
-def _span(row: sqlite3.Row) -> Span:
+def _json_attributes(attributes: Mapping[str, object]) -> str:
+    return json.dumps(attributes, default=_json_value, sort_keys=True)
+
+
+def _span(row: sqlite3.Row, links: Sequence[SpanLink]) -> Span:
     return Span(
         trace_id=row["trace_id"],
         span_id=row["span_id"],
@@ -169,6 +251,7 @@ def _span(row: sqlite3.Row) -> Span:
         status=row["status"],
         error_type=row["error_type"],
         attributes=_attributes(row["attributes"]),
+        links=tuple(links),
     )
 
 

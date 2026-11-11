@@ -33,7 +33,7 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_ON, TraceIdRatioBased
 
 from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal, telemetry_path
 from ricky.logging import get_logger
-from ricky.span_store import Span, SpanStore
+from ricky.span_store import Span, SpanLink, SpanStore
 
 logger = get_logger()
 
@@ -153,6 +153,14 @@ def _stored_span(span: ReadableSpan) -> Span:
         status=span.status.status_code.name.lower(),
         error_type=error_type if isinstance(error_type, str) else None,
         attributes=attributes,
+        links=tuple(
+            SpanLink(
+                trace_id=trace.format_trace_id(link.context.trace_id),
+                span_id=trace.format_span_id(link.context.span_id),
+                attributes=dict(link.attributes or {}),
+            )
+            for link in span.links
+        ),
     )
 
 

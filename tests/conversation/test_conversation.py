@@ -1,5 +1,4 @@
 import asyncio
-import time
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -9,7 +8,8 @@ from typing import override
 
 import pytest
 from opentelemetry import trace
-from opentelemetry.trace import INVALID_SPAN_CONTEXT, StatusCode
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext, SpanKind, StatusCode
 from structlog.testing import capture_logs
 
 from ricky.config import ConfigStore, ConversationConfig
@@ -56,6 +56,10 @@ INTERRUPTED_MESSAGE = Message(
         Text(content="<system>The user interrupted you here; you did not finish speaking.</system>")
     ],
 )
+
+
+def linked_inputs(turn: ReadableSpan) -> list[tuple[SpanContext, object]]:
+    return [(link.context, (link.attributes or {}).get("ricky.input.kind")) for link in turn.links]
 
 
 async def interrupt(conversation: Conversation) -> None:
@@ -378,22 +382,16 @@ async def test_submitting_during_a_response_cuts_it_off(otel: RecordedTelemetry)
 
     harness.conversation.submit("hello")
     await until(lambda: harness.renderer.calls == ["start"])
-    before_submit = time.time_ns()
     harness.conversation.submit("actually, wait")
-    after_submit = time.time_ns()
     await until(lambda: harness.conversation.state is ConversationState.LISTENING)
 
     assert harness.renderer.calls == ["start", "cancelled", "start", "done"]
     assert harness.agent.texts == ["hello", "actually, wait"]
-    [turn] = [
-        span
-        for span in spans_named(otel, "turn")
-        if (span.attributes or {}).get("ricky.turn.request") == "actually, wait"
+    first, second = spans_named(otel, "input")
+    assert [linked_inputs(turn) for turn in spans_named(otel, "turn")] == [
+        [(first.context, "user")],
+        [(second.context, "user")],
     ]
-    submitted_ns = dict(turn.attributes or {})["ricky.turn.submitted_ns"]
-    assert isinstance(submitted_ns, int)
-    assert turn.start_time is not None
-    assert before_submit <= submitted_ns <= after_submit < turn.start_time
 
     await harness.conversation.aclose()
 
@@ -585,7 +583,7 @@ async def test_a_submission_still_waiting_when_the_session_closes_is_dropped() -
 async def test_a_closed_session_drops_the_notices_it_left() -> None:
     harness = build()
     harness.conversation.wake()
-    harness.inbox.add_notice("A motion command failed")
+    harness.inbox.add_notice("A motion command failed", INVALID_SPAN_CONTEXT)
 
     await harness.conversation.sleep()
     harness.conversation.submit("hello")
@@ -929,7 +927,7 @@ async def test_a_refused_request_is_logged_and_reported_as_its_message_alone(
 
 async def test_a_notice_left_while_idle_reaches_the_next_turn_before_the_request() -> None:
     harness = build()
-    harness.inbox.add_notice("A motion command failed")
+    harness.inbox.add_notice("A motion command failed", INVALID_SPAN_CONTEXT)
 
     harness.conversation.submit("hello")
     await harness.conversation.wait_until_responded()
@@ -1048,12 +1046,7 @@ async def test_a_turn_is_traced(
     await harness.conversation.wait_until_responded()
 
     [turn] = spans_named(otel, "turn")
-    attributes = dict(turn.attributes or {})
-    submitted_ns = attributes.pop("ricky.turn.submitted_ns")
-    assert isinstance(submitted_ns, int)
-    assert turn.start_time is not None
-    assert submitted_ns <= turn.start_time
-    assert attributes == {
+    assert turn.attributes == {
         "ricky.turn.request": "hello there",
         "ricky.turn.ended_session": ended_session,
     }
@@ -1148,15 +1141,87 @@ async def test_a_turn_reports_the_session(otel: RecordedTelemetry, tmp_path: Pat
     await harness.conversation.wait_until_responded()
 
     [turn] = spans_named(otel, "turn")
-    attributes = dict(turn.attributes or {})
-    submitted_ns = attributes.pop("ricky.turn.submitted_ns")
-    assert isinstance(submitted_ns, int)
-    assert turn.start_time is not None
-    assert submitted_ns <= turn.start_time
-    assert attributes == {
+    assert turn.attributes == {
         "ricky.turn.request": "hello there",
         "ricky.turn.ended_session": False,
         "gen_ai.conversation.id": str(harness.context.session_id),
     }
+
+    await harness.conversation.aclose()
+
+
+async def test_a_turn_is_a_root_trace_linked_to_the_input_it_answers(
+    otel: RecordedTelemetry,
+) -> None:
+    harness = build()
+
+    with trace.get_tracer(__name__).start_as_current_span("utterance") as utterance:
+        harness.conversation.submit("hello")
+    await harness.conversation.wait_until_responded()
+
+    [submitted] = spans_named(otel, "input")
+    [turn] = spans_named(otel, "turn")
+    assert (submitted.kind, submitted.parent) == (SpanKind.PRODUCER, utterance.get_span_context())
+    assert turn.parent is None
+    assert turn.context is not None
+    assert turn.context.trace_id != utterance.get_span_context().trace_id
+    assert linked_inputs(turn) == [(submitted.context, "user")]
+
+    await harness.conversation.aclose()
+
+
+async def test_a_turn_links_every_input_it_answers(otel: RecordedTelemetry) -> None:
+    harness = build()
+    failure = SpanContext(trace_id=7, span_id=7, is_remote=False)
+    harness.inbox.add_notice("A motion command failed", failure)
+
+    harness.conversation.submit("turn off")
+    harness.conversation.submit("the lights")
+    await harness.conversation.wait_until_responded()
+
+    first, second = spans_named(otel, "input")
+    [turn] = spans_named(otel, "turn")
+    assert harness.agent.texts == [f"{notice('A motion command failed')}\nturn off\nthe lights"]
+    assert linked_inputs(turn) == [
+        (failure, "notice"),
+        (first.context, "user"),
+        (second.context, "user"),
+    ]
+
+    await harness.conversation.aclose()
+
+
+async def test_a_notice_left_outside_any_span_is_not_linked(otel: RecordedTelemetry) -> None:
+    harness = build()
+    harness.inbox.add_notice("A motion command failed", INVALID_SPAN_CONTEXT)
+
+    harness.conversation.submit("hello")
+    await harness.conversation.wait_until_responded()
+
+    [submitted] = spans_named(otel, "input")
+    [turn] = spans_named(otel, "turn")
+    assert linked_inputs(turn) == [(submitted.context, "user")]
+
+    await harness.conversation.aclose()
+
+
+async def test_an_input_missing_from_history_is_linked_again_by_the_turn_that_answers_it(
+    otel: RecordedTelemetry,
+) -> None:
+    context = SlowRecordingContext()
+    harness = build(context=context, timeout=10 * TIMEOUT)
+
+    harness.conversation.submit("turn off")
+    await context.recording.wait()
+    harness.conversation.submit("the lights")
+    context.release.set()
+    await until(lambda: len(harness.agent.texts) == 2)
+    await harness.conversation.wait_until_responded()
+
+    first, second = spans_named(otel, "input")
+    assert [linked_inputs(turn) for turn in spans_named(otel, "turn")] == [
+        [(first.context, "user")],
+        [(first.context, "user"), (second.context, "user")],
+    ]
 
     await harness.conversation.aclose()

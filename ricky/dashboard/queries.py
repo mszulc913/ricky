@@ -1,13 +1,14 @@
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from itertools import pairwise
 
 from ricky import tracing
 from ricky.config import telemetry_path
 from ricky.dashboard.usage import usage_totals
 from ricky.llm.types import Usage
-from ricky.span_store import RETENTION_DAYS, Span, open_span_reader
-from ricky.tracing import SPEECH_DURATION, SPEECH_STARTED_NS, TURN_SUBMITTED_NS
+from ricky.span_store import RETENTION_DAYS, Span, SpanLink, open_span_reader
+from ricky.tracing import INPUT_KIND, SPEECH_DURATION, SPEECH_STARTED_NS, InputKind
 
 _DAY_NS = 24 * 60 * 60 * 1_000_000_000
 _IDLE_GAP_NS = 15 * 60 * 1_000_000_000
@@ -29,6 +30,12 @@ _TIMELINE_PRIORITY = {
 }
 
 
+@dataclass(frozen=True)
+class SessionTurns:
+    summaries: list[dict[str, object]]
+    user_input_trace_ids: dict[str, list[str]]
+
+
 def overview(now_ns: int) -> dict[str, object]:
     with open_span_reader(telemetry_path()) as reader:
         if reader is None:
@@ -37,8 +44,8 @@ def overview(now_ns: int) -> dict[str, object]:
     traces = _traces(spans)
     sessions = _sessions(spans)
     current = _current_session(sessions)
-    current_spans = _session_spans(current, traces)
-    current_turns = [_turn_summary(turn, traces[turn.trace_id]) for turn in current]
+    current_spans = _turn_spans(current, traces)
+    current_turns = [_turn_summary(turn, traces) for turn in current]
     session = None
     if current:
         started, ended = _session_bounds(current_spans)
@@ -61,15 +68,19 @@ def overview(now_ns: int) -> dict[str, object]:
     }
 
 
-def session_turns(trace_ids: Sequence[str]) -> list[dict[str, object]]:
+def session_turns(trace_ids: Sequence[str]) -> SessionTurns:
     with open_span_reader(telemetry_path()) as reader:
         if reader is None:
-            return []
+            return SessionTurns([], {})
         spans = reader.in_traces(trace_ids)
+        turns = [span for span in spans if span.name == tracing.TURN]
+        linked = {trace_id for turn in turns for trace_id in _user_input_trace_ids(turn)}
+        spans += reader.in_traces(sorted(linked - set(trace_ids)))
     traces = _traces(spans)
-    return [
-        _turn_summary(span, traces[span.trace_id]) for span in spans if span.name == tracing.TURN
-    ]
+    return SessionTurns(
+        [_turn_summary(turn, traces) for turn in turns],
+        {turn.trace_id: _user_input_trace_ids(turn) for turn in turns},
+    )
 
 
 def _empty_overview() -> dict[str, object]:
@@ -132,16 +143,17 @@ def _session_bounds(spans: list[Span]) -> tuple[int, int]:
     )
 
 
-def _session_spans(turns: list[Span], traces: dict[str, list[Span]]) -> list[Span]:
-    return [span for turn in turns for span in traces[turn.trace_id]]
+def _turn_spans(turns: list[Span], traces: dict[str, list[Span]]) -> list[Span]:
+    trace_ids = dict.fromkeys(
+        trace_id for turn in turns for trace_id in (turn.trace_id, *_user_input_trace_ids(turn))
+    )
+    return [span for trace_id in trace_ids for span in traces.get(trace_id, [])]
 
 
 def _session_point(turns: list[Span], traces: dict[str, list[Span]]) -> dict[str, object]:
-    spans = _session_spans(turns, traces)
+    spans = _turn_spans(turns, traces)
     started, ended = _session_bounds(spans)
-    waits = [
-        wait for turn in turns if (wait := _turn_wait_ms(turn, traces[turn.trace_id])) is not None
-    ]
+    waits = [wait for turn in turns if (wait := _turn_wait_ms(turn, traces)) is not None]
     return {
         "id": _session_id(turns),
         "started": started,
@@ -194,72 +206,112 @@ def _tokens(chats: list[Span]) -> dict[str, object]:
     return {**totals, "cache_hit_percent": cache_hit}
 
 
-def _turn_wait_ms(turn: Span, trace: list[Span]) -> float | None:
-    first_tts = _first_tts(trace)
-    return _wait_ms(_wait_start_ns(turn, trace), _sound_ns(trace, first_tts))
-
-
-def _turn_summary(turn: Span, trace: list[Span]) -> dict[str, object]:
-    utterance = next((span for span in trace if span.name == tracing.UTTERANCE), None)
-    speech_seconds = (
-        None if utterance is None else utterance.numeric_attribute(tracing.UTTERANCE_DURATION)
+def _turn_wait_ms(turn: Span, traces: dict[str, list[Span]]) -> float | None:
+    turn_spans = _turn_spans([turn], traces)
+    first_tts = _first_tts(turn_spans)
+    return _wait_ms(
+        _wait_start_ns(turn, _user_inputs(turn, traces)), _sound_ns(turn_spans, first_tts)
     )
-    wait_start_ns = _wait_start_ns(turn, trace)
-    first_tts = _first_tts(trace)
+
+
+def _turn_summary(turn: Span, traces: dict[str, list[Span]]) -> dict[str, object]:
+    turn_spans = _turn_spans([turn], traces)
+    inputs = _user_inputs(turn, traces)
+    durations = [
+        duration
+        for item in inputs
+        if item.utterance is not None
+        and (duration := item.utterance.numeric_attribute(tracing.UTTERANCE_DURATION)) is not None
+    ]
+    wait_start_ns = _wait_start_ns(turn, inputs)
+    first_tts = _first_tts(turn_spans)
     return {
         "trace_id": turn.trace_id,
         "request": turn.attributes.get(tracing.TURN_REQUEST),
         "started": turn.start_ns,
         "status": turn.status,
-        "wait_ms": _wait_ms(wait_start_ns, _sound_ns(trace, first_tts)),
-        "stages": _stage_totals(trace),
-        "timeline": _timeline(trace, wait_start_ns, first_tts),
-        **_chat_summary(_first(span for span in trace if _stage(span.name) == tracing.CHAT)),
-        "speech_seconds": None if speech_seconds is None else round(speech_seconds, 2),
+        "wait_ms": _wait_ms(wait_start_ns, _sound_ns(turn_spans, first_tts)),
+        "stages": _stage_totals(turn_spans),
+        "timeline": _timeline(turn_spans, wait_start_ns, first_tts),
+        **_chat_summary(_first(span for span in turn_spans if _stage(span.name) == tracing.CHAT)),
+        "speech_seconds": round(sum(durations), 2) if durations else None,
     }
 
 
-def _first_tts(trace: list[Span]) -> Span | None:
+@dataclass(frozen=True)
+class _UserInput:
+    span: Span
+    utterance: Span | None
+
+
+def _user_input_trace_ids(turn: Span) -> list[str]:
+    return list(dict.fromkeys(link.trace_id for link in _user_links(turn)))
+
+
+def _user_links(turn: Span) -> list[SpanLink]:
+    return [link for link in turn.links if link.attributes.get(INPUT_KIND) == InputKind.USER]
+
+
+def _user_inputs(turn: Span, traces: dict[str, list[Span]]) -> list[_UserInput]:
+    inputs: list[_UserInput] = []
+    for link in _user_links(turn):
+        trace = traces.get(link.trace_id, [])
+        span = next((span for span in trace if span.span_id == link.span_id), None)
+        if span is None:
+            continue
+        utterance = next(
+            (
+                parent
+                for parent in trace
+                if parent.span_id == span.parent_span_id and parent.name == tracing.UTTERANCE
+            ),
+            None,
+        )
+        inputs.append(_UserInput(span, utterance))
+    return inputs
+
+
+def _first_tts(turn_spans: list[Span]) -> Span | None:
     return _first(
         span
-        for span in trace
+        for span in turn_spans
         if _stage(span.name) == tracing.TEXT_TO_SPEECH and span.end_ns is not None
     )
 
 
-def _speech_span(trace: list[Span], first_tts: Span | None) -> Span | None:
+def _speech_span(turn_spans: list[Span], first_tts: Span | None) -> Span | None:
     if first_tts is None or first_tts.parent_span_id is None:
         return None
     return next(
         (
             span
-            for span in trace
+            for span in turn_spans
             if span.name == tracing.SPEAK and span.span_id == first_tts.parent_span_id
         ),
         None,
     )
 
 
-def _sound_ns(trace: list[Span], first_tts: Span | None) -> int | None:
+def _sound_ns(turn_spans: list[Span], first_tts: Span | None) -> int | None:
     if first_tts is None or first_tts.end_ns is None:
         return None
-    speech = _speech_span(trace, first_tts)
+    speech = _speech_span(turn_spans, first_tts)
     started_ns = None if speech is None else speech.attributes.get(SPEECH_STARTED_NS)
     return started_ns if isinstance(started_ns, int) else first_tts.end_ns
 
 
-def _speech_duration_ns(trace: list[Span], first_tts: Span | None) -> int | None:
-    speech = _speech_span(trace, first_tts)
+def _speech_duration_ns(turn_spans: list[Span], first_tts: Span | None) -> int | None:
+    speech = _speech_span(turn_spans, first_tts)
     duration = None if speech is None else speech.numeric_attribute(SPEECH_DURATION)
     return None if duration is None else round(duration * 1_000_000_000)
 
 
-def _wait_start_ns(turn: Span, trace: list[Span]) -> int:
-    utterance = next((span for span in trace if span.name == tracing.UTTERANCE), None)
-    if (speech_end_ns := _speech_end_ns(utterance)) is not None:
-        return speech_end_ns
-    submitted_ns = turn.attributes.get(TURN_SUBMITTED_NS)
-    return submitted_ns if isinstance(submitted_ns, int) else turn.start_ns
+def _wait_start_ns(turn: Span, inputs: list[_UserInput]) -> int:
+    if not inputs:
+        return turn.start_ns
+    last = max(inputs, key=lambda item: item.span.start_ns)
+    speech_end_ns = _speech_end_ns(last.utterance)
+    return last.span.start_ns if speech_end_ns is None else speech_end_ns
 
 
 def _speech_end_ns(utterance: Span | None) -> int | None:
@@ -280,12 +332,12 @@ def _wait_ms(start_ns: int, sound_ns: int | None) -> float | None:
     return round((sound_ns - start_ns) / 1_000_000, 1)
 
 
-def _stage_totals(trace: list[Span]) -> list[dict[str, object]]:
+def _stage_totals(turn_spans: list[Span]) -> list[dict[str, object]]:
     totals: list[dict[str, object]] = []
     for stage in _TIMELINE_PRIORITY:
         durations = [
             ms
-            for span in trace
+            for span in turn_spans
             if _stage(span.name) == stage and (ms := _stage_ms(span)) is not None
         ]
         if durations:
@@ -335,13 +387,15 @@ def _usage(chat: Span) -> Usage:
     )
 
 
-def _timeline(trace: list[Span], start_ns: int, first_tts: Span | None) -> dict[str, object] | None:
+def _timeline(
+    turn_spans: list[Span], start_ns: int, first_tts: Span | None
+) -> dict[str, object] | None:
     if first_tts is None or first_tts.end_ns is None:
         return None
-    sound_ns = _sound_ns(trace, first_tts)
+    sound_ns = _sound_ns(turn_spans, first_tts)
     if sound_ns is None:
         return None
-    duration_ns = _speech_duration_ns(trace, first_tts)
+    duration_ns = _speech_duration_ns(turn_spans, first_tts)
     end_ns = sound_ns + duration_ns if duration_ns is not None else first_tts.end_ns
     if end_ns <= start_ns:
         return None
@@ -360,14 +414,14 @@ def _timeline(trace: list[Span], start_ns: int, first_tts: Span | None) -> dict[
         cuts.update((lower_ns, upper_ns))
 
     previous_end_ns = start_ns
-    for span in _stage_spans(trace, tracing.SPEECH_TO_TEXT):
+    for span in _stage_spans(turn_spans, tracing.SPEECH_TO_TEXT):
         span_end_ns = span.end_ns
         if span_end_ns is None:
             continue
         add(waits, tracing.SPEECH_TO_TEXT, previous_end_ns, span.start_ns)
         add(spans, tracing.SPEECH_TO_TEXT, span.start_ns, span_end_ns)
         previous_end_ns = max(previous_end_ns, span_end_ns)
-    for span in _stage_spans(trace, tracing.CHAT):
+    for span in _stage_spans(turn_spans, tracing.CHAT):
         span_end_ns = span.end_ns
         if span_end_ns is None:
             continue
@@ -378,7 +432,7 @@ def _timeline(trace: list[Span], start_ns: int, first_tts: Span | None) -> dict[
         first_token_ns = span.start_ns + round(first_chunk * 1_000_000_000)
         add(waits, tracing.CHAT, span.start_ns, first_token_ns)
         add(spans, tracing.CHAT, first_token_ns, span_end_ns)
-    for span in _stage_spans(trace, tracing.EXECUTE_TOOL):
+    for span in _stage_spans(turn_spans, tracing.EXECUTE_TOOL):
         if span.end_ns is not None:
             add(spans, tracing.EXECUTE_TOOL, span.start_ns, span.end_ns)
     if duration_ns is None:
@@ -405,9 +459,9 @@ def _timeline(trace: list[Span], start_ns: int, first_tts: Span | None) -> dict[
     }
 
 
-def _stage_spans(trace: list[Span], stage: str) -> list[Span]:
+def _stage_spans(turn_spans: list[Span], stage: str) -> list[Span]:
     return sorted(
-        (span for span in trace if _stage(span.name) == stage), key=lambda span: span.start_ns
+        (span for span in turn_spans if _stage(span.name) == stage), key=lambda span: span.start_ns
     )
 
 

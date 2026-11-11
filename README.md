@@ -103,8 +103,8 @@ with their transcripts. Use it to find out why ricky misheard you. ricky records
 transcription fails. ricky writes a WAV and a JSON file for each recording to
 `$XDG_DATA_HOME/ricky/recordings`. When the recordings use more than
 `stt.recordings.max_megabytes`, ricky deletes the oldest. It always keeps the newest recording.
-In the Conversations tab, `play` next to a spoken message plays its recording, and `open`
-shows it in the Recordings tab. New messages appear within about a second. If the stream
+In the Conversations tab, a spoken message has one `play` and one `open` for each utterance
+that ricky merged into it. `open` shows the recording in the Recordings tab. New messages appear within about a second. If the stream
 stops, the tab updates every 10 s.
 
 The first start writes a token to `settings.json`, and
@@ -143,3 +143,5 @@ and logs to any backend that accepts OTLP. List each endpoint in
 ```
 
 Spans follow the [GenAI semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/).
+ricky makes a separate trace for each response. That trace has a span link to each utterance and
+notice that the response answers.

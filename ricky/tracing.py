@@ -1,5 +1,6 @@
 import contextvars
 from collections.abc import AsyncGenerator, AsyncIterator
+from enum import StrEnum
 
 from opentelemetry import context as otel_context
 from opentelemetry.trace import (
@@ -12,6 +13,7 @@ from opentelemetry.trace import (
 )
 
 TURN = "turn"
+INPUT = "input"
 UTTERANCE = "utterance"
 SPEAK = "speech speak"
 
@@ -21,7 +23,7 @@ TEXT_TO_SPEECH = "text_to_speech"
 EXECUTE_TOOL = "execute_tool"
 
 TURN_REQUEST = "ricky.turn.request"
-TURN_SUBMITTED_NS = "ricky.turn.submitted_ns"
+INPUT_KIND = "ricky.input.kind"
 SPEECH_DURATION = "ricky.speech.duration"
 SPEECH_STARTED_NS = "ricky.speech.started_ns"
 UTTERANCE_DURATION = "ricky.utterance.duration"
@@ -35,6 +37,11 @@ INPUT_TOKENS = "gen_ai.usage.input_tokens"
 OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
 CACHE_READ_TOKENS = "gen_ai.usage.cache_read.input_tokens"
 CACHE_WRITE_TOKENS = "gen_ai.usage.cache_write.input_tokens"
+
+
+class InputKind(StrEnum):
+    USER = "user"
+    NOTICE = "notice"
 
 
 def current_trace_id() -> str | None:

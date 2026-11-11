@@ -1,6 +1,4 @@
 import asyncio
-import contextvars
-import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
@@ -8,7 +6,7 @@ from enum import StrEnum
 from typing import Self
 
 from opentelemetry import trace
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import Span, SpanKind
 
 from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.inbox import Inbox
@@ -18,14 +16,15 @@ from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
 from ricky.llm.summary import SessionSummarizer
-from ricky.llm.types import EndSession, TurnEvent, TurnProgress
+from ricky.llm.types import EndSession, IncomingMessage, TurnEvent, TurnProgress
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
 from ricky.tracing import (
     CONVERSATION_ID,
+    INPUT,
+    INPUT_KIND,
     TURN,
     TURN_REQUEST,
-    TURN_SUBMITTED_NS,
     fail_span,
     untraced_context,
 )
@@ -96,9 +95,10 @@ class Conversation:
     def submit(self, text: str) -> None:
         self.interrupt()
         self.wake()
-        self._inbox.add_user_input(text)
+        with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
+            self._inbox.add_user_input(text, span.get_span_context())
         self._become(ConversationState.RESPONDING)
-        self._enqueue(_RunTurn(contextvars.copy_context(), time.time_ns()))
+        self._enqueue(_RunTurn())
 
     def interrupt(self) -> None:
         # cancel() does nothing on a finished turn, so the worker still acts on its result.
@@ -180,15 +180,15 @@ class Conversation:
     async def _work(self) -> None:
         while True:
             match await self._jobs.get():
-                case _RunTurn() as job:
-                    await self._supervise_turn(job)
+                case _RunTurn():
+                    await self._supervise_turn()
                 case _CloseSession(done):
                     await self._close_session(done)
 
-    async def _supervise_turn(self, job: "_RunTurn") -> None:
+    async def _supervise_turn(self) -> None:
         if self._state is not ConversationState.RESPONDING or not self._inbox.has_user_input:
             return
-        turn = asyncio.create_task(self._run_turn(job.submitted_ns), context=job.trace_context)
+        turn = asyncio.create_task(self._run_turn())
         self._turn = turn
         # wait(), not await: awaiting a turn that was cancelled would raise here
         await asyncio.wait({turn})
@@ -225,16 +225,14 @@ class Conversation:
             if done is not None and not done.done():
                 done.set_result(None)
 
-    async def _run_turn(self, submitted_ns: int) -> bool:
+    async def _run_turn(self) -> bool:
         with (
             self._motion.switch(Activity.ACKNOWLEDGING, on=True),
-            tracer.start_as_current_span(
-                TURN, kind=SpanKind.CONSUMER, attributes={TURN_SUBMITTED_NS: submitted_ns}
-            ) as span,
+            tracer.start_as_current_span(TURN, kind=SpanKind.CONSUMER) as span,
         ):
             progress = TurnProgress()
             try:
-                async with Turn(self._agent.turn(self._inbox.take, progress)) as turn:
+                async with Turn(self._agent.turn(lambda: self._take(span), progress)) as turn:
                     await self._renderer.render(TurnOutput(turn, progress))
             except Exception as error:
                 fail_span(span, error)
@@ -254,11 +252,18 @@ class Conversation:
                 span.set_attribute(CONVERSATION_ID, str(session_id))
             return turn.ended_session
 
+    def _take(self, span: Span) -> IncomingMessage | None:
+        taken = self._inbox.take()
+        if taken is None:
+            return None
+        for source in taken.sources:
+            if source.context.is_valid:
+                span.add_link(source.context, {INPUT_KIND: source.kind})
+        return taken.incoming
 
-@dataclass(frozen=True)
+
 class _RunTurn:
-    trace_context: contextvars.Context
-    submitted_ns: int
+    pass
 
 
 @dataclass(frozen=True)

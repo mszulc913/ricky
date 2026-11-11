@@ -120,6 +120,11 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
         return None
     message_entries = session.message_entries
     trace_ids = list(dict.fromkeys(entry.trace_id for entry in message_entries if entry.trace_id))
+    turns = await asyncio.to_thread(queries.session_turns, trace_ids)
+    recording_ids = await asyncio.to_thread(
+        RecordingStore.heard(config.stt.recordings).ids_by_trace,
+        [trace_id for inputs in turns.user_input_trace_ids.values() for trace_id in inputs],
+    )
     return {
         "id": str(session.metadata.id),
         "name": session.metadata.name,
@@ -134,10 +139,13 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
             "",
         ),
         "usage": usage_totals(session.usages),
-        "turns": await asyncio.to_thread(queries.session_turns, trace_ids),
-        "recording_ids": await asyncio.to_thread(
-            RecordingStore.heard(config.stt.recordings).ids_by_trace, trace_ids
-        ),
+        "turns": turns.summaries,
+        "recording_ids": {
+            turn_trace_id: [
+                recording_ids[trace_id] for trace_id in input_trace_ids if trace_id in recording_ids
+            ]
+            for turn_trace_id, input_trace_ids in turns.user_input_trace_ids.items()
+        },
     }
 
 

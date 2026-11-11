@@ -14,7 +14,7 @@ from ricky.llm.storage import (
     SummaryEntry,
 )
 from ricky.llm.types import Message, Text, Usage
-from ricky.span_store import Span, SpanStore
+from ricky.span_store import Span, SpanLink, SpanStore
 from tests.helpers import RECORDING_STARTED_AT, build_recording, write_session_header
 
 SYSTEM = Message(role="system", content=[Text(content="You are Ricky.")])
@@ -358,7 +358,7 @@ async def test_a_session_detail_lists_the_turns_of_its_traces_once() -> None:
     ]
 
 
-async def test_a_session_detail_links_its_traces_to_their_recordings() -> None:
+async def test_a_session_detail_lists_the_recordings_of_the_inputs_each_turn_answers() -> None:
     config = Config()
     start = datetime.now(UTC)
     metadata = await stored_session(
@@ -369,17 +369,31 @@ async def test_a_session_detail_links_its_traces_to_their_recordings() -> None:
             MessageEntry(message=USER, timestamp=start, trace_id="c" * 32),
         ],
     )
+    inputs = (
+        SpanLink("d" * 32, "1" * 16, {"ricky.input.kind": "user"}),
+        SpanLink("e" * 32, "2" * 16, {"ricky.input.kind": "user"}),
+        SpanLink("f" * 32, "3" * 16, {"ricky.input.kind": "notice"}),
+    )
+    store = SpanStore(telemetry_path())
+    store.write(
+        [
+            Span("b" * 32, "4" * 16, "turn", 3_000, 4_000, links=inputs),
+            Span("c" * 32, "5" * 16, "turn", 5_000, 6_000),
+        ]
+    )
+    store.close()
     root = config.stt.recordings.root
     root.mkdir(parents=True)
-    heard = build_recording(RECORDING_STARTED_AT, trace_id="b" * 32)
-    other = build_recording(RECORDING_STARTED_AT, trace_id="d" * 32)
-    for saved in (heard, other):
+    first = build_recording(RECORDING_STARTED_AT, trace_id="d" * 32)
+    second = build_recording(RECORDING_STARTED_AT, trace_id="e" * 32)
+    unrelated = build_recording(RECORDING_STARTED_AT, trace_id="f" * 32)
+    for saved in (first, second, unrelated):
         (root / f"{saved.id}.json").write_text(saved.model_dump_json())
 
     detail = await data.session_detail(config, str(metadata.id))
 
     assert detail is not None
-    assert detail["recording_ids"] == {"b" * 32: heard.id}
+    assert detail["recording_ids"] == {"b" * 32: [first.id, second.id], "c" * 32: []}
 
 
 async def test_an_unknown_session_is_not_found() -> None:

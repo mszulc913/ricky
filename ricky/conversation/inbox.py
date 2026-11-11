@@ -4,22 +4,39 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
+from opentelemetry.trace import SpanContext
+
 from ricky.config import ConfigView
 from ricky.llm.types import IncomingMessage, Message, Text
+from ricky.tracing import InputKind
 
 
 @dataclass(frozen=True)
 class UserInput:
     text: str
+    span_context: SpanContext
 
 
 @dataclass(frozen=True)
 class SystemNotice:
     text: str
     at: datetime
+    span_context: SpanContext
 
 
 type PendingInput = UserInput | SystemNotice
+
+
+@dataclass(frozen=True)
+class InputSource:
+    context: SpanContext
+    kind: InputKind
+
+
+@dataclass(frozen=True)
+class TakenInputs:
+    incoming: IncomingMessage
+    sources: list[InputSource]
 
 
 class Inbox:
@@ -44,16 +61,16 @@ class Inbox:
     def taken_text(self) -> str:
         return "\n".join(taken.message.text for taken in self._taken)
 
-    def add_user_input(self, text: str) -> None:
+    def add_user_input(self, text: str, span_context: SpanContext) -> None:
         with self._lock:
-            self._user_inputs.append(UserInput(text))
+            self._user_inputs.append(UserInput(text, span_context))
 
-    def add_notice(self, text: str) -> None:
-        notice = SystemNotice(text, self._now().astimezone(self._timezone.read()))
+    def add_notice(self, text: str, span_context: SpanContext) -> None:
+        notice = SystemNotice(text, self._now().astimezone(self._timezone.read()), span_context)
         with self._lock:
             self._notices = _merged(self._notices, [notice])
 
-    def take(self) -> IncomingMessage | None:
+    def take(self) -> TakenInputs | None:
         with self._lock:
             notices, self._notices = self._notices, []
             user_inputs, self._user_inputs = self._user_inputs, []
@@ -62,7 +79,10 @@ class Inbox:
         taken = _Taken(notices, user_inputs, _message([*notices, *user_inputs]))
         self._taken.append(taken)
         session_name = "\n".join(user_input.text for user_input in user_inputs) or None
-        return IncomingMessage(taken.message, session_name=session_name)
+        return TakenInputs(
+            IncomingMessage(taken.message, session_name=session_name),
+            [_source(item) for item in (*notices, *user_inputs)],
+        )
 
     def put_back_inputs_missing_from_history(self, history: Sequence[Message]) -> None:
         missing = [
@@ -101,6 +121,14 @@ def _merged(first: list[SystemNotice], second: list[SystemNotice]) -> list[Syste
 
 def _message(inputs: Sequence[PendingInput]) -> Message:
     return Message(role="user", content=[Text(content="\n".join(map(_render, inputs)))])
+
+
+def _source(item: PendingInput) -> InputSource:
+    match item:
+        case UserInput(span_context=span_context):
+            return InputSource(span_context, InputKind.USER)
+        case SystemNotice(span_context=span_context):
+            return InputSource(span_context, InputKind.NOTICE)
 
 
 def _render(item: PendingInput) -> str:

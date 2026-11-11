@@ -2,10 +2,12 @@ import asyncio
 from datetime import UTC, datetime
 
 import pytest
+from opentelemetry import trace
+from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
-from ricky.conversation.inbox import Inbox
+from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.failures import (
     Failure,
     MotionAnimationFailed,
@@ -20,6 +22,7 @@ from ricky.failures import (
 from ricky.failures.reporter import FailureReporter
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.sounds import Sounds
+from ricky.tracing import InputKind
 from tests.fakes import FakeAudioDevice
 from tests.helpers import TIMEZONE, build_config_store
 
@@ -36,9 +39,12 @@ def sounded(logs: list[EventDict]) -> list[str]:
     return [log["sound"] for log in logs if log["event"] == "sound played"]
 
 
-def noticed(text: str) -> IncomingMessage:
+def noticed(text: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> TakenInputs:
     content = f'<system-notice at="2026-11-05 14:02">{text}</system-notice>'
-    return IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None)
+    return TakenInputs(
+        IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
+        [InputSource(span_context, InputKind.NOTICE)],
+    )
 
 
 @pytest.mark.parametrize(
@@ -124,20 +130,39 @@ async def test_a_second_failure_within_the_cooldown_leaves_its_notice_without_a_
         await asyncio.sleep(0)
 
     assert sounded(logs) == ["error"]
-    assert inbox.take() == IncomingMessage(
-        Message(
-            role="user",
-            content=[
-                Text(
-                    content='<system-notice at="2026-11-05 14:02">'
-                    "Your idle motion animation failed.</system-notice>\n"
-                    '<system-notice at="2026-11-05 14:02">'
-                    "Speech recognition failed; you did not hear what the user said."
-                    "</system-notice>"
-                )
-            ],
+    assert inbox.take() == TakenInputs(
+        IncomingMessage(
+            Message(
+                role="user",
+                content=[
+                    Text(
+                        content='<system-notice at="2026-11-05 14:02">'
+                        "Your idle motion animation failed.</system-notice>\n"
+                        '<system-notice at="2026-11-05 14:02">'
+                        "Speech recognition failed; you did not hear what the user said."
+                        "</system-notice>"
+                    )
+                ],
+            ),
+            session_name=None,
         ),
-        session_name=None,
+        [
+            InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE),
+            InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE),
+        ],
+    )
+
+
+async def test_a_notice_keeps_the_span_of_the_failure_that_left_it() -> None:
+    failures, inbox = build()
+
+    with trace.get_tracer(__name__).start_as_current_span("speech_to_text") as span:
+        failures.report(TranscriptionFailed())
+    await asyncio.sleep(0)
+
+    assert inbox.take() == noticed(
+        "Speech recognition failed; you did not hear what the user said.",
+        span.get_span_context(),
     )
 
 

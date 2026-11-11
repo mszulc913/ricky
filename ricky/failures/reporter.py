@@ -1,6 +1,8 @@
 import asyncio
 import time
 
+from opentelemetry.trace import get_current_span
+
 from ricky.conversation.inbox import Inbox
 from ricky.failures.failures import Failure, notice_for
 from ricky.logging import get_logger
@@ -25,7 +27,7 @@ class FailureReporter:
         self._sound()
         notice = notice_for(failure)
         if notice is not None:
-            self._inbox.add_notice(notice)
+            self._inbox.add_notice(notice, get_current_span().get_span_context())
 
     def _sound(self) -> None:
         now = time.monotonic()

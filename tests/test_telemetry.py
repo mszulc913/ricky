@@ -29,7 +29,7 @@ from opentelemetry.trace import Status, StatusCode
 from structlog.testing import capture_logs
 
 from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal, telemetry_path
-from ricky.span_store import Span, open_span_reader
+from ricky.span_store import Span, SpanLink, open_span_reader
 from ricky.telemetry import (
     SQLiteSpanExporter,
     _build_logger_provider,
@@ -467,6 +467,37 @@ async def test_local_mode_stores_spans(tmp_path: Path, monkeypatch: pytest.Monke
             attributes={},
         ),
     ]
+
+
+async def test_local_mode_stores_the_links_of_a_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    provider = tracer_of(TelemetryConfig(local_storage=True))
+    assert provider is not None
+    tracer = provider.get_tracer(__name__)
+    first = tracer.start_span("first input")
+    second = tracer.start_span("second input")
+    consumer = tracer.start_span("consumer", links=[trace.Link(first.get_span_context())])
+    consumer.add_link(second.get_span_context(), {"ricky.input.kind": "user"})
+    for span in (first, second, consumer):
+        span.end()
+    await asyncio.to_thread(provider.force_flush)
+    await asyncio.to_thread(provider.shutdown)
+
+    [stored] = [span for span in stored_spans() if span.name == "consumer"]
+
+    assert stored.links == (
+        SpanLink(
+            trace_id=f"{first.get_span_context().trace_id:032x}",
+            span_id=f"{first.get_span_context().span_id:016x}",
+        ),
+        SpanLink(
+            trace_id=f"{second.get_span_context().trace_id:032x}",
+            span_id=f"{second.get_span_context().span_id:016x}",
+            attributes={"ricky.input.kind": "user"},
+        ),
+    )
 
 
 async def test_local_storage_keeps_every_span_whatever_the_sample_ratio(
