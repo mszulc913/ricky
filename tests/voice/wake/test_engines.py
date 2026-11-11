@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from unittest.mock import ANY
 
 import pytest
 
@@ -38,9 +39,12 @@ def build_detector(
     return build_wake_detector(config, stt, features, recorder=recorder, failures=FakeFailures())
 
 
-async def sentences(detector: WakeDetector, stream: SegmentedStream) -> list[str]:
-    verdicts = [await detector.detect(heard, utterance) for heard, utterance in stream]
-    return [verdict.sentence for verdict in verdicts if verdict is not None]
+async def first_wake(detector: WakeDetector, stream: SegmentedStream) -> Wake | None:
+    for heard, utterance in stream:
+        wake = await detector.detect(heard, utterance)
+        if wake is not None:
+            return wake
+    return None
 
 
 @pytest.mark.parametrize(("threshold", "expected"), [(0.5, True), (1.0, False)])
@@ -51,37 +55,51 @@ async def test_the_openwakeword_engine_listens_for_hey_ricky_with_the_configured
     tmp_path: Path,
     recorder: Recorder,
 ) -> None:
-    config = WakeConfig(engine="openwakeword", threshold=threshold)
+    config = WakeConfig(engine="openwakeword", threshold=threshold, trusted_threshold=1.0)
     stream = segmented(spoken("hey_ricky.wav"), stt_config(tmp_path))
     detector = build_detector(config, FakeSpeechToText(), lambda: feature_models, recorder)
 
-    woken = bool(await sentences(detector, stream))
+    woken = await first_wake(detector, stream)
 
-    assert woken is expected
+    assert (woken is not None) is expected
 
 
 @pytest.mark.parametrize(
     ("transcript", "expected"),
     [
-        pytest.param("Hej Ricky, stop", ["Hej Ricky, stop"], id="phrase"),
-        pytest.param("Hey, tricky.", [], id="no-phrase"),
+        pytest.param("Hej Ricky", True, id="phrase"),
+        pytest.param("Hey, tricky.", False, id="no-phrase"),
     ],
 )
 async def test_the_default_engine_wakes_when_the_transcript_confirms_the_model(
-    transcript: str, expected: list[str], feature_models: FeatureModels, tmp_path: Path
+    transcript: str, expected: bool, feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    config = WakeConfig(phrases=("hej ricky",))
+    config = WakeConfig(phrases=("hej ricky",), trusted_threshold=1.0)
     stt = stt_config(tmp_path)
     stream = segmented(spoken("hey_ricky.wav"), stt)
 
     async with Recorder(stt) as recorder:
         detector = build_detector(
-            config, FakeSpeechToText([transcript]), lambda: feature_models, recorder
+            config, FakeSpeechToText([transcript] * len(stream)), lambda: feature_models, recorder
         )
-        woken = await sentences(detector, stream)
+        woken = await first_wake(detector, stream)
 
-    assert woken == expected
+    assert (woken is not None) is expected
     assert RecordingStore.heard(stt.read().recordings).recent(limit=10) == []
+
+
+async def test_the_default_engine_trusts_a_score_at_the_configured_trusted_threshold(
+    feature_models: FeatureModels, tmp_path: Path, recorder: Recorder
+) -> None:
+    config = WakeConfig(threshold=0.5, trusted_threshold=0.5)
+    stream = segmented(spoken("hey_ricky.wav"), stt_config(tmp_path))
+    stt = FakeSpeechToText()
+    detector = build_detector(config, stt, lambda: feature_models, recorder)
+
+    woken = await first_wake(detector, stream)
+
+    assert woken == Wake(score=ANY)
+    assert stt.transcribed == []
 
 
 async def test_the_default_engine_keeps_false_wakes_within_the_configured_megabytes(
@@ -89,12 +107,13 @@ async def test_the_default_engine_keeps_false_wakes_within_the_configured_megaby
 ) -> None:
     stt = stt_config(tmp_path, false_wakes_max_megabytes=0.000_001)
     stream = segmented(spoken("hey_ricky.wav"), stt)
-    transcripts = FakeSpeechToText(["Hey, tricky.", "tricky", "Hey, sticky.", "sticky"])
+    config = WakeConfig(trusted_threshold=1.0)
 
     async with Recorder(stt) as recorder:
-        detector = build_detector(WakeConfig(), transcripts, lambda: feature_models, recorder)
-        for _ in range(2):
-            await sentences(detector, stream)
+        for transcript in ["tricky", "sticky"]:
+            transcripts = FakeSpeechToText([transcript] * len(stream))
+            detector = build_detector(config, transcripts, lambda: feature_models, recorder)
+            await first_wake(detector, stream)
 
     kept = RecordingStore.false_wakes(stt.read().recordings).recent(limit=10)
     assert [false_wake.transcript for false_wake in kept] == ["sticky"]
@@ -132,5 +151,5 @@ async def test_the_transcript_engine_listens_for_the_configured_phrases_and_keep
         verdict = await detector.detect(HeardFrame(silence_frame(), False), utterance)
 
     kept = RecordingStore.heard(stt.read().recordings).recent(limit=10)
-    assert verdict == Wake("Hej Ricky, stop")
+    assert verdict == Wake("stop")
     assert [recording.transcript for recording in kept] == ["Hej Ricky, stop"]

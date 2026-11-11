@@ -34,6 +34,7 @@ def build_wake_detector(
                 _openwakeword_detector(config, features),
                 stt,
                 WakePhrases.from_config(config),
+                trusted_threshold=config.trusted_threshold,
                 recorder=recorder,
                 failures=failures,
             )

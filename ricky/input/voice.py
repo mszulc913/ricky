@@ -121,12 +121,15 @@ class VoiceInput(Input):
                     return
                 if not transcript:
                     return
-                if recording.after_wake and not self._wake_phrases.remainder(transcript):
+                sentence = (
+                    self._wake_phrases.remainder(transcript) if recording.after_wake else transcript
+                )
+                if not sentence:
                     logger.debug(
                         "transcript has no sentence after the wake word", content=transcript
                     )
                     return
-                self._conversation.submit(transcript)
+                self._conversation.submit(sentence)
 
     def _on_speech_start(self) -> None:
         barge_in = self._conversation.state is ConversationState.RESPONDING

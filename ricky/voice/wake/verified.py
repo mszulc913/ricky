@@ -1,4 +1,3 @@
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -15,8 +14,10 @@ from ricky.voice.wake.transcript import WakePhrases
 logger = get_logger()
 
 
-class _Peak(NamedTuple):
-    scored: Scored
+class _Rejected(NamedTuple):
+    frames: list[AudioFrame]
+    transcript: str
+    score: float
     at: datetime
 
 
@@ -27,49 +28,69 @@ class VerifiedWakeDetector(WakeDetector):
         stt: SpeechToText,
         phrases: WakePhrases,
         *,
+        trusted_threshold: float,
         recorder: Recorder,
         failures: Failures,
     ) -> None:
         self._detector = detector
         self._stt = stt
         self._phrases = phrases
+        self._trusted_threshold = trusted_threshold
         self._recorder = recorder
         self._failures = failures
-        self._peak: _Peak | None = None
+        self._checked_score: float | None = None
+        self._transcription_failed = False
+        self._rejected: _Rejected | None = None
 
     async def detect(self, heard: HeardFrame, utterance: Utterance | None) -> Wake | None:
         fired = await self._detector.fire(heard, utterance)
-        if fired is not None and (self._peak is None or fired.score > self._peak.scored.score):
-            self._peak = _Peak(fired, datetime.now(UTC))
-        if utterance is None:
-            return None
-        peak, self._peak = self._peak, None
-        if peak is None:
-            return None
-        try:
-            transcript = await self._stt.transcribe(utterance.frames)
-        except TranscriptionError:
-            logger.exception("transcription failed")
-            self._failures.report(WakeVerificationFailed())
-            return None
-        wake = self._phrases.wake(transcript)
-        if wake is None:
-            await self._keep_false_wake(peak, utterance=transcript)
-            return None
-        return replace(wake, score=peak.scored.score)
+        wake = None
+        if fired is not None and (self._checked_score is None or fired.score > self._checked_score):
+            wake = await self._verify(fired)
+        if wake is not None:
+            self._forget()
+        elif utterance is not None:
+            self._keep_false_wake()
+        return wake
 
     def reset(self) -> None:
         self._detector.reset()
-        self._peak = None
+        self._forget()
 
-    async def _keep_false_wake(self, peak: _Peak, *, utterance: str) -> None:
-        heard = [AudioFrame(pcm=peak.scored.audio, sample_rate=SAMPLE_RATE)]
+    async def _verify(self, fired: Scored) -> Wake | None:
+        self._checked_score = fired.score
+        if fired.score >= self._trusted_threshold:
+            return Wake(score=fired.score)
+        if self._transcription_failed:
+            return None
+        frames = [AudioFrame(pcm=fired.audio, sample_rate=SAMPLE_RATE)]
         try:
-            transcript = await self._stt.transcribe(heard)
+            transcript = await self._stt.transcribe(frames)
         except TranscriptionError:
-            logger.warning("could not transcribe a false wake", exc_info=True)
+            logger.exception("transcription failed")
+            self._failures.report(WakeVerificationFailed())
+            self._transcription_failed = True
+            return None
+        if self._phrases.is_heard_in(transcript):
+            return Wake(score=fired.score)
+        logger.debug("no wake word", content=transcript, score=fired.score)
+        self._rejected = _Rejected(frames, transcript, fired.score, datetime.now(UTC))
+        return None
+
+    def _keep_false_wake(self) -> None:
+        rejected = self._rejected
+        self._forget()
+        if rejected is None:
             return
-        logger.info("false wake", content=transcript, utterance=utterance, score=peak.scored.score)
+        logger.info("false wake", content=rejected.transcript, score=rejected.score)
         self._recorder.keep_false_wake(
-            heard, ended_at=peak.at, transcript=transcript, score=peak.scored.score
+            rejected.frames,
+            ended_at=rejected.at,
+            transcript=rejected.transcript,
+            score=rejected.score,
         )
+
+    def _forget(self) -> None:
+        self._checked_score = None
+        self._transcription_failed = False
+        self._rejected = None

@@ -520,6 +520,7 @@ class WakeConfig(_Model):
             "How the assistant hears its wake word: transcript matches phrases in the "
             "transcript of every utterance heard while idle; openwakeword runs the model "
             "from the model setting on the microphone stream; openwakeword+transcript wakes "
+            "at once when the model score reaches trusted_threshold, and for a lower score "
             "only when the speech-to-text model also hears a phrase in the audio the model "
             "fired on."
         ),
@@ -528,9 +529,10 @@ class WakeConfig(_Model):
         default=("hej ricky", "hej riki", "hey ricky", "hi ricky"),
         description=(
             "Phrases the assistant listens for: the transcript and openwakeword+transcript "
-            "engines match them, wake-record asks for them, and the openwakeword engine checks "
-            "that a same-breath sentence follows one; given as a JSON list or a "
-            "comma-separated string, matching ignores case."
+            "engines match them, wake-record asks for them, and after an openwakeword or "
+            "openwakeword+transcript wake the assistant submits only the words after the "
+            "first phrase in the transcript; a phrase can be anywhere in the transcript; "
+            "given as a JSON list or a comma-separated string, matching ignores case."
         ),
     )
     min_remainder_len: int = Field(
@@ -553,6 +555,22 @@ class WakeConfig(_Model):
         le=1,
         description="Wake model score at or above which the wake word counts as heard.",
     )
+    trusted_threshold: float = Field(
+        default=0.85,
+        ge=0,
+        le=1,
+        description=(
+            "Wake model score at or above which the openwakeword+transcript engine wakes "
+            "without asking the speech-to-text model; below it, the engine transcribes the "
+            "audio the model fired on."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _trusted_above_threshold(self) -> Self:
+        if self.trusted_threshold < self.threshold:
+            raise ValueError("trusted_threshold must not be below threshold")
+        return self
 
 
 class AlertsConfig(_Model):

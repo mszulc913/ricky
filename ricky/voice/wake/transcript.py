@@ -20,22 +20,26 @@ class WakePhrases:
         return cls(list(config.phrases), min_remainder_len=config.min_remainder_len)
 
     def remainder(self, text: str) -> str | None:
+        after = self._words_after(text)
+        if after is None:
+            return None
+        remainder = " ".join(after)
+        if remainder and len(remainder) < self._min_remainder_len:
+            return None
+        return remainder
+
+    def is_heard_in(self, text: str) -> bool:
+        return self._words_after(text) is not None
+
+    def _words_after(self, text: str) -> list[str] | None:
         heard = [(normalized, raw) for raw in text.split() if (normalized := _normalize_word(raw))]
         spoken = tuple(normalized for normalized, _ in heard)
-        for phrase in self._phrases:
-            if spoken[: len(phrase)] != phrase:
-                continue
-            remainder = " ".join(raw for _, raw in heard[len(phrase) :])
-            if remainder and len(remainder) < self._min_remainder_len:
-                return None
-            return remainder
+        for start in range(len(spoken)):
+            for phrase in self._phrases:
+                end = start + len(phrase)
+                if spoken[start:end] == phrase:
+                    return [raw for _, raw in heard[end:]]
         return None
-
-    def wake(self, transcript: str) -> Wake | None:
-        remainder = self.remainder(transcript)
-        if remainder is None:
-            return None
-        return Wake(transcript if remainder else "")
 
 
 class TranscriptWakeDetector(WakeDetector):
@@ -55,10 +59,11 @@ class TranscriptWakeDetector(WakeDetector):
         except TranscriptionError:
             logger.warning("transcription failed", exc_info=True)
             return None
-        wake = self._phrases.wake(transcript)
-        if wake is None:
+        remainder = self._phrases.remainder(transcript)
+        if remainder is None:
             logger.debug("no wake word")
-        return wake
+            return None
+        return Wake(remainder)
 
     def reset(self) -> None: ...
 

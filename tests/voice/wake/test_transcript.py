@@ -97,18 +97,59 @@ def test_phrases_are_normalized_at_construction() -> None:
     "utterance",
     [
         "what time is it",
-        "please hey ricky stop",
         "hey rickyy stop",
         "hey",
         "",
     ],
 )
-def test_utterances_without_a_leading_wake_phrase_do_not_wake(utterance: str) -> None:
+def test_utterances_without_a_wake_phrase_do_not_wake(utterance: str) -> None:
     wake_words = WakePhrases(["hey ricky"], min_remainder_len=2)
 
     remainder = wake_words.remainder(utterance)
 
     assert remainder is None
+
+
+@pytest.mark.parametrize(
+    "utterance",
+    [
+        "please hey ricky stop",
+        "so I said, Hey Ricky. stop",
+        "hey hey ricky stop",
+    ],
+)
+def test_a_phrase_after_other_words_wakes_with_the_words_after_it(utterance: str) -> None:
+    wake_words = WakePhrases(["hey ricky"], min_remainder_len=2)
+
+    remainder = wake_words.remainder(utterance)
+
+    assert remainder == "stop"
+
+
+def test_the_first_of_two_phrases_wakes_with_the_second_in_the_words_after_it() -> None:
+    wake_words = WakePhrases(["hey ricky"], min_remainder_len=2)
+
+    remainder = wake_words.remainder("hey ricky say hey ricky")
+
+    assert remainder == "say hey ricky"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Hey Ricky.", True),
+        ("said hey Ricky", True),
+        ("Hey Ricky, a", True),
+        ("Hey, tricky.", False),
+        ("", False),
+    ],
+)
+def test_a_phrase_is_heard_anywhere_and_needs_no_remainder(text: str, expected: bool) -> None:
+    wake_words = WakePhrases(["hey ricky"], min_remainder_len=2)
+
+    heard = wake_words.is_heard_in(text)
+
+    assert heard is expected
 
 
 @pytest.mark.parametrize(

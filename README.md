@@ -65,8 +65,9 @@ Say "hey ricky" to start a conversation; your first sentence can follow in the s
 Then talk without the wake word until you tell ricky to sleep or `conversation.timeout`
 (default 120 seconds) passes with no speech. The default
 `openwakeword+transcript` engine listens with the bundled `ricky/voice/wake/hey_ricky.onnx`
-model. When the model fires, ricky waits for the end of the utterance and sends it to the speech-to-text model.
-Ricky wakes only if the transcript starts with one of `wake.phrases`. On first start it downloads two
+model. A model score at or above `wake.trusted_threshold` wakes ricky at once. For a lower score,
+ricky sends the 2 s of audio that the model fired on to the speech-to-text model, and wakes only if
+one of `wake.phrases` is in that transcript. On first start it downloads two
 openWakeWord feature models into `~/.cache/ricky`.
 
 For another phrase, train an [openWakeWord](https://github.com/dscripka/openWakeWord) model

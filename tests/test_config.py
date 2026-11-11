@@ -522,6 +522,7 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"stt.vad_release_threshold": 0.6},
         {"wake.threshold": -0.1},
         {"wake.threshold": 1.5},
+        {"wake.trusted_threshold": 1.5},
         {"tts.volume_boost": -1},
         {"tts.volume_boost": 4.1},
         {"tts.volume_boost": "inf"},
@@ -568,6 +569,37 @@ def test_a_start_threshold_below_the_release_threshold_is_rejected(
 
     assert config_store.current == open_config_store().current
     assert not settings_path().exists()
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"wake.threshold": 0.5, "wake.trusted_threshold": 0.4},
+        {"wake.threshold": 0.9},
+        {"wake.trusted_threshold": 0.5},
+    ],
+)
+def test_a_trusted_wake_threshold_below_the_wake_threshold_is_rejected(
+    edits: dict[str, object],
+) -> None:
+    config_store = open_config_store()
+
+    with pytest.raises(ConfigError, match="trusted_threshold must not be below threshold"):
+        config_store.apply(edits)
+
+    assert config_store.current == open_config_store().current
+    assert not settings_path().exists()
+
+
+def test_a_trusted_wake_threshold_equal_to_the_wake_threshold_is_accepted() -> None:
+    config_store = open_config_store()
+
+    config_store.apply({"wake.threshold": 0.7, "wake.trusted_threshold": 0.7})
+
+    assert (config_store.current.wake.threshold, config_store.current.wake.trusted_threshold) == (
+        0.7,
+        0.7,
+    )
 
 
 def test_the_default_thresholds_leave_room_for_hysteresis() -> None:
@@ -727,6 +759,7 @@ def test_config_options_lists_every_setting() -> None:
         "wake.min_remainder_len",
         "wake.model",
         "wake.threshold",
+        "wake.trusted_threshold",
         "alerts.enabled",
         "telemetry.service_name",
         "telemetry.local_storage",

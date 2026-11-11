@@ -392,7 +392,7 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="hey ricky how are you")])),
+        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]
 
@@ -428,7 +428,7 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                     )
                 ],
             ),
-            Message(role="user", content=[Text(content="hey ricky how are you")]),
+            Message(role="user", content=[Text(content="how are you")]),
         ),
     ]
 
@@ -458,7 +458,7 @@ async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="hey ricky how are you")])),
+        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
     ]
 
 

@@ -179,13 +179,13 @@ async def test_wake_word_alone_wakes_the_session_without_submitting() -> None:
     assert harness.conversation.interactions == Interactions(wakes=1)
 
 
-async def test_wake_word_with_a_command_submits_them_together() -> None:
+async def test_wake_word_with_a_command_submits_the_command() -> None:
     harness = build(frames=[speech_frame()] * 3, transcripts=["Hey Ricky what time is it?"])
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(
-        submitted=("Hey Ricky what time is it?",), wakes=1
+        submitted=("what time is it?",), wakes=1
     )
 
 
@@ -247,7 +247,7 @@ async def test_recording_opens_with_the_preroll_and_closes_after_the_silence() -
     # the preroll ends on the frame that opened the recording, so only one speech
     # frame and the closing silence are added to it
     assert harness.stt.transcribed == [PREROLL_FRAMES + 1 + SILENCE_FRAMES]
-    assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
+    assert harness.conversation.interactions == Interactions(submitted=("go",), wakes=1)
 
 
 async def test_a_short_gap_does_not_end_the_utterance() -> None:
@@ -258,9 +258,7 @@ async def test_a_short_gap_does_not_end_the_utterance() -> None:
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.stt.transcribed == [1 + len(frames) - 1 + SILENCE_FRAMES]
-    assert harness.conversation.interactions == Interactions(
-        submitted=("hey ricky go on",), wakes=1
-    )
+    assert harness.conversation.interactions == Interactions(submitted=("go on",), wakes=1)
 
 
 async def test_two_utterances_in_one_session_are_submitted_separately() -> None:
@@ -407,7 +405,7 @@ async def test_too_little_speech_does_not_interrupt_a_response(frames: list[Audi
         (
             ConversationState.IDLE,
             "hey ricky go",
-            Interactions(submitted=("hey ricky go",), wakes=1),
+            Interactions(submitted=("go",), wakes=1),
         ),
         (
             ConversationState.LISTENING,
@@ -470,7 +468,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
             await task
 
     assert stt.transcribed == [5]
-    assert conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
+    assert conversation.interactions == Interactions(submitted=("go",), wakes=1)
 
 
 async def test_a_failed_idle_transcription_is_dropped_quietly_and_listening_continues() -> None:
@@ -485,12 +483,12 @@ async def test_a_failed_idle_transcription_is_dropped_quietly_and_listening_cont
         1 + 2 + SILENCE_FRAMES,
         PREROLL_FRAMES + 2 + SILENCE_FRAMES,
     ]
-    assert harness.conversation.interactions == Interactions(submitted=("hey ricky go",), wakes=1)
+    assert harness.conversation.interactions == Interactions(submitted=("go",), wakes=1)
     assert logged_errors(logs) == []
     assert harness.failures.reported == []
 
 
-async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it() -> None:
+async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted() -> None:
     harness = build(
         frames=[speech_frame()] * 4,
         transcripts=["hey ricky what time is it?"],
@@ -501,7 +499,7 @@ async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted_with_it
 
     assert harness.stt.transcribed == [4 + SILENCE_FRAMES]
     assert harness.conversation.interactions == Interactions(
-        submitted=("hey ricky what time is it?",), wakes=1, keep_alives=2
+        submitted=("what time is it?",), wakes=1, keep_alives=2
     )
 
 
@@ -670,7 +668,7 @@ async def test_a_wake_sentence_is_submitted_inside_its_utterance(otel: RecordedT
     await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
 
     [utterance] = spans_named(otel, "utterance")
-    assert harness.conversation.submissions == [("hey ricky go", utterance.context)]
+    assert harness.conversation.submissions == [("go", utterance.context)]
 
 
 async def test_a_sentence_after_a_heard_wake_word_is_recorded_as_one_utterance(
@@ -690,7 +688,7 @@ async def test_a_sentence_after_a_heard_wake_word_is_recorded_as_one_utterance(
     assert utterance.status.status_code is StatusCode.UNSET
     assert transcription.parent == utterance.context
     assert harness.conversation.keep_alives == [utterance.context] * 2
-    assert harness.conversation.submissions == [("hey ricky go", utterance.context)]
+    assert harness.conversation.submissions == [("go", utterance.context)]
 
 
 async def test_each_utterance_is_its_own_trace(otel: RecordedTelemetry) -> None:
@@ -712,14 +710,25 @@ async def test_each_utterance_is_its_own_trace(otel: RecordedTelemetry) -> None:
 
 
 @pytest.mark.parametrize(
-    ("state", "transcript"),
+    ("state", "transcript", "submitted"),
     [
-        pytest.param(ConversationState.LISTENING, "and the weather?", id="awake"),
-        pytest.param(ConversationState.IDLE, "hey ricky what time is it?", id="wake-sentence"),
+        pytest.param(
+            ConversationState.LISTENING, "and the weather?", "and the weather?", id="awake"
+        ),
+        pytest.param(
+            ConversationState.IDLE,
+            "hey ricky what time is it?",
+            "what time is it?",
+            id="wake-sentence",
+        ),
     ],
 )
 async def test_a_recording_shares_the_trace_of_its_submission(
-    otel: RecordedTelemetry, tmp_path: Path, state: ConversationState, transcript: str
+    otel: RecordedTelemetry,
+    tmp_path: Path,
+    state: ConversationState,
+    transcript: str,
+    submitted: str,
 ) -> None:
     config_store = build_config_store(
         stt=SttConfig(
@@ -750,20 +759,21 @@ async def test_a_recording_shares_the_trace_of_its_submission(
 
     [utterance] = spans_named(otel, "utterance")
     [recording] = RecordingStore(tmp_path, max_bytes=1_000_000, schema=Recording).recent(limit=10)
-    assert conversation.submissions == [(transcript, utterance.context)]
+    assert conversation.submissions == [(submitted, utterance.context)]
     assert (recording.transcript, recording.trace_id) == (
         transcript,
         format_trace_id(utterance.context.trace_id),
     )
 
 
-async def test_the_verified_engine_submits_the_whole_transcript_when_the_utterance_closes(
+async def test_the_verified_engine_wakes_on_the_window_and_submits_the_words_after_the_phrase(
     feature_models: FeatureModels,
 ) -> None:
     config_store = build_config_store(stt=SttConfig(silence_seconds=1.0))
-    stt = FakeSpeechToText(["Hey Ricky, what time is it?"])
+    stt = FakeSpeechToText(["Hey Ricky", "So I said, Hey Ricky, what time is it?"])
     conversation = FakeConversation()
-    frames = [heard.frame for heard in spoken("hey_ricky.wav")]
+    phrase = [heard.frame for heard in spoken("hey_ricky.wav")][: -int(1.5 / FRAME_SECONDS)]
+    frames = phrase + [speech_frame()] * 3 + [silence_frame()] * int(1.5 / FRAME_SECONDS)
     detector = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=0.5)
 
     with capture_logs() as logs:
@@ -778,6 +788,7 @@ async def test_the_verified_engine_submits_the_whole_transcript_when_the_utteran
                     detector,
                     stt,
                     WakePhrases(PHRASES, min_remainder_len=2),
+                    trusted_threshold=1.0,
                     recorder=recorder,
                     failures=FakeFailures(),
                 ),
@@ -788,12 +799,14 @@ async def test_the_verified_engine_submits_the_whole_transcript_when_the_utteran
             await run_until(voice, lambda: len(conversation.submissions) == 1)
 
     [woken] = [log for log in logs if log["event"] == "woken"]
-    assert conversation.interactions == Interactions(("Hey Ricky, what time is it?",), 1, 0, 0)
-    assert len(stt.transcribed) == 1
+    assert conversation.interactions == Interactions(
+        submitted=("what time is it?",), wakes=1, keep_alives=3
+    )
+    assert stt.transcribed == [1, ANY]
     assert woken == {
         "event": "woken",
         "log_level": "info",
-        "content": "Hey Ricky, what time is it?",
+        "content": "",
         "score": ANY,
     }
     assert woken["score"] >= 0.5
