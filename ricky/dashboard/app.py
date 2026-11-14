@@ -218,9 +218,14 @@ async def _status(_request: web.Request) -> web.Response:
     )
 
 
-async def _vitals(_request: web.Request) -> web.Response:
+async def _vitals(request: web.Request) -> web.Response:
     result = await asyncio.to_thread(queries.overview, time.time_ns())
-    return web.json_response(result)
+    wake_config = request.app[_CONFIG_STORE].current.wake
+    thresholds = {
+        "threshold": wake_config.threshold,
+        "trusted_threshold": wake_config.trusted_threshold,
+    }
+    return web.json_response({**result, "wake_thresholds": thresholds})
 
 
 async def _listening_stream(request: web.Request) -> web.StreamResponse:

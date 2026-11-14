@@ -65,6 +65,7 @@ def overview(now_ns: int) -> dict[str, object]:
         "ttft": _summary(_numbers(current_turns, "ttft_ms")),
         "speed": _summary(_numbers(current_turns, "tokens_per_second")),
         "audio": _summary(_numbers(current_turns, "speech_seconds")),
+        "wakes": _wakes(spans),
     }
 
 
@@ -93,6 +94,7 @@ def _empty_overview() -> dict[str, object]:
         "ttft": _summary([]),
         "speed": _summary([]),
         "audio": _summary([]),
+        "wakes": [],
     }
 
 
@@ -167,6 +169,18 @@ def _session_point(turns: list[Span], traces: dict[str, list[Span]]) -> dict[str
         },
         "tokens": _tokens(_chats(spans)),
     }
+
+
+def _wakes(spans: list[Span]) -> list[dict[str, object]]:
+    return [
+        {
+            "at": span.start_ns,
+            "score": span.numeric_attribute(tracing.WAKE_SCORE),
+            "outcome": span.attributes.get(tracing.WAKE_OUTCOME),
+        }
+        for span in sorted(spans, key=lambda span: span.start_ns)
+        if span.name == tracing.WAKE
+    ]
 
 
 def _traces(spans: list[Span]) -> dict[str, list[Span]]:

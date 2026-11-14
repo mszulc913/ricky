@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
+const state = { trendAll: false, wakesAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -163,6 +163,12 @@ function plotFrame(content, points, options = {}) {
   const labels = options.yLabels || [num(options.max), num((options.max + low) / 2), num(low)];
   const xs = options.xLabels || ["", "", ""];
   const height = options.height || 120;
+  const rules = (options.rules || [])
+    .map((rule) => {
+      const y = (100 - ((rule.value - low) / (options.max - low || 1)) * 100).toFixed(1);
+      return `<line x1="0" y1="${y}" x2="300" y2="${y}" stroke="${rule.color}" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>`;
+    })
+    .join("");
   return `<div class="plot" data-points="${esc(encodeURIComponent(JSON.stringify(points)))}">
     <div class="plot-body">
       <div class="plot-yaxis" style="height:${height}px" aria-hidden="true">${labels.map((label) => `<span>${esc(label)}</span>`).join("")}</div>
@@ -171,6 +177,7 @@ function plotFrame(content, points, options = {}) {
           <line x1="0" y1="0" x2="300" y2="0" stroke="rgba(235,219,178,0.07)" stroke-dasharray="2 4" vector-effect="non-scaling-stroke"/>
           <line x1="0" y1="50" x2="300" y2="50" stroke="rgba(235,219,178,0.07)" stroke-dasharray="2 4" vector-effect="non-scaling-stroke"/>
           <line x1="0" y1="100" x2="300" y2="100" stroke="rgba(235,219,178,0.16)" vector-effect="non-scaling-stroke"/>
+          ${rules}
           ${content}
           <line class="plot-cross" x1="0" y1="0" x2="0" y2="100" style="display:none"/>
           <circle class="plot-cross-dot" r="2.5" style="display:none"/>
@@ -251,18 +258,40 @@ function chart(series, valueKey, color, options = {}) {
   return plotFrame(content, points, { ...options, max });
 }
 
+function scatter(series, options = {}) {
+  if (!series.length) {
+    return `<div class="empty">${esc(options.empty || "No data yet.")}</div>`;
+  }
+  const count = series.length;
+  const points = series.map((point, index) => ({
+    x: Number((count === 1 ? 150 : (index / (count - 1)) * 300).toFixed(1)),
+    y: Number((100 - Math.min(Math.max(point.value, 0), 1) * 100).toFixed(1)),
+    tip: point.tip,
+  }));
+  const dots = points
+    .map(({ x, y }, index) => `<line x1="${x}" y1="${y}" x2="${x}" y2="${y}" stroke="${series[index].color}" stroke-width="5" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`)
+    .join("");
+  return plotFrame(dots, points, { ...options, min: 0, max: 1, yLabels: ["1", "0.5", "0"] });
+}
+
 function turnTicks(turns) {
   if (!turns.length) return [];
   return turns.length === 1 ? ["turn 1"] : ["turn 1", `turn ${turns.length}`];
 }
 
-function trendTicks(sessions) {
-  if (!sessions.length) return [];
-  const indexes = [0, Math.floor((sessions.length - 1) / 2), sessions.length - 1];
-  const picked = indexes.map((index) => sessions[index]);
-  const sameDay =
-    date(picked[0].started / 1e6) === date(picked[picked.length - 1].started / 1e6);
-  return [...new Set(picked.map((session) => (sameDay ? time(session.started / 1e6) : date(session.started / 1e6))))];
+function trendTicks(timestamps) {
+  if (!timestamps.length) return [];
+  const indexes = [0, Math.floor((timestamps.length - 1) / 2), timestamps.length - 1];
+  const picked = indexes.map((index) => timestamps[index] / 1e6);
+  const sameDay = date(picked[0]) === date(picked[picked.length - 1]);
+  return [...new Set(picked.map((at) => (sameDay ? time(at) : date(at))))];
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const ordered = [...values].sort((a, b) => a - b);
+  const middle = (ordered.length - 1) / 2;
+  return (ordered[Math.floor(middle)] + ordered[Math.ceil(middle)]) / 2;
 }
 
 function stat(label, value, note = "") {
@@ -270,6 +299,7 @@ function stat(label, value, note = "") {
 }
 
 const TREND_SESSIONS = 25;
+const RECENT_WAKES = 100;
 const MAX_POINTS = 80;
 
 async function vitals() {
@@ -306,6 +336,9 @@ async function vitals() {
     tts: "#d3869b",
     tools: "#a89984",
     wait: "#8ec07c",
+    wake: "#b8bb26",
+    falseWake: "#fb4934",
+    threshold: "rgba(235,219,178,0.35)",
     other: "rgba(235,219,178,0.12)",
   };
   const timeline = last?.timeline;
@@ -346,10 +379,36 @@ async function vitals() {
   const trendChart = (color, points) =>
     chart(points, "value", color, {
       height: 110,
-      xLabels: trendTicks(trendSessions),
+      xLabels: trendTicks(trendSessions.map((item) => item.started)),
       empty: "No data in these sessions.",
       tip: (point, amount) => `${moment(point.at)} / ${ms(amount)}`,
     });
+  const wakes = data.wakes || [];
+  const shownWakes = state.wakesAll ? wakes : wakes.slice(-RECENT_WAKES);
+  const wakeLabels = { trusted: "trusted", transcript: "transcript", model: "model", false_wake: "false wake" };
+  const wakeTile = (label, items, note) => {
+    const scores = items.map((wake) => wake.score);
+    return `<div class="vital-stat">
+          <span class="vital-label">${esc(label)}</span>
+          ${figure(scores.length ? median(scores).toFixed(2) : "n/a")}
+          <span class="vital-note">${num(scores.length)} ${esc(note)}</span>
+        </div>`;
+  };
+  const isFalseWake = (wake) => wake.outcome === "false_wake";
+  const thresholds = data.wake_thresholds;
+  const wakeChart = scatter(
+    shownWakes.map((wake) => ({
+      value: wake.score,
+      color: isFalseWake(wake) ? colors.falseWake : colors.wake,
+      tip: `${moment(wake.at / 1e6)} / ${wakeLabels[wake.outcome] ?? wake.outcome} / ${wake.score.toFixed(2)}`,
+    })),
+    {
+      height: 140,
+      xLabels: trendTicks(shownWakes.map((wake) => wake.at)),
+      empty: "No wakes yet.",
+      rules: [thresholds.threshold, thresholds.trusted_threshold].map((value) => ({ value, color: colors.threshold })),
+    },
+  );
   const tokenRows = [...shown].reverse().map(
     (item) => `<tr>
       <td class="mono">${esc(moment(item.started / 1e6))}</td>
@@ -478,6 +537,26 @@ async function vitals() {
     </section>
 
     <section class="panel">
+      <div class="panel-title"><h2>wake word</h2>
+        <span>${num(shownWakes.length)} of ${num(wakes.length)} wakes / model score</span>
+        <div class="range compact" role="group" aria-label="Wakes">
+          <button type="button" data-wakes="recent" aria-pressed="${String(!state.wakesAll)}">last ${RECENT_WAKES}</button>
+          <button type="button" data-wakes="all" aria-pressed="${String(state.wakesAll)}">all 14 d</button>
+        </div>
+      </div>
+      <div class="vitals-stats">
+        ${wakeTile("Successful wake, p50", shownWakes.filter((wake) => !isFalseWake(wake)), "wakes")}
+        ${wakeTile("False wake, p50", shownWakes.filter(isFalseWake), "false wakes")}
+      </div>
+      <div class="legend wake-legend">
+        <span><i style="background:${colors.wake}"></i>successful</span>
+        <span><i style="background:${colors.falseWake}"></i>false</span>
+        <span><i style="background:${colors.threshold}"></i>threshold <b>${num(thresholds.threshold, 2)}</b> / trusted <b>${num(thresholds.trusted_threshold, 2)}</b></span>
+      </div>
+      <div class="wake-chart">${wakeChart}</div>
+    </section>
+
+    <section class="panel">
       <div class="panel-title"><h2>tokens &amp; prompt cache</h2></div>
       <table><thead><tr><th>session</th><th>turns</th><th>input</th><th>cache read</th><th>cache write</th><th>output</th><th>cache hit</th><th>cost</th></tr></thead>
         <tbody>${tokenRows.join("") || '<tr><td colspan="8" class="empty">No sessions yet.</td></tr>'}</tbody>
@@ -487,6 +566,12 @@ async function vitals() {
   root.querySelectorAll("button[data-trend]").forEach((button) => {
     button.addEventListener("click", () => {
       state.trendAll = button.dataset.trend === "all";
+      vitals();
+    });
+  });
+  root.querySelectorAll("button[data-wakes]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.wakesAll = button.dataset.wakes === "all";
       vitals();
     });
   });

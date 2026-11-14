@@ -556,7 +556,7 @@ class WakeConfig(_Model):
         description="Wake model score at or above which the wake word counts as heard.",
     )
     trusted_threshold: float = Field(
-        default=0.85,
+        default=0.9,
         ge=0,
         le=1,
         description=(

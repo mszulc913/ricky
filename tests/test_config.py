@@ -575,7 +575,7 @@ def test_a_start_threshold_below_the_release_threshold_is_rejected(
     "edits",
     [
         {"wake.threshold": 0.5, "wake.trusted_threshold": 0.4},
-        {"wake.threshold": 0.9},
+        {"wake.threshold": 0.95},
         {"wake.trusted_threshold": 0.5},
     ],
 )

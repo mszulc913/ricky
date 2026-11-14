@@ -5,6 +5,7 @@ from ricky.failures import Failures, WakeVerificationFailed
 from ricky.logging import get_logger
 from ricky.recordings import Recorder
 from ricky.robot import SAMPLE_RATE, AudioFrame
+from ricky.tracing import WakeOutcome, trace_wake
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.wake.detector import Wake, WakeDetector
@@ -60,6 +61,7 @@ class VerifiedWakeDetector(WakeDetector):
     async def _verify(self, fired: Scored) -> Wake | None:
         self._checked_score = fired.score
         if fired.score >= self._trusted_threshold:
+            trace_wake(WakeOutcome.TRUSTED, fired.score)
             return Wake(score=fired.score)
         if self._transcription_failed:
             return None
@@ -72,6 +74,7 @@ class VerifiedWakeDetector(WakeDetector):
             self._transcription_failed = True
             return None
         if self._phrases.is_heard_in(transcript):
+            trace_wake(WakeOutcome.TRANSCRIPT, fired.score)
             return Wake(score=fired.score)
         logger.debug("no wake word", content=transcript, score=fired.score)
         self._rejected = _Rejected(frames, transcript, fired.score, datetime.now(UTC))
@@ -83,6 +86,7 @@ class VerifiedWakeDetector(WakeDetector):
         if rejected is None:
             return
         logger.info("false wake", content=rejected.transcript, score=rejected.score)
+        trace_wake(WakeOutcome.FALSE_WAKE, rejected.score)
         self._recorder.keep_false_wake(
             rejected.frames,
             ended_at=rejected.at,

@@ -2279,6 +2279,14 @@ nav,
   margin: 0;
 }
 
+.wake-legend {
+  padding-top: 14px;
+}
+
+.wake-chart {
+  padding: 0 18px 18px;
+}
+
 @media (max-width: 900px) {
   .stage-grid {
     grid-template-columns: 1fr;

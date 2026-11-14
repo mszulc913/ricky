@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from enum import StrEnum
 
 from opentelemetry import context as otel_context
+from opentelemetry import trace
 from opentelemetry.trace import (
     Span,
     Status,
@@ -16,6 +17,7 @@ TURN = "turn"
 INPUT = "input"
 UTTERANCE = "utterance"
 SPEAK = "speech speak"
+WAKE = "wake"
 
 SPEECH_TO_TEXT = "speech_to_text"
 CHAT = "chat"
@@ -29,6 +31,8 @@ SPEECH_STARTED_NS = "ricky.speech.started_ns"
 UTTERANCE_DURATION = "ricky.utterance.duration"
 UTTERANCE_END_NS = "ricky.utterance.end_ns"
 LLM_COST = "ricky.llm.cost"
+WAKE_SCORE = "ricky.wake.score"
+WAKE_OUTCOME = "ricky.wake.outcome"
 
 CONVERSATION_ID = "gen_ai.conversation.id"
 REQUEST_MODEL = "gen_ai.request.model"
@@ -38,10 +42,23 @@ OUTPUT_TOKENS = "gen_ai.usage.output_tokens"
 CACHE_READ_TOKENS = "gen_ai.usage.cache_read.input_tokens"
 CACHE_WRITE_TOKENS = "gen_ai.usage.cache_write.input_tokens"
 
+tracer = trace.get_tracer(__name__)
+
 
 class InputKind(StrEnum):
     USER = "user"
     NOTICE = "notice"
+
+
+class WakeOutcome(StrEnum):
+    TRUSTED = "trusted"
+    TRANSCRIPT = "transcript"
+    MODEL = "model"
+    FALSE_WAKE = "false_wake"
+
+
+def trace_wake(outcome: WakeOutcome, score: float) -> None:
+    tracer.start_span(WAKE, attributes={WAKE_OUTCOME: outcome, WAKE_SCORE: score}).end()
 
 
 def current_trace_id() -> str | None:

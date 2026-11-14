@@ -10,6 +10,8 @@ from ricky.tracing import (
     SPEECH_DURATION,
     SPEECH_STARTED_NS,
     TIME_TO_FIRST_CHUNK,
+    WAKE_OUTCOME,
+    WAKE_SCORE,
 )
 
 type SpanRow = tuple[str, int, int | None, dict[str, object], str | None]
@@ -281,6 +283,7 @@ def test_overview_reports_one_turn() -> None:
         "ttft": {"count": 1, "p50": 250.0, "p95": 250.0, "p99": 250.0},
         "speed": {"count": 1, "p50": 80.0, "p95": 80.0, "p99": 80.0},
         "audio": {"count": 1, "p50": 2.0, "p95": 2.0, "p99": 2.0},
+        "wakes": [],
     }
 
 
@@ -399,6 +402,41 @@ def test_overview_without_a_database_reports_telemetry_off() -> None:
         "ttft": EMPTY_SUMMARY,
         "speed": EMPTY_SUMMARY,
         "audio": EMPTY_SUMMARY,
+        "wakes": [],
+    }
+
+
+def test_overview_lists_wakes_oldest_first_apart_from_the_turns() -> None:
+    write_turn(sample_turn(), [sample_voice()])
+    write_spans(
+        [
+            ("wake", NOW - 5 * SECOND, None, {WAKE_OUTCOME: "trusted", WAKE_SCORE: 0.9}, None),
+            ("wake", NOW - 30 * SECOND, None, {WAKE_OUTCOME: "false_wake", WAKE_SCORE: 0.6}, None),
+        ],
+        trace_id="b" * 32,
+    )
+
+    result = overview(NOW)
+
+    assert result == {
+        "telemetry_available": True,
+        "session": {
+            "id": SESSION,
+            "started": NOW - 11 * SECOND,
+            "ended": NOW - 8_500_000_000,
+            "turns": [TURN_SUMMARY],
+            "tokens": USAGE_TOTALS,
+        },
+        "sessions": [session_point()],
+        "latency": LATENCY,
+        "wait": {"count": 1, "p50": 200.0, "p95": 200.0, "p99": 200.0},
+        "ttft": {"count": 1, "p50": 250.0, "p95": 250.0, "p99": 250.0},
+        "speed": {"count": 1, "p50": 80.0, "p95": 80.0, "p99": 80.0},
+        "audio": {"count": 1, "p50": 2.0, "p95": 2.0, "p99": 2.0},
+        "wakes": [
+            {"at": NOW - 30 * SECOND, "score": 0.6, "outcome": "false_wake"},
+            {"at": NOW - 5 * SECOND, "score": 0.9, "outcome": "trusted"},
+        ],
     }
 
 

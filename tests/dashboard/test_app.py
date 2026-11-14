@@ -285,11 +285,17 @@ async def test_the_login_and_static_files_need_no_session(client: TestClient, pa
     assert response.status == 200
 
 
-async def test_the_vitals_report_missing_telemetry(client: TestClient) -> None:
-    response = await client.get("/api/vitals", headers=signed_in())
+async def test_the_vitals_report_missing_telemetry_with_the_wake_thresholds() -> None:
+    store = ConfigStore(
+        {"dashboard": {"token": TOKEN}, "wake": {"threshold": 0.4, "trusted_threshold": 0.9}}
+    )
+
+    async with TestClient(TestServer(create_app(store))) as client:
+        response = await client.get("/api/vitals", headers=signed_in())
+        body = await response.json()
 
     empty = {"count": 0, "p50": None, "p95": None, "p99": None}
-    assert (response.status, await response.json()) == (
+    assert (response.status, body) == (
         200,
         {
             "telemetry_available": False,
@@ -300,6 +306,8 @@ async def test_the_vitals_report_missing_telemetry(client: TestClient) -> None:
             "ttft": empty,
             "speed": empty,
             "audio": empty,
+            "wakes": [],
+            "wake_thresholds": {"threshold": 0.4, "trusted_threshold": 0.9},
         },
     )
 
