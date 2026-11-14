@@ -55,7 +55,8 @@ def certificate_output(cert: Path, *options: str) -> str:
 
 
 def certificate_matches(cert: Path, option: str, name: str) -> bool:
-    return "does match" in certificate_output(cert, option, name)
+    command = ["openssl", "x509", "-in", str(cert), "-noout", option, name]
+    return "does match" in subprocess.run(command, capture_output=True, text=True).stdout
 
 
 def test_explicit_certificate_paths_are_returned() -> None:
