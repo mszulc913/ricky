@@ -16,6 +16,7 @@ from ricky.llm.storage.base import (
     SessionMetadata,
     SessionStore,
     SummaryEntry,
+    ToolsEntry,
 )
 from ricky.logging import get_logger
 
@@ -157,7 +158,7 @@ def _parse_header(path: Path) -> tuple[_SessionHeader, int] | None:
     return record, len(line)
 
 
-_Record = MessageEntry | SummaryEntry | _SessionHeader
+_Record = MessageEntry | SummaryEntry | ToolsEntry | _SessionHeader
 
 _RecordAdapter = TypeAdapter(Annotated[_Record, Field(discriminator="type")])
 

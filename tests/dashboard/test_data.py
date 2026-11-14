@@ -13,8 +13,9 @@ from ricky.llm.storage import (
     SessionEntry,
     SessionMetadata,
     SummaryEntry,
+    ToolsEntry,
 )
-from ricky.llm.types import Message, Text, Usage
+from ricky.llm.types import Message, Text, ToolSpec, Usage
 from ricky.span_store import Span, SpanLink, SpanStore
 from tests.helpers import RECORDING_STARTED_AT, build_recording, write_session_header
 
@@ -22,6 +23,11 @@ SYSTEM = Message(role="system", content=[Text(content="You are Ricky.")])
 
 USER = Message(role="user", content=[Text(content="What is the weather?")])
 ASSISTANT = Message(role="assistant", content=[Text(content="Cool and wet.")])
+NOD_SPEC = ToolSpec(
+    name="nod",
+    description="Nod the head.",
+    parameters={"properties": {"times": {"type": "integer"}}, "type": "object"},
+)
 USAGE = Usage(
     prompt_tokens=100,
     cache_write_tokens=10,
@@ -228,6 +234,7 @@ async def test_a_session_detail_contains_the_transcript() -> None:
             },
         ],
         "system_prompt": "You are Ricky.",
+        "tools": [],
         "usage": {
             "input": 100,
             "output": 20,
@@ -287,6 +294,7 @@ async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None
             },
         ],
         "system_prompt": "You are Ricky.",
+        "tools": [],
         "usage": {
             "input": 200,
             "output": 40,
@@ -298,6 +306,46 @@ async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None
         "turns": [],
         "recording_ids": {},
     }
+
+
+async def test_a_session_detail_shows_the_tool_definitions() -> None:
+    config = Config()
+    [system, *messages] = transcript(datetime.now(UTC))
+    metadata = await stored_session(config, [system, ToolsEntry(specs=(NOD_SPEC,)), *messages])
+
+    detail = await data.session_detail(config, str(metadata.id))
+
+    assert detail is not None
+    assert detail["tools"] == [
+        {
+            "name": "nod",
+            "description": "Nod the head.",
+            "parameters": {"properties": {"times": {"type": "integer"}}, "type": "object"},
+        }
+    ]
+
+
+async def test_tool_definitions_do_not_count_as_a_message_of_a_listed_session() -> None:
+    config = Config()
+    [system, *messages] = transcript(datetime.now(UTC))
+    metadata = await stored_session(config, [system, ToolsEntry(specs=(NOD_SPEC,)), *messages])
+
+    rows = await data.sessions(config)
+
+    assert rows == [
+        {
+            "id": str(metadata.id),
+            "name": "Weather",
+            "summary": None,
+            "timestamp": metadata.timestamp.isoformat(),
+            "trace_id": "a" * 32,
+            "background": False,
+            "turns": 1,
+            "tokens": 120,
+            "duration": 3.0,
+            "live": True,
+        }
+    ]
 
 
 async def test_sessions_are_listed_newest_first() -> None:

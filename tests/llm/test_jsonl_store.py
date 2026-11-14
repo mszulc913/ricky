@@ -13,10 +13,11 @@ from ricky.llm.storage import (
     MessageEntry,
     SessionID,
     SummaryEntry,
+    ToolsEntry,
     read_session_entries,
     read_session_header,
 )
-from ricky.llm.types import Image, Message, Text, Thinking, ToolCall, Usage
+from ricky.llm.types import Image, Message, Text, Thinking, ToolCall, ToolSpec, Usage
 from tests.helpers import write_session_header
 
 TIMESTAMP = datetime(2026, 9, 12, 10, 30, tzinfo=UTC)
@@ -33,6 +34,11 @@ USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
 ASSISTANT_MESSAGE = Message(
     role="assistant",
     content=[Text(content="hi")],
+)
+NOD_SPEC = ToolSpec(
+    name="nod",
+    description="Nod the head.",
+    parameters={"properties": {"times": {"type": "integer"}}, "type": "object"},
 )
 
 
@@ -278,6 +284,52 @@ async def test_a_summary_reads_back_after_the_messages(tmp_path: Path) -> None:
 
     assert session.entries == [message, summary]
     assert session.message_entries == [message]
+
+
+async def test_tool_definitions_are_written_as_their_own_line(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    tools = ToolsEntry(specs=(NOD_SPEC,), timestamp=TIMESTAMP)
+
+    await store.append(metadata.id, tools)
+
+    [entry] = jsonl_records(tmp_path / f"{metadata.id}.jsonl")[1:]
+    assert entry == {
+        "type": "tools",
+        "id": str(tools.id),
+        "timestamp": "2026-09-12T10:30:00Z",
+        "specs": [
+            {
+                "name": "nod",
+                "description": "Nod the head.",
+                "parameters": {"properties": {"times": {"type": "integer"}}, "type": "object"},
+            }
+        ],
+    }
+
+
+async def test_tool_definitions_read_back_next_to_the_messages(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    tools = ToolsEntry(specs=(NOD_SPEC,))
+    message = MessageEntry(message=USER_MESSAGE)
+    await store.append(metadata.id, [tools, message])
+
+    session = await store.get_session(metadata.id)
+
+    assert session.entries == [tools, message]
+    assert session.tool_specs == (NOD_SPEC,)
+    assert session.message_entries == [message]
+
+
+async def test_a_session_without_tool_definitions_has_no_tool_specs(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    await store.append(metadata.id, MessageEntry(message=USER_MESSAGE))
+
+    session = await store.get_session(metadata.id)
+
+    assert session.tool_specs == ()
 
 
 async def test_a_session_written_before_usage_was_stored_still_reads(tmp_path: Path) -> None:

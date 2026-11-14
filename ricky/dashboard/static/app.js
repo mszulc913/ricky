@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, wakesAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
+const state = { trendAll: false, wakesAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, showToolDefs: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -1244,6 +1244,7 @@ function renderSession(session) {
       <button type="button" data-filter="showTools" aria-pressed="${state.showTools}">tool calls</button>
       <button type="button" data-filter="showThinking" aria-pressed="${state.showThinking}">reasoning</button>
       <button type="button" data-filter="showSystem" aria-pressed="${state.showSystem}">system prompt</button>
+      <button type="button" data-filter="showToolDefs" aria-pressed="${state.showToolDefs}">tools</button>
     </div>
     <div class="transcript">${renderTranscript(session)}</div>`;
 }
@@ -1274,7 +1275,9 @@ function renderSessionHead(session) {
 function renderTranscript(session) {
   const context = transcriptContext(session);
   const messages = session.entries.map((entry) => renderTranscriptEntry(entry, context)).join("");
-  return `${state.showSystem && session.system_prompt ? renderContext("system-prompt", "system-prompt", "S", "System prompt", session.system_prompt) : ""}${messages}`;
+  const systemPrompt = state.showSystem && session.system_prompt ? renderContext("system-prompt", "system-prompt", "S", "System prompt", session.system_prompt) : "";
+  const tools = state.showToolDefs && session.tools.length ? renderToolDefinitions(session.tools) : "";
+  return `${systemPrompt}${tools}${messages}`;
 }
 
 function transcriptContext(session, rendered = new Set()) {
@@ -1432,13 +1435,29 @@ function rerenderTranscript() {
 }
 
 function renderContext(kind, key, letter, label, text) {
-  const lines = text.split("\n").length;
   const markup = esc(text).replace(/&lt;\/?[a-z_]+(?:(?!&gt;).)*&gt;/g, (tag) => `<span class="markup">${tag}</span>`);
+  return contextShell(kind, key, letter, label, `${num(text.split("\n").length)} lines`, `<pre class="context-card">${markup}</pre>`);
+}
+
+function renderToolDefinitions(tools) {
+  const definitions = tools
+    .map(
+      (tool) => `<details class="tool-def" data-key="tool-def-${esc(tool.name)}">
+        <summary><span class="tool-name">${esc(tool.name)}</span></summary>
+        <p>${esc(tool.description)}</p>
+        <pre>${esc(JSON.stringify(tool.parameters, null, 2))}</pre>
+      </details>`,
+    )
+    .join("");
+  return contextShell("tool-defs", "tool-defs", "T", "Tools", `${num(tools.length)} tools`, `<div class="context-card">${definitions}</div>`);
+}
+
+function contextShell(kind, key, letter, label, size, body) {
   return `<article class="message context ${kind}">
     <div class="avatar-col"><span class="role">${letter}</span><span class="thread"></span></div>
     <details class="message-body" data-key="${esc(key)}">
-      <summary class="message-head"><strong>${esc(label)}</strong><span>${num(lines)} lines</span></summary>
-      <pre class="context-card">${markup}</pre>
+      <summary class="message-head"><strong>${esc(label)}</strong><span>${esc(size)}</span></summary>
+      ${body}
     </details>
   </article>`;
 }
