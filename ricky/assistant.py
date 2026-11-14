@@ -3,6 +3,7 @@ import sys
 from collections.abc import AsyncIterable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Protocol
 
 from ricky.config import ConfigStore, ConfigView, TtsConfig
 from ricky.conversation import Conversation
@@ -14,7 +15,7 @@ from ricky.conversation.render import (
     SpeechRenderer,
 )
 from ricky.failures import Failures
-from ricky.input import Input, TextInput, VoiceInput
+from ricky.input import TextInput, VoiceInput
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
@@ -37,6 +38,7 @@ from ricky.llm.tools import (
     InspectLogs,
     ShowSettings,
     Sleep,
+    Tool,
     Weather,
     WebFetch,
     WebSearch,
@@ -44,6 +46,7 @@ from ricky.llm.tools import (
 from ricky.llm.urls import UrlAllowlist
 from ricky.memory import Memory, Notes, Topics
 from ricky.robot import AudioDevice, MotionDevice
+from ricky.schedule import BackgroundJobRunner, Jobs, Scheduler
 from ricky.tasks import BackgroundTasks
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -61,14 +64,18 @@ class VoiceIO:
     wake_detector: WakeDetector
 
 
+class Service(Protocol):
+    async def run(self) -> None: ...
+
+
 class Assistant:
-    def __init__(self, conversation: Conversation, inputs: Sequence[Input]) -> None:
+    def __init__(self, conversation: Conversation, services: Sequence[Service]) -> None:
         self._conversation = conversation
-        self._inputs = inputs
+        self._services = services
 
     async def run(self) -> None:
         async with self._conversation:
-            running = [asyncio.create_task(i.run()) for i in self._inputs]
+            running = [asyncio.create_task(service.run()) for service in self._services]
             try:
                 done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -104,26 +111,27 @@ def build_assistant(
     memory = Memory(config.memory.root)
     notes = Notes(config.memory.root, config_store.timezone, now=now)
     topics = Topics(config.memory.root, config_store.timezone)
+    jobs = Jobs(config.memory.root, config_store.timezone, now=now)
     emotion_tags = (
         config.tts.emotion_tags
         if voice_io is not None and config.tts.provider == "openrouter"
         else ()
     )
     store = JsonlSessionStore(config.session_store.root)
-    urls = UrlAllowlist()
-    context = AgentContext(
-        sections=[
-            StaticSection(SYSTEM_PROMPT),
-            EmotionTagsSection(emotion_tags),
-            FileSection(config.persona.path),
-            TodaySection(config_store.timezone, now),
-            StaticSection(MEMORY_GUIDE),
-            memory,
-            notes,
-            topics,
-            SessionHistory(store, config_store.timezone),
-        ],
-        tools=[
+    sections = [
+        StaticSection(SYSTEM_PROMPT),
+        EmotionTagsSection(emotion_tags),
+        FileSection(config.persona.path),
+        TodaySection(config_store.timezone, now),
+        StaticSection(MEMORY_GUIDE),
+        memory,
+        notes,
+        topics,
+        SessionHistory(store, config_store.timezone),
+    ]
+
+    def agent_tools(urls: UrlAllowlist) -> list[Tool]:
+        return [
             WebSearch(search, urls),
             WebFetch(fetch, urls),
             Weather(config_store.timezone),
@@ -134,10 +142,12 @@ def build_assistant(
             *memory.tools,
             *notes.tools,
             *topics.tools,
-            Sleep(),
-        ],
-        urls=urls,
-        storage=store,
+            *jobs.tools,
+        ]
+
+    urls = UrlAllowlist()
+    context = AgentContext(
+        sections=sections, tools=[*agent_tools(urls), Sleep()], urls=urls, storage=store
     )
     agent = Agent(completion, context, config_store.llm)
     summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
@@ -152,9 +162,26 @@ def build_assistant(
         inbox=inbox,
         failures=failures,
     )
+
+    def background_context() -> AgentContext:
+        urls = UrlAllowlist()
+        return AgentContext(sections, agent_tools(urls), urls=urls, storage=store, background=True)
+
+    background = BackgroundJobRunner(
+        completion,
+        new_context=background_context,
+        llm=config_store.llm,
+        timezone=config_store.timezone,
+        inbox=inbox,
+        tasks=tasks,
+        now=now,
+    )
     return Assistant(
         conversation,
-        _build_inputs(conversation, motion, voice_io, lines, config_store, failures),
+        [
+            *_build_inputs(conversation, motion, voice_io, lines, config_store, failures),
+            Scheduler(jobs, conversation.notify, background, now),
+        ],
     )
 
 
@@ -177,8 +204,8 @@ def _build_inputs(
     lines: AsyncIterable[str] | None,
     config_store: ConfigStore,
     failures: Failures,
-) -> Sequence[Input]:
-    inputs: list[Input] = []
+) -> Sequence[Service]:
+    inputs: list[Service] = []
     if voice_io is not None:
         inputs.append(
             VoiceInput(

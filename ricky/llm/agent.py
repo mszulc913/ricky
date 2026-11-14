@@ -42,6 +42,14 @@ class Agent:
         self._tools = {tool.name: tool for tool in context.tools}
         self._config = config
 
+    async def run(self, incoming: IncomingMessage) -> Message:
+        pending = [incoming]
+        async for _event in self.turn(lambda: pending.pop() if pending else None, TurnProgress()):
+            pass
+        return next(
+            message for message in reversed(self._context.messages()) if message.role == "assistant"
+        )
+
     async def turn(
         self, drain: Callable[[], IncomingMessage | None], progress: TurnProgress
     ) -> AsyncGenerator[TurnEvent]:

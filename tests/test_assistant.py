@@ -30,6 +30,7 @@ from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.memory.notes import Note, NotesFile
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
+from ricky.schedule import Job, JobKind, JobsFile
 from ricky.tasks import BackgroundTasks
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
@@ -858,5 +859,89 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
         "edit_topic",
         "rename_topic",
         "delete_topic",
+        "schedule_job",
+        "list_jobs",
+        "cancel_job",
         "sleep",
     ]
+
+
+async def silent_lines() -> AsyncIterator[str]:
+    await asyncio.Event().wait()
+    yield ""
+
+
+def build_scheduled(completion: FakeCompletion, tasks: BackgroundTasks) -> Assistant:
+    return build_assistant(
+        config_store=build_config_store(
+            tts=TtsConfig(emotion_tags=()), timezone=ZoneInfo("Europe/Warsaw")
+        ),
+        completion=completion,
+        fetch=FakePageFetcher(),
+        motion=FakeMotionDevice(),
+        search=FakeSearchEngine(),
+        tasks=tasks,
+        voice_io=None,
+        lines=silent_lines(),
+        inbox=Inbox(TIMEZONE, now=lambda: NOW),
+        failures=FakeFailures(),
+        now=lambda: NOW,
+    )
+
+
+def write_due_job(tmp_path: Path, kind: JobKind) -> None:
+    JobsFile(
+        next_id=2,
+        jobs=[Job(id=1, text="Check the oven.", kind=kind, created=NOW, at=NOW)],
+    ).save(tmp_path / "ricky" / "memory" / "jobs.json")
+
+
+async def test_a_due_reminder_wakes_the_assistant_and_reaches_the_model(tmp_path: Path) -> None:
+    write_due_job(tmp_path, JobKind.REMINDER)
+    completion = FakeCompletion(
+        [[TextDelta(content="The oven is on.")], [TextDelta(content="TITLE: Oven\n- On.")]]
+    )
+    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+        assistant = build_scheduled(completion, tasks)
+
+        await run(assistant)
+
+    [request] = agent_requests(completion)
+    assert request.messages[1:] == (
+        Message(
+            role="user",
+            content=[
+                Text(
+                    content='<system-notice at="2026-11-03 13:00">'
+                    "Reminder job 1 was due at 2026-11-03 13:00: Check the oven.</system-notice>"
+                )
+            ],
+        ),
+    )
+    assert "sleep" in [tool.name for tool in request.tools]
+
+
+async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: Path) -> None:
+    write_due_job(tmp_path, JobKind.BACKGROUND)
+    completion = FakeCompletion([[TextDelta(content="The oven is off.")]])
+    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+        assistant = build_scheduled(completion, tasks)
+
+        await run(assistant)
+
+    store = JsonlSessionStore(Config().session_store.root)
+    [session] = [session async for session in store.recent_sessions()]
+    [request] = completion.requests
+    assert request.messages[1:] == (
+        Message(
+            role="user",
+            content=[
+                Text(
+                    content='<system-notice at="2026-11-03 13:00">'
+                    "Background job 1 was due at 2026-11-03 13:00: Check the oven.</system-notice>"
+                )
+            ],
+        ),
+    )
+    assert "sleep" not in [tool.name for tool in request.tools]
+    assert session.metadata.background

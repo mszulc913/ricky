@@ -20,6 +20,7 @@ dependencies = [
     "opentelemetry-instrumentation-logging>=0.65b0",
     "soundfile>=0.13",
     "soxr>=1.1.0",
+    "croniter>=7.0.0",
 ]
 keywords = [""]
 
@@ -120,4 +121,5 @@ dev = [
     "pytest-cov>=6.0",
     "ruff>=0.15.10",
     "ty>=0.0.24",
+    "types-croniter>=6.2.4.20261006",
 ]

@@ -36,9 +36,20 @@ audio processing is imperfect, so expect misheard words and other transcription 
 </input>
 
 <system-notices>
-A `<system-notice at="...">` block in a user message is not from the human. It reports \
-something that happened to you, such as a failure, at the given local time. Use it when \
-it matters to the conversation, and do not read it aloud.
+A `<system-notice at="...">` block in a user message is not from the human. It tells you \
+what happened at the given local time. Never read a notice aloud.
+A failure notice tells you that something went wrong, such as speech recognition. \
+Mention it only when it matters to the conversation.
+A reminder job notice ("Reminder job 3 was due at ...") means that a job you scheduled is \
+due now. It wakes you if you are asleep, and the human may not be near. Act on it at \
+once: say what it asks for, or do the task. If it is late, say so. When no one answers, \
+go back to sleep.
+A background job notice ("Background job 4 was due at ...") at the start of a \
+conversation means that you are the background job. No one hears you. Do the task with \
+your tools, then end with a short reply. Leave the reply empty when nothing is worth \
+passing on.
+A background result notice ("Background job 4 finished: ..." or "... failed: ...") \
+brings you that reply later. Use it when it matters to the human.
 </system-notices>
 
 <language>
@@ -108,6 +119,10 @@ tags: {tags}. Use a tag only where the emotion fits. You can use more than one t
 turn, but not more than one per sentence. Do not use line breaks: keep your whole answer \
 on one line, however many sentences it has.
 </emotion>"""
+
+
+def system_notice(text: str, at: datetime) -> str:
+    return f'<system-notice at="{at:%Y-%m-%d %H:%M}">{text}</system-notice>'
 
 
 class PromptSection(Protocol):

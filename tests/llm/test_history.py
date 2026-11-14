@@ -3,7 +3,7 @@ from pathlib import Path
 
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import HISTORY_PREAMBLE
-from ricky.llm.storage import JsonlSessionStore
+from ricky.llm.storage import JsonlSessionStore, SummaryEntry
 from tests.helpers import TIMEZONE, write_session_header, write_summarized_session
 
 
@@ -109,3 +109,26 @@ async def test_summaries_behind_the_twenty_newest_sessions_are_not_looked_for(
     history = await SessionHistory(store, TIMEZONE).render()
 
     assert history == ""
+
+
+async def test_the_history_leaves_out_background_sessions(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    await write_summarized_session(store, tmp_path, 21, "Rain", ("It rained.",))
+    background = await store.create_session(
+        "Background job 1 was due at 2026-11-04 07:00: Check.", background=True
+    )
+    await store.append(background.id, SummaryEntry(title="Check", points=("Checked.",)))
+
+    history = await SessionHistory(store, TIMEZONE).render()
+
+    assert (
+        history
+        == f"""\
+<history>
+{HISTORY_PREAMBLE}
+<conversation date="2026-10-21 19:42 Wednesday">
+<title>Rain</title>
+- It rained.
+</conversation>
+</history>"""
+    )

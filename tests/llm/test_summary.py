@@ -316,6 +316,20 @@ async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
     assert (await store.get_session(summarized)).summary == kept
 
 
+async def test_the_sweep_skips_background_sessions(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session(
+        "Background job 1 was due at 2026-11-04 07:00: Check.", background=True
+    )
+    await store.append(metadata.id, MessageEntry(message=TRANSCRIPT[0]))
+    completion = FakeCompletion()
+
+    await summarizer(completion, store).sweep()
+
+    assert completion.requests == []
+    assert (await store.get_session(metadata.id)).summary is None
+
+
 async def test_the_sweep_looks_at_the_ten_newest_sessions_only(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     oldest = await write_session(store, tmp_path, 1, "Question 1?")

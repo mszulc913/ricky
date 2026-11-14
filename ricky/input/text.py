@@ -7,7 +7,6 @@ from collections.abc import AsyncIterable, AsyncIterator
 from typing import TextIO
 
 from ricky.conversation import Conversation
-from ricky.input.base import Input
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -15,7 +14,7 @@ logger = get_logger()
 PROMPT = "> "
 
 
-class TextInput(Input):
+class TextInput:
     def __init__(
         self, conversation: Conversation, lines: AsyncIterable[str], *, out: TextIO | None = None
     ) -> None:

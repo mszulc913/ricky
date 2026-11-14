@@ -1072,7 +1072,7 @@ function renderSessionList() {
 
 function sessionItem(session) {
   return `<button class="session-item" data-id="${esc(session.id)}" data-timestamp="${new Date(session.timestamp).getTime()}" aria-selected="${state.session === session.id}">
-    <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.live ? '<span class="live">live</span>' : ""}</span>
+    <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.background ? '<span class="job">job</span>' : ""}${session.live ? '<span class="live">live</span>' : ""}</span>
     <small>${esc(date(session.timestamp))} / ${num(session.turns)} turns / ${Math.round(session.duration || 0)}s / ${num(session.tokens)} tok</small>
   </button>`;
 }
@@ -1681,6 +1681,25 @@ function renderRecording(recording, kindName) {
     </div>`;
 }
 
+async function schedule() {
+  const data = await get("/api/jobs");
+  const root = document.getElementById("schedule");
+  const when = (value) => (value ? new Date(value).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
+  updateView(root, `
+    <section class="panel">
+      <div class="panel-title"><h2>Jobs</h2><span>${esc(data.path)} / ${data.jobs.length} entries</span></div>
+      <div class="note-list">
+        ${data.error
+          ? `<div class="empty">Jobs could not be read: ${esc(data.error)}</div>`
+          : data.jobs
+              .map(
+                (job) => `<article class="note note-row expanded"><div class="note-head"><span class="note-topic">#${esc(job.id)} ${esc(job.kind)}</span><span>${esc(job.cron ? `cron ${job.cron}` : `at ${when(job.at)}`)}</span></div><p>${esc(job.text)}</p><div class="note-foot"><span>next ${esc(when(job.next_fire))}</span><span>last ${esc(when(job.last_fired))}</span></div></article>`,
+              )
+              .join("") || '<div class="empty">No scheduled jobs.</div>'}
+      </div>
+    </section>`);
+}
+
 async function memory() {
   const data = await get("/api/memory");
   const root = document.getElementById("memory");
@@ -2029,7 +2048,7 @@ function renderErrorChip(logs) {
   ].filter(Boolean).join(" / ");
 }
 
-const renderers = { vitals, listening, conversations, recordings, memory, system, config };
+const renderers = { vitals, listening, conversations, recordings, memory, schedule, system, config };
 const refreshEvery = Number(document.body.dataset.refreshMs);
 const render = renderers[page];
 

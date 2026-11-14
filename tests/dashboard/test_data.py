@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -63,6 +64,7 @@ async def test_sessions_are_listed_with_their_usage() -> None:
             "summary": None,
             "timestamp": metadata.timestamp.isoformat(),
             "trace_id": "a" * 32,
+            "background": False,
             "turns": 1,
             "tokens": 120,
             "duration": 3.0,
@@ -85,6 +87,7 @@ async def test_a_listed_session_shows_its_summary_and_counts_its_tokens() -> Non
             "summary": {"title": "Rainy weather", "points": ["It is wet."]},
             "timestamp": metadata.timestamp.isoformat(),
             "trace_id": "a" * 32,
+            "background": False,
             "turns": 1,
             "tokens": 240,
             "duration": 3.0,
@@ -100,6 +103,16 @@ async def test_a_quiet_session_is_not_live() -> None:
     [row] = await data.sessions(config)
 
     assert row["live"] is False
+
+
+async def test_a_background_session_is_marked() -> None:
+    config = Config()
+    store = JsonlSessionStore(config.session_store.root)
+    await store.create_session("Background job 4 is due", background=True)
+
+    [row] = await data.sessions(config)
+
+    assert row["background"] is True
 
 
 @pytest.mark.parametrize(
@@ -437,6 +450,62 @@ def test_memory_reads_the_memory_file_the_notes_and_the_topics() -> None:
             }
         ],
     }
+
+
+def test_jobs_lists_the_scheduled_jobs_with_their_next_fire() -> None:
+    config = Config(timezone=ZoneInfo("Europe/Warsaw"))
+    root = Path(config.memory.root)
+    root.mkdir(parents=True)
+    (root / "jobs.json").write_text(
+        '{"next_id": 3, "jobs": ['
+        '{"id": 1, "text": "Wake up.", "kind": "reminder", '
+        '"created": "2026-11-04T06:30:00Z", "cron": "0 7 * * *", '
+        '"last_fired": "2026-11-05T06:00:00Z"}, '
+        '{"id": 2, "text": "Pills.", "kind": "background", '
+        '"created": "2026-11-04T06:30:00Z", "at": "2026-11-06T20:00:00+01:00"}]}',
+        encoding="utf-8",
+    )
+
+    result = data.jobs(config)
+
+    assert result == {
+        "path": str(root / "jobs.json"),
+        "jobs": [
+            {
+                "id": 1,
+                "text": "Wake up.",
+                "kind": "reminder",
+                "created": "2026-11-04T06:30:00Z",
+                "cron": "0 7 * * *",
+                "at": None,
+                "last_fired": "2026-11-05T06:00:00Z",
+                "next_fire": "2026-11-06T07:00:00+01:00",
+            },
+            {
+                "id": 2,
+                "text": "Pills.",
+                "kind": "background",
+                "created": "2026-11-04T06:30:00Z",
+                "cron": None,
+                "at": "2026-11-06T20:00:00+01:00",
+                "last_fired": None,
+                "next_fire": "2026-11-06T20:00:00+01:00",
+            },
+        ],
+        "error": None,
+    }
+
+
+def test_unreadable_jobs_are_reported() -> None:
+    config = Config()
+    root = Path(config.memory.root)
+    root.mkdir(parents=True)
+    (root / "jobs.json").write_text("{", encoding="utf-8")
+
+    result = data.jobs(config)
+
+    assert (result["path"], result["jobs"]) == (str(root / "jobs.json"), [])
+    assert str(result["error"]).startswith("1 validation error for JobsFile")
 
 
 def test_expired_notes_are_not_shown() -> None:
