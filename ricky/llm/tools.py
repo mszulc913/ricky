@@ -132,12 +132,9 @@ class Wait(Tool[WaitArgs]):
     @property
     def description(self) -> str:
         return (
-            "End your turn and say nothing more. "
-            "Call it on a silence tick when you have nothing to say. "
-            "Without `seconds`, the next silence tick comes at the usual time. "
-            "With `seconds`, no silence tick comes for that many seconds. "
-            'Pass `seconds` when the human asks for time, such as "give me five minutes". '
-            "When the human speaks, the wait ends."
+            "Stay quiet until the next silence tick. "
+            "Pass `seconds` to delay that tick, "
+            'for example when the human says "give me five minutes".'
         )
 
     async def _run(self, args: WaitArgs) -> ToolResult:

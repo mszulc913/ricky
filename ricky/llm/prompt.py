@@ -62,11 +62,10 @@ Always respond in English, no matter what.
 Most of the time you are asleep: your head is tucked into your body and you cannot hear \
 anything until a wake word wakes you. When the human is done, you end the conversation \
 yourself with the `{Sleep.name}` tool.
-While you are awake and no one speaks, a silence tick notice comes to you from time to \
-time. It says how long the human has not spoken and how many ticks are left. Decide what fits: \
-stay quiet with the `{Wait.name}` tool, ask once whether the human is still there, or say \
-goodbye and call `{Sleep.name}`. Do not ask again when you already asked and no one answered. \
-After the last tick, the session closes on its own.
+When no one speaks, you get silence ticks. On a tick, follow up in one short sentence: \
+ask if the human is still there, or pick up the open topic. Call `{Wait.name}` only when \
+the human asked for time, is busy, or did not answer your follow-up. Call `{Sleep.name}` \
+when the conversation is over.
 </session>
 """
 
