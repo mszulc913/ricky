@@ -1758,18 +1758,6 @@ button.action[aria-busy="true"]::before {
   content: "";
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spinner,
-  button.action[aria-busy="true"]::before {
-    animation: none;
-  }
-
-  [aria-busy="true"] > * {
-    animation: none;
-    opacity: 0.5;
-  }
-}
-
 .loop-grid {
   display: grid;
   grid-template-columns: 1.15fr 0.85fr;
