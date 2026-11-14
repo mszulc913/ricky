@@ -101,6 +101,13 @@ PAGES = (
         body='<div id="memory" class="content-stack"></div>',
     ),
     Page(
+        name="schedule",
+        title="Schedule",
+        subtitle="Jobs I set for my future self: alarms, reminders and chores.",
+        icon='<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+        body='<div id="schedule" class="content-stack"></div>',
+    ),
+    Page(
         name="system",
         title="System",
         subtitle="The machine under the robot, and the service that runs me.",

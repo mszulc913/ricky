@@ -17,7 +17,9 @@ class SessionHistory:
 
     async def render(self) -> str:
         summarized: list[tuple[Session, SummaryEntry]] = []
-        async for session in self._store.recent_sessions(_SCANNED_SESSIONS):
+        async for session in self._store.recent_sessions(
+            _SCANNED_SESSIONS, include_background=False
+        ):
             if (summary := session.summary) is not None:
                 summarized.append((session, summary))
             if len(summarized) == _HISTORY_SESSIONS:

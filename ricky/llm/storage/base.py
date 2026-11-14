@@ -17,6 +17,7 @@ class SessionMetadata:
     id: SessionID = field(default_factory=lambda: SessionID(uuid4()))
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     trace_id: str | None = None
+    background: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class Session:
 class SessionStore(abc.ABC):
     @abc.abstractmethod
     async def create_session(
-        self, name: str, *, trace_id: str | None = None
+        self, name: str, *, trace_id: str | None = None, background: bool = False
     ) -> SessionMetadata: ...
 
     @abc.abstractmethod
@@ -92,4 +93,6 @@ class SessionStore(abc.ABC):
     ) -> None: ...
 
     @abc.abstractmethod
-    def recent_sessions(self, limit: int | None = None) -> AsyncIterator[Session]: ...
+    def recent_sessions(
+        self, limit: int | None = None, *, include_background: bool = True
+    ) -> AsyncIterator[Session]: ...

@@ -8,7 +8,6 @@ from opentelemetry.trace import Span, SpanKind
 from ricky.config import ConfigView, SttConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.failures import Failures, TranscriptionFailed
-from ricky.input.base import Input
 from ricky.logging import get_logger
 from ricky.robot import AudioDevice, Doa, MotionDevice
 from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_span
@@ -22,7 +21,7 @@ logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
 
-class VoiceInput(Input):
+class VoiceInput:
     def __init__(
         self,
         audio: AudioDevice,

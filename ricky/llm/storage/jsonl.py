@@ -54,10 +54,12 @@ class JsonlSessionStore(SessionStore):
     def __init__(self, root: Path) -> None:
         self._root = root
 
-    async def create_session(self, name: str, *, trace_id: str | None = None) -> SessionMetadata:
+    async def create_session(
+        self, name: str, *, trace_id: str | None = None, background: bool = False
+    ) -> SessionMetadata:
         self._root.mkdir(parents=True, exist_ok=True)
 
-        header = _SessionHeader(name=name, trace_id=trace_id)
+        header = _SessionHeader(name=name, trace_id=trace_id, background=background)
         with self.session_path(header.session_id).open("w", encoding="utf-8") as file:
             file.write(_RecordAdapter.dump_json(header, exclude_none=True).decode() + "\n")
         return header.metadata
@@ -83,11 +85,15 @@ class JsonlSessionStore(SessionStore):
                 _RecordAdapter.validate_json(line) for line in file if line.strip()
             )
 
-    async def recent_sessions(self, limit: int | None = None) -> AsyncIterator[Session]:
+    async def recent_sessions(
+        self, limit: int | None = None, *, include_background: bool = True
+    ) -> AsyncIterator[Session]:
         read = 0
         for metadata in reversed(await self.list_sessions()):
             if read == limit:
                 return
+            if metadata.background and not include_background:
+                continue
             try:
                 session = await self.get_session(metadata.id)
             except (OSError, ValueError) as e:
@@ -122,6 +128,7 @@ class _SessionHeader:
     id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     trace_id: str | None = None
+    background: bool = False
     version: Literal[1] = 1
     type: Literal["session"] = "session"
 
@@ -132,6 +139,7 @@ class _SessionHeader:
             id=self.session_id,
             timestamp=self.timestamp,
             trace_id=self.trace_id,
+            background=self.background,
         )
 
 

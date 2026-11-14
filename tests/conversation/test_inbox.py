@@ -2,16 +2,19 @@ from datetime import UTC, datetime
 
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext
 
-from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
+from ricky.conversation.inbox import Delivery, Inbox, InputSource, TakenInputs
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.tracing import InputKind
 from tests.helpers import TIMEZONE
 
 NOW = datetime(2026, 11, 5, 13, 2, tzinfo=UTC)
+WAKE_UP = "Reminder job 1 was due at 2026-11-05 14:00: Wake the human up."
 TURN_OFF = SpanContext(trace_id=1, span_id=1, is_remote=False)
 LIGHTS = SpanContext(trace_id=2, span_id=2, is_remote=False)
 FAILURE = SpanContext(trace_id=3, span_id=3, is_remote=False)
 OTHER_FAILURE = SpanContext(trace_id=4, span_id=4, is_remote=False)
+REMINDER = SpanContext(trace_id=5, span_id=5, is_remote=False)
+RESULT = SpanContext(trace_id=6, span_id=6, is_remote=False)
 
 
 def user_message(text: str) -> Message:
@@ -41,7 +44,7 @@ def test_a_take_joins_notices_and_user_inputs_into_one_message_named_after_the_u
         ],
     )
     assert inbox.take() is None
-    assert not inbox.has_user_input
+    assert not inbox.has_turn_trigger
 
 
 def test_a_take_of_notices_alone_has_no_session_name() -> None:
@@ -162,3 +165,74 @@ def test_clearing_drops_inputs_notices_and_takes() -> None:
 
     assert inbox.take() is None
     assert inbox.taken_text == ""
+
+
+def test_clearing_keeps_notices_meant_for_any_session() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_notice("Speech output failed.", FAILURE)
+    inbox.add_notice(
+        "Background job 2 finished: No rain today.", RESULT, delivery=Delivery.ANY_SESSION
+    )
+    inbox.add_notice(WAKE_UP, REMINDER, delivery=Delivery.WAKE)
+
+    inbox.clear()
+
+    assert inbox.take() == TakenInputs(
+        IncomingMessage(
+            user_message(
+                '<system-notice at="2026-11-05 14:02">'
+                "Background job 2 finished: No rain today.</system-notice>"
+            ),
+            session_name=None,
+        ),
+        [InputSource(RESULT, InputKind.NOTICE)],
+    )
+
+
+def test_a_waking_notice_triggers_a_turn_and_names_the_session() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_notice("Speech output failed.", FAILURE)
+    inbox.add_notice(WAKE_UP, REMINDER, delivery=Delivery.WAKE)
+
+    triggered = inbox.has_turn_trigger
+    taken = inbox.take()
+
+    assert triggered
+    assert taken == TakenInputs(
+        IncomingMessage(
+            user_message(
+                '<system-notice at="2026-11-05 14:02">Speech output failed.</system-notice>\n'
+                '<system-notice at="2026-11-05 14:02">'
+                f"{WAKE_UP}</system-notice>"
+            ),
+            session_name=WAKE_UP,
+        ),
+        [InputSource(FAILURE, InputKind.NOTICE), InputSource(REMINDER, InputKind.NOTICE)],
+    )
+    assert not inbox.has_turn_trigger
+
+
+def test_a_take_names_the_session_after_the_user_input_and_then_the_waking_notice() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_notice(WAKE_UP, REMINDER, delivery=Delivery.WAKE)
+    inbox.add_user_input("good morning", TURN_OFF)
+
+    taken = inbox.take()
+
+    assert taken == TakenInputs(
+        IncomingMessage(
+            user_message(
+                f'<system-notice at="2026-11-05 14:02">{WAKE_UP}</system-notice>\ngood morning'
+            ),
+            session_name=f"good morning\n{WAKE_UP}",
+        ),
+        [InputSource(REMINDER, InputKind.NOTICE), InputSource(TURN_OFF, InputKind.USER)],
+    )
+
+
+def test_a_non_waking_notice_does_not_trigger_a_turn() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+
+    inbox.add_notice("Speech output failed.", FAILURE)
+
+    assert not inbox.has_turn_trigger

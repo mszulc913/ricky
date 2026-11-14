@@ -2093,7 +2093,8 @@ nav,
   background: var(--orange);
 }
 
-.session-item .live {
+.session-item .live,
+.session-item .job {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2107,6 +2108,15 @@ nav,
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+.session-item .job {
+  border-color: rgba(131, 165, 152, 0.35);
+  color: var(--blue);
+}
+
+.session-item .job + .live {
+  margin-left: 0;
 }
 
 .session-item .live::before {

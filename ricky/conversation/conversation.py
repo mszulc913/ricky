@@ -9,7 +9,7 @@ from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind
 
 from ricky.config import ConfigView, ConversationConfig
-from ricky.conversation.inbox import Inbox
+from ricky.conversation.inbox import Delivery, Inbox
 from ricky.conversation.render import Renderer, TurnOutput
 from ricky.failures import Failures, ResponseFailed, ResponseTeardownFailed, SessionCloseFailed
 from ricky.llm.agent import Agent
@@ -94,11 +94,14 @@ class Conversation:
 
     def submit(self, text: str) -> None:
         self.interrupt()
-        self.wake()
         with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
             self._inbox.add_user_input(text, span.get_span_context())
-        self._become(ConversationState.RESPONDING)
-        self._enqueue(_RunTurn())
+        self._start_turn()
+
+    def notify(self, text: str) -> None:
+        with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
+            self._inbox.add_notice(text, span.get_span_context(), delivery=Delivery.WAKE)
+        self._start_turn()
 
     def interrupt(self) -> None:
         # cancel() does nothing on a finished turn, so the worker still acts on its result.
@@ -138,6 +141,11 @@ class Conversation:
             with suppress(asyncio.CancelledError):
                 await self._worker
             self._worker = None
+
+    def _start_turn(self) -> None:
+        self.wake()
+        self._become(ConversationState.RESPONDING)
+        self._enqueue(_RunTurn())
 
     def _become(self, state: ConversationState) -> None:
         self._state = state
@@ -186,7 +194,7 @@ class Conversation:
                     await self._close_session(done)
 
     async def _supervise_turn(self) -> None:
-        if self._state is not ConversationState.RESPONDING or not self._inbox.has_user_input:
+        if self._state is not ConversationState.RESPONDING or not self._inbox.has_turn_trigger:
             return
         turn = asyncio.create_task(self._run_turn())
         self._turn = turn
@@ -210,7 +218,7 @@ class Conversation:
             return
         self._extend()
         # An input that came after the turn finished keeps RESPONDING for its own turn.
-        if not self._inbox.has_user_input:
+        if not self._inbox.has_turn_trigger:
             self._become(ConversationState.LISTENING)
 
     async def _close_session(self, done: asyncio.Future[None] | None) -> None:

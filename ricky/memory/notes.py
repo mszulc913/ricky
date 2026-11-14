@@ -4,10 +4,10 @@ from pathlib import Path
 from typing import Self
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from ricky.config import ConfigView
-from ricky.files import write_atomic
+from ricky.files import READ_ERRORS, write_atomic
 from ricky.llm.tools import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 from ricky.memory.edit import MemoryRefusedError
@@ -17,7 +17,6 @@ logger = get_logger()
 _MAX_LENGTH = 500
 _MAX_NOTES = 10
 _WRAPPER_TAGS = ("<notes>", "</notes>")
-READ_ERRORS = (OSError, UnicodeDecodeError, ValidationError)
 _TOOL_ERRORS = (MemoryRefusedError, *READ_ERRORS)
 
 

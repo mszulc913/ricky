@@ -53,6 +53,7 @@ async def test_creating_a_session_writes_its_header(tmp_path: Path) -> None:
         "name": "errands",
         "session_id": str(metadata.id),
         "timestamp": metadata.timestamp.isoformat().replace("+00:00", "Z"),
+        "background": False,
     }
     assert UUID(entry_id) != metadata.id
 
@@ -64,6 +65,43 @@ async def test_creating_a_session_records_a_trace_id(tmp_path: Path) -> None:
 
     assert header["trace_id"] == "a" * 32
     assert metadata.trace_id == "a" * 32
+
+
+async def test_a_background_session_is_marked_in_its_header(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands", background=True)
+
+    [header] = jsonl_records(tmp_path / f"{metadata.id}.jsonl")
+    session = await store.get_session(metadata.id)
+
+    assert header["background"] is True
+    assert metadata.background
+    assert session.metadata == metadata
+
+
+async def test_a_session_header_written_before_background_sessions_is_not_background(
+    tmp_path: Path,
+) -> None:
+    session_id = write_session_header(tmp_path, "errands", datetime(2026, 10, 1, tzinfo=UTC))
+
+    session = await JsonlSessionStore(tmp_path).get_session(session_id)
+
+    assert not session.metadata.background
+
+
+@pytest.mark.parametrize("limit", [None, 1])
+async def test_recent_sessions_can_leave_out_background_sessions(
+    tmp_path: Path, limit: int | None
+) -> None:
+    store = JsonlSessionStore(tmp_path)
+    errands = await store.create_session("errands")
+    await store.create_session(
+        "Background job 1 was due at 2026-11-04 07:00: Check.", background=True
+    )
+
+    sessions = [session async for session in store.recent_sessions(limit, include_background=False)]
+
+    assert [session.id for session in sessions] == [errands.id]
 
 
 async def test_creating_a_session_creates_its_directory(tmp_path: Path) -> None:

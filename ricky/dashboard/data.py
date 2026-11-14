@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from ricky.config import Config, ConfigOption, config_options
 from ricky.dashboard import queries
 from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
+from ricky.files import READ_ERRORS
 from ricky.llm.storage import (
     JsonlSessionStore,
     MessageEntry,
@@ -20,8 +21,9 @@ from ricky.llm.storage import (
     SessionMetadata,
     SummaryEntry,
 )
-from ricky.memory import READ_ERRORS, NotesFile
+from ricky.memory import NotesFile
 from ricky.recordings import FalseWake, Recording, RecordingStore
+from ricky.schedule import Job, JobsFile
 
 _MAX_RECORDINGS_LISTED = 200
 _LIVE_SECONDS = 120
@@ -86,6 +88,7 @@ class SessionStats:
             "summary": summary_json(self.summary),
             "timestamp": metadata.timestamp.isoformat(),
             "trace_id": metadata.trace_id,
+            "background": metadata.background,
             "turns": len(self.turns),
             "tokens": self.usage["input"] + self.usage["output"],
             "duration": duration,
@@ -226,8 +229,29 @@ def memory(config: Config) -> dict[str, object]:
     }
 
 
+def jobs(config: Config) -> dict[str, object]:
+    path = Path(config.memory.root) / "jobs.json"
+    try:
+        stored = JobsFile.read(path).jobs
+    except READ_ERRORS as e:
+        return {"path": str(path), "jobs": [], "error": str(e)}
+    return {
+        "path": str(path),
+        "jobs": [_job(job, config.timezone) for job in stored],
+        "error": None,
+    }
+
+
 def settings(config: Config) -> list[dict[str, object]]:
     return [_option(option, config) for option in config_options()]
+
+
+def _job(job: Job, timezone: ZoneInfo) -> dict[str, object]:
+    next_fire = job.next_fire(timezone)
+    return {
+        **job.model_dump(mode="json"),
+        "next_fire": None if next_fire is None else next_fire.astimezone(timezone).isoformat(),
+    }
 
 
 def _option(option: ConfigOption, config: Config) -> dict[str, object]:

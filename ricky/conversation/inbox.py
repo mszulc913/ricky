@@ -2,11 +2,13 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import Enum
 from zoneinfo import ZoneInfo
 
 from opentelemetry.trace import SpanContext
 
 from ricky.config import ConfigView
+from ricky.llm.prompt import system_notice
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.tracing import InputKind
 
@@ -17,11 +19,18 @@ class UserInput:
     span_context: SpanContext
 
 
+class Delivery(Enum):
+    IN_SESSION = "in session"
+    ANY_SESSION = "any session"
+    WAKE = "wake"
+
+
 @dataclass(frozen=True)
 class SystemNotice:
     text: str
     at: datetime
     span_context: SpanContext
+    delivery: Delivery = Delivery.IN_SESSION
 
 
 type PendingInput = UserInput | SystemNotice
@@ -53,9 +62,11 @@ class Inbox:
         self._taken: list[_Taken] = []
 
     @property
-    def has_user_input(self) -> bool:
+    def has_turn_trigger(self) -> bool:
         with self._lock:
-            return bool(self._user_inputs)
+            return bool(self._user_inputs) or any(
+                notice.delivery is Delivery.WAKE for notice in self._notices
+            )
 
     @property
     def taken_text(self) -> str:
@@ -65,8 +76,12 @@ class Inbox:
         with self._lock:
             self._user_inputs.append(UserInput(text, span_context))
 
-    def add_notice(self, text: str, span_context: SpanContext) -> None:
-        notice = SystemNotice(text, self._now().astimezone(self._timezone.read()), span_context)
+    def add_notice(
+        self, text: str, span_context: SpanContext, *, delivery: Delivery = Delivery.IN_SESSION
+    ) -> None:
+        notice = SystemNotice(
+            text, self._now().astimezone(self._timezone.read()), span_context, delivery
+        )
         with self._lock:
             self._notices = _merged(self._notices, [notice])
 
@@ -78,7 +93,11 @@ class Inbox:
             return None
         taken = _Taken(notices, user_inputs, _message([*notices, *user_inputs]))
         self._taken.append(taken)
-        session_name = "\n".join(user_input.text for user_input in user_inputs) or None
+        triggers = [
+            *(user_input.text for user_input in user_inputs),
+            *(notice.text for notice in notices if notice.delivery is Delivery.WAKE),
+        ]
+        session_name = "\n".join(triggers) or None
         return TakenInputs(
             IncomingMessage(taken.message, session_name=session_name),
             [_source(item) for item in (*notices, *user_inputs)],
@@ -102,7 +121,9 @@ class Inbox:
 
     def clear(self) -> None:
         with self._lock:
-            self._notices = []
+            self._notices = [
+                notice for notice in self._notices if notice.delivery is Delivery.ANY_SESSION
+            ]
             self._user_inputs = []
         self._taken = []
 
@@ -136,4 +157,4 @@ def _render(item: PendingInput) -> str:
         case UserInput(text=text):
             return text
         case SystemNotice(text=text, at=at):
-            return f'<system-notice at="{at:%Y-%m-%d %H:%M}">{text}</system-notice>'
+            return system_notice(text, at)

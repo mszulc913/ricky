@@ -92,7 +92,7 @@ See [docs/text-to-speech.md](docs/text-to-speech.md) to choose a provider and a 
 
 ## Dashboard
 
-The dashboard shows the wait to first sound, conversations, recordings, memory, machine health, and settings.
+The dashboard shows the wait to first sound, conversations, recordings, memory, scheduled jobs, machine health, and settings.
 The System tab samples CPU, memory, and temperature every 30 s and keeps the last
 24 hours in memory. Start it on the robot with `uv run ricky dashboard`.
 

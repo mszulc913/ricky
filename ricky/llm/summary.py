@@ -39,7 +39,7 @@ class SessionSummarizer:
         self._tasks.spawn(self.sweep(), name="sweep session summaries")
 
     async def sweep(self) -> None:
-        async for session in self._store.recent_sessions(_SWEEP_SESSIONS):
+        async for session in self._store.recent_sessions(_SWEEP_SESSIONS, include_background=False):
             if session.summary is not None:
                 continue
             try:

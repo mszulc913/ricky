@@ -25,10 +25,12 @@ class AgentContext:
         *,
         urls: UrlAllowlist,
         storage: SessionStore | None = None,
+        background: bool = False,
     ) -> None:
         self._sections = tuple(sections)
         self._tools = tuple(tools)
         self._session_store = storage
+        self._background = background
         self._session_id: SessionID | None = None
         self._is_active_session = False
         self._messages: list[Message] = []
@@ -76,7 +78,7 @@ class AgentContext:
         if self._session_store is not None:
             session_id = (
                 await self._session_store.create_session(
-                    _shortened(name), trace_id=current_trace_id()
+                    _shortened(name), trace_id=current_trace_id(), background=self._background
                 )
             ).id
 

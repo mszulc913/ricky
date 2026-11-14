@@ -197,6 +197,22 @@ async def test_turn_streams_deltas_and_records_the_answer() -> None:
     )
 
 
+async def test_run_plays_a_whole_turn_and_returns_the_last_answer() -> None:
+    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    harness = build([[tool_call], [TextDelta(content="done")]])
+    incoming = IncomingMessage(USER_MESSAGE, session_name="hello")
+
+    reply = await harness.agent.run(incoming)
+
+    assert reply == Message(role="assistant", content=[Text(content="done")])
+    assert harness.context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[tool_call]),
+        Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
+        reply,
+    )
+
+
 async def test_the_session_a_turn_starts_gets_the_incoming_session_name(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     harness = build([[TextDelta(content="hi")]], storage=store)

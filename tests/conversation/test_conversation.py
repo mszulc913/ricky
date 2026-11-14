@@ -47,6 +47,7 @@ from tests.helpers import (
 
 TIMEOUT = 0.05
 NOW = datetime(2026, 11, 5, 14, 2, tzinfo=UTC)
+WAKE_UP = "Reminder job 1 was due at 2026-11-05 15:00: Wake the human up."
 
 
 RECORDED_ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="recorded")])
@@ -935,6 +936,38 @@ async def test_a_notice_left_while_idle_reaches_the_next_turn_before_the_request
     assert harness.agent.texts == [f"{notice('A motion command failed')}\nhello"]
 
     await harness.conversation.aclose()
+
+
+async def test_a_notification_wakes_an_idle_conversation_and_starts_a_turn() -> None:
+    harness = build()
+
+    async with harness.conversation:
+        harness.conversation.notify(WAKE_UP)
+        await harness.conversation.wait_until_responded()
+        state = harness.conversation.state
+        awake = harness.motion.awake
+
+    assert state is ConversationState.LISTENING
+    assert awake
+    assert harness.agent.texts == [notice(WAKE_UP)]
+    assert len(harness.renderer.rendered) == 1
+
+
+async def test_a_notification_during_a_turn_does_not_interrupt_it_and_gets_its_own_turn() -> None:
+    release = asyncio.Event()
+    harness = build(blockers=[release, None])
+
+    async with harness.conversation:
+        harness.conversation.submit("hello")
+        await until(lambda: harness.renderer.calls == ["start"])
+        harness.conversation.notify(WAKE_UP)
+        release.set()
+        await until(lambda: harness.renderer.calls == ["start", "done", "start", "done"])
+        await harness.conversation.wait_until_responded()
+        state = harness.conversation.state
+
+    assert harness.agent.texts == ["hello", notice(WAKE_UP)]
+    assert state is ConversationState.LISTENING
 
 
 async def test_a_successful_turn_logs_no_error() -> None:

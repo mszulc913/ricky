@@ -31,6 +31,7 @@ stateDiagram-v2
     [*] --> IDLE
     IDLE --> LISTENING: wake word
     IDLE --> RESPONDING: wake word with a sentence
+    IDLE --> RESPONDING: reminder job
     LISTENING --> LISTENING: speech keeps the session alive
     LISTENING --> RESPONDING: sentence submitted
     LISTENING --> IDLE: timeout
@@ -44,6 +45,12 @@ turn and queues the next one, moving to `RESPONDING`. One worker task runs the t
 closes the sessions in order. So a new turn starts only after the cancelled one has
 stopped. A finished turn extends the deadline. The `sleep` tool ends
 the turn with `EndSession`, which closes the session and returns to `IDLE`.
+
+Failures and background jobs leave notices for the model in the `Inbox`. A notice waits
+for the next sentence. The end of a session drops failure notices but keeps the results
+of background jobs. A due reminder job (a scheduled job that must start a conversation)
+calls `Conversation.notify`. This wakes ricky and queues a turn, but does not cancel a
+running turn.
 
 ## Hearing the wake word
 

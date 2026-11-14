@@ -587,6 +587,7 @@ async def test_the_conversation_stream_sends_new_entries(store: ConfigStore) -> 
             "summary": None,
             "timestamp": metadata.timestamp.isoformat(),
             "trace_id": "a" * 32,
+            "background": False,
             "turns": 1,
             "tokens": 0,
             "duration": None,
@@ -605,6 +606,7 @@ async def test_the_conversation_stream_sends_new_entries(store: ConfigStore) -> 
             "summary": None,
             "timestamp": metadata.timestamp.isoformat(),
             "trace_id": "a" * 32,
+            "background": False,
             "turns": 1,
             "tokens": 0,
             "duration": 0.0,
@@ -730,6 +732,15 @@ async def test_the_memory_is_served(client: TestClient, store: ConfigStore) -> N
             "topics_path": str(store.current.memory.root / "topics"),
             "topics": [],
         },
+    )
+
+
+async def test_the_scheduled_jobs_are_served(client: TestClient, store: ConfigStore) -> None:
+    response = await client.get("/api/jobs", headers=signed_in())
+
+    assert (response.status, await response.json()) == (
+        200,
+        {"path": str(store.current.memory.root / "jobs.json"), "jobs": [], "error": None},
     )
 
 
