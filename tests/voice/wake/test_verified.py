@@ -20,7 +20,15 @@ from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, S
 from ricky.voice.wake.transcript import WakePhrases
 from ricky.voice.wake.verified import VerifiedWakeDetector
 from tests.fakes import FakeFailures, FakeSpeechToText, silence_frame
-from tests.helpers import SegmentedStream, build_config_store, logged_errors, segmented, spoken
+from tests.helpers import (
+    RecordedTelemetry,
+    SegmentedStream,
+    build_config_store,
+    logged_errors,
+    segmented,
+    spans_named,
+    spoken,
+)
 
 THRESHOLD = 0.5
 TRUSTED_THRESHOLD = 0.875
@@ -186,6 +194,54 @@ async def test_a_rejected_utterance_saves_its_best_window_with_the_transcript_th
         "score": 0.75,
     } in logs
     assert logged_errors(logs) == []
+
+
+async def test_a_false_wake_is_traced_with_its_best_score_under_the_closing_utterance(
+    feature_models: FeatureModels, tmp_path: Path, otel: RecordedTelemetry
+) -> None:
+    store = config_store(tmp_path)
+    stream = segmented(scored_speech(0.625, 0.75, 0.6875) + SILENCE, store.stt)
+    closing = next(index for index, (_, utterance) in enumerate(stream) if utterance is not None)
+    stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
+
+    async with Recorder(store.stt) as recorder:
+        detector = verified(scripted(feature_models), stt, recorder)
+        await detect_all(detector, stream[:closing])
+        with tracer.start_as_current_span("utterance") as utterance:
+            await detect_all(detector, stream[closing:])
+
+    [wake] = spans_named(otel, "wake")
+    assert (wake.parent, wake.attributes) == (
+        utterance.get_span_context(),
+        {"ricky.wake.outcome": "false_wake", "ricky.wake.score": 0.75},
+    )
+
+
+@pytest.mark.parametrize(
+    ("score", "transcripts", "outcome"),
+    [
+        (0.625, ["Hey Ricky."], "transcript"),
+        (TRUSTED_THRESHOLD, [], "trusted"),
+    ],
+)
+async def test_a_wake_is_traced_with_its_score_and_how_it_was_verified(
+    score: float,
+    transcripts: list[str],
+    outcome: str,
+    feature_models: FeatureModels,
+    tmp_path: Path,
+    otel: RecordedTelemetry,
+) -> None:
+    store = config_store(tmp_path)
+    stream = segmented(scored_speech(score) + SILENCE, store.stt)
+    stt = FakeSpeechToText(transcripts)
+
+    async with Recorder(store.stt) as recorder:
+        await detect_all(verified(scripted(feature_models), stt, recorder), stream)
+
+    assert [span.attributes for span in spans_named(otel, "wake")] == [
+        {"ricky.wake.outcome": outcome, "ricky.wake.score": score}
+    ]
 
 
 async def test_the_next_utterance_does_not_inherit_the_checked_score(

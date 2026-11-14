@@ -9,6 +9,7 @@ import numpy as np
 import onnxruntime
 
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
+from ricky.tracing import WakeOutcome, trace_wake
 from ricky.voice.onnx import ModelDownloadError, download_model, load_session
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.wake.detector import Wake, WakeDetector
@@ -121,7 +122,10 @@ class OpenWakeWordDetector(WakeDetector):
 
     async def detect(self, heard: HeardFrame, utterance: Utterance | None) -> Wake | None:
         fired = await self.fire(heard, utterance)
-        return None if fired is None else Wake(score=fired.score)
+        if fired is None:
+            return None
+        trace_wake(WakeOutcome.MODEL, fired.score)
+        return Wake(score=fired.score)
 
     async def fire(self, heard: HeardFrame, utterance: Utterance | None) -> Scored | None:
         admitted = self._gate.admit(heard, closes=utterance is not None)

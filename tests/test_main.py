@@ -503,7 +503,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "min_remainder_len": 2,
             "model": None,
             "threshold": 0.55,
-            "trusted_threshold": 0.85,
+            "trusted_threshold": 0.9,
         },
         "alerts": {"enabled": True},
         "telemetry": {

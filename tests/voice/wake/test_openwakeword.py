@@ -9,6 +9,7 @@ from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.wake import openwakeword
+from ricky.voice.wake.detector import Wake
 from ricky.voice.wake.engines import HEY_RICKY_MODEL
 from ricky.voice.wake.openwakeword import (
     FeatureModels,
@@ -17,7 +18,13 @@ from ricky.voice.wake.openwakeword import (
     WakeModelError,
     WakeScorer,
 )
-from tests.helpers import MELSPECTROGRAM_MODEL, WAKE_DATA, build_config_store
+from tests.helpers import (
+    MELSPECTROGRAM_MODEL,
+    WAKE_DATA,
+    RecordedTelemetry,
+    build_config_store,
+    spans_named,
+)
 
 FRAME_SAMPLES = 512
 MODEL_CHUNK_SAMPLES = 1280
@@ -206,6 +213,21 @@ async def test_the_detector_fires_with_the_score_and_the_audio_it_scored(
     [scored] = [scored for scored in fired if scored is not None]
     assert scored.score == peak.score
     assert np.array_equal(scored.audio, peak.audio)
+
+
+async def test_a_wake_is_traced_with_the_model_score(
+    feature_models: FeatureModels, otel: RecordedTelemetry
+) -> None:
+    stream = frames(spoken("hey_ricky.wav"))
+    peak = max(score_all(WakeScorer(HEY_RICKY_MODEL, feature_models), stream))
+    detector = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=peak)
+
+    verdicts = [await detector.detect(frame, None) for frame in as_speech(stream)]
+
+    assert [verdict for verdict in verdicts if verdict is not None] == [Wake(score=peak)]
+    assert [span.attributes for span in spans_named(otel, "wake")] == [
+        {"ricky.wake.outcome": "model", "ricky.wake.score": peak}
+    ]
 
 
 def test_a_reset_scorer_scores_like_a_fresh_one(feature_models: FeatureModels) -> None:
