@@ -21,7 +21,7 @@ from ricky.config import (
 from ricky.integrations.meteo_gate import MeteoGate, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
-from ricky.llm.types import Effect, EndSession, PerformMove
+from ricky.llm.types import Effect, EndSession, PerformMove, ToolSpec
 from ricky.llm.urls import UrlAllowlist
 from ricky.log_reader import Level, LogEntry, LogsUnavailableError, log_history
 
@@ -63,6 +63,10 @@ class Tool[ArgsT: ToolArgs](ABC):
     @property
     def parameters(self) -> dict[str, JsonValue]:
         return _get_args_type(type(self)).model_json_schema()
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(name=self.name, description=self.description, parameters=self.parameters)
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         try:

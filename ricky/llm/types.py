@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from pydantic import JsonValue
+
 
 @dataclass(frozen=True)
 class Thinking:
@@ -46,6 +48,13 @@ class Image:
 
 Block = Thinking | Text | ToolCall | Image
 Delta = ThinkingDelta | TextDelta
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict[str, JsonValue]
 
 
 Role = Literal["system", "developer", "user", "assistant", "tool"]

@@ -2,7 +2,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ricky.llm.prompt import PromptSection
-from ricky.llm.storage import MessageEntry, SessionID, SessionStore
+from ricky.llm.storage import (
+    MessageEntry,
+    SessionEntry,
+    SessionID,
+    SessionStore,
+    ToolsEntry,
+)
 from ricky.llm.tools import Tool
 from ricky.llm.types import Message, Text, Usage
 from ricky.llm.urls import UrlAllowlist
@@ -88,9 +94,14 @@ class AgentContext:
         if prompt:
             system = Message(role="system", content=[Text(content=prompt)])
             await self._record(MessageEntry(message=system, trace_id=current_trace_id()))
+        if self._tools:
+            await self._persist(ToolsEntry(specs=tuple(tool.spec for tool in self._tools)))
 
     async def _record(self, entry: MessageEntry) -> None:
         self._messages.append(entry.message)
+        await self._persist(entry)
+
+    async def _persist(self, entry: SessionEntry) -> None:
         if self._session_id is not None and self._session_store is not None:
             await self._session_store.append(self._session_id, entry)
 

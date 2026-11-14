@@ -428,6 +428,37 @@ async def test_the_system_prompt_is_stored_before_the_first_message(tmp_path: Pa
     ]
 
 
+async def test_the_tool_definitions_are_stored_after_the_system_prompt(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    sleep = Sleep()
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], tools=[sleep], urls=UrlAllowlist(), storage=store
+    )
+
+    await context.add_message(USER_MESSAGE)
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [entry.type for entry in session.entries] == ["message", "tools", "message"]
+    assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE]
+    assert session.tool_specs == (sleep.spec,)
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+
+
+async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+    )
+
+    await context.add_message(USER_MESSAGE)
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [entry.type for entry in session.entries] == ["message", "message"]
+    assert session.tool_specs == ()
+
+
 async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)

@@ -1472,7 +1472,7 @@ nav,
   color: var(--accent);
 }
 
-.message.context details[open] summary::after {
+.message.context details[open] > summary::after {
   content: "hide";
 }
 
@@ -1491,6 +1491,25 @@ nav,
 .context-card .markup {
   color: var(--accent);
   opacity: 0.6;
+}
+
+.tool-def + .tool-def {
+  margin-top: 8px;
+}
+
+.tool-def summary {
+  display: flex;
+  justify-content: space-between;
+}
+
+.tool-def p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+
+.tool-def pre {
+  margin: 0;
+  color: var(--muted);
 }
 
 .stacked-bar {

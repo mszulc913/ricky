@@ -58,21 +58,24 @@ class SessionStats:
 
     def add(self, entries: Iterable[SessionEntry]) -> None:
         for entry in entries:
-            if isinstance(entry, SummaryEntry):
-                self.summary = entry
-            elif entry.message.role != "system":
-                self.messages += 1
-                self.first_at = (
-                    entry.timestamp
-                    if self.first_at is None
-                    else min(self.first_at, entry.timestamp)
-                )
-                self.last_at = (
-                    entry.timestamp if self.last_at is None else max(self.last_at, entry.timestamp)
-                )
-                if entry.message.role == "user":
-                    self.turns.add(entry.trace_id or str(entry.id))
-            if entry.usage is not None:
+            match entry:
+                case SummaryEntry():
+                    self.summary = entry
+                case MessageEntry() if entry.message.role != "system":
+                    self.messages += 1
+                    self.first_at = (
+                        entry.timestamp
+                        if self.first_at is None
+                        else min(self.first_at, entry.timestamp)
+                    )
+                    self.last_at = (
+                        entry.timestamp
+                        if self.last_at is None
+                        else max(self.last_at, entry.timestamp)
+                    )
+                    if entry.message.role == "user":
+                        self.turns.add(entry.trace_id or str(entry.id))
+            if isinstance(entry, MessageEntry | SummaryEntry) and entry.usage is not None:
                 add_usage(self.usage, entry.usage)
 
     def row(self, metadata: SessionMetadata, *, now: datetime | None = None) -> dict[str, object]:
@@ -141,6 +144,7 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
             (entry.message.text for entry in message_entries if entry.message.role == "system"),
             "",
         ),
+        "tools": [asdict(spec) for spec in session.tool_specs],
         "usage": usage_totals(session.usages),
         "turns": turns.summaries,
         "recording_ids": {

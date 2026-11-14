@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Literal, NewType
 from uuid import UUID, uuid4
 
-from ricky.llm.types import Message, Usage
+from ricky.llm.types import Message, ToolSpec, Usage
 
 SessionID = NewType("SessionID", UUID)
 EntryID = NewType("EntryID", UUID)
@@ -40,7 +40,15 @@ class SummaryEntry:
     type: Literal["summary"] = "summary"
 
 
-SessionEntry = MessageEntry | SummaryEntry
+@dataclass(frozen=True)
+class ToolsEntry:
+    specs: tuple[ToolSpec, ...]
+    id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    type: Literal["tools"] = "tools"
+
+
+SessionEntry = MessageEntry | SummaryEntry | ToolsEntry
 
 
 @dataclass
@@ -65,6 +73,10 @@ class Session:
         return next(
             (entry for entry in reversed(self.entries) if isinstance(entry, SummaryEntry)), None
         )
+
+    @property
+    def tool_specs(self) -> tuple[ToolSpec, ...]:
+        return next((entry.specs for entry in self.entries if isinstance(entry, ToolsEntry)), ())
 
     @property
     def usages(self) -> list[Usage]:

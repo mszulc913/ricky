@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from dataclasses import asdict
 
 import aiohttp
 from pydantic import BaseModel, Field, JsonValue, ValidationError
@@ -293,17 +294,7 @@ def _reasoning_detail(thinking: Thinking) -> dict[str, JsonValue]:
 
 
 def _convert_tools(tools: Sequence[Tool]) -> list[JsonValue]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-            },
-        }
-        for tool in tools
-    ]
+    return [{"type": "function", "function": asdict(tool.spec)} for tool in tools]
 
 
 _TERMINAL_ERROR_CODES = frozenset({400, 401, 402, 404})
