@@ -86,7 +86,12 @@ class PerformMove:
 class EndSession: ...
 
 
-Effect = PerformMove | EndSession
+@dataclass(frozen=True)
+class StayQuiet:
+    seconds: float | None
+
+
+Effect = PerformMove | EndSession | StayQuiet
 
 
 @dataclass(frozen=True)

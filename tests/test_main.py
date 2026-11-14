@@ -228,7 +228,7 @@ def test_the_deploy_command_asks_about_each_setting(
     overrides = [
         SettingOverride("llm.model", "old-model", "new-model", secret=False),
         SettingOverride("api.key", None, "sekret", secret=True),
-        SettingOverride("conversation.timeout", None, 30.0, secret=False),
+        SettingOverride("conversation.tick_interval", None, 30.0, secret=False),
     ]
 
     accepted = _confirm_overrides(overrides)
@@ -237,7 +237,7 @@ def test_the_deploy_command_asks_about_each_setting(
     assert prompts == [
         'override llm.model on the robot ("old-model" -> "new-model")? [y/N] ',
         "override api.key on the robot (not set -> <set>)? [y/N] ",
-        "override conversation.timeout on the robot (not set -> 30.0)? [y/N] ",
+        "override conversation.tick_interval on the robot (not set -> 30.0)? [y/N] ",
     ]
 
 
@@ -401,7 +401,7 @@ def test_the_config_command_shows_current_only_when_overridden(
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"llm": {"model": "test-model"}, "conversation": {"timeout": 30}}),
+        json.dumps({"llm": {"model": "test-model"}, "conversation": {"tick_interval": 45}}),
         encoding="utf-8",
     )
 
@@ -410,7 +410,7 @@ def test_the_config_command_shows_current_only_when_overridden(
     out = capsys.readouterr().out
     rows = normalized_rows(out)
     assert "model str current: 'test-model'" in rows
-    assert "timeout float default: 120.0 current: 30.0" in rows
+    assert "tick_interval float default: 30.0 current: 45.0" in rows
     assert "log_level debug | info | warning | error default: 'info'" in rows
     assert "max_iterations int default: 10" in rows
 
@@ -493,7 +493,7 @@ def test_the_default_config_command_dumps_a_default_settings_file(
             "fetch_provider": "ddgs",
             "max_results": 5,
         },
-        "conversation": {"timeout": 120.0, "turn_grace": 60.0},
+        "conversation": {"tick_interval": 30.0, "max_ticks": 3, "max_turn_duration": 300.0},
         "session_store": {},
         "persona": {},
         "memory": {},

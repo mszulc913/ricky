@@ -464,21 +464,28 @@ class WebConfig(_Model):
 
 
 class ConversationConfig(_Model):
-    timeout: Annotated[float, ModelVisible(editable=True)] = Field(
-        default=120.0,
+    tick_interval: Annotated[float, ModelVisible(editable=True)] = Field(
+        default=30.0,
         gt=0,
         le=3600,
         allow_inf_nan=False,
-        description="Seconds of inactivity before the conversation session closes.",
+        description="Seconds of silence before the assistant gets a silence tick.",
     )
-    turn_grace: Annotated[float, ModelVisible(editable=True)] = Field(
-        default=60.0,
+    max_ticks: Annotated[int, ModelVisible(editable=True)] = Field(
+        default=3,
         ge=0,
-        le=600,
-        allow_inf_nan=False,
+        le=20,
         description=(
-            "Extra seconds a turn gets to finish after the session timeout before it is cut off."
+            "Silence ticks the assistant gets before the session closes. "
+            "The session closes one tick interval after the last of them."
         ),
+    )
+    max_turn_duration: Annotated[float, ModelVisible(editable=True)] = Field(
+        default=300.0,
+        gt=0,
+        le=3600,
+        allow_inf_nan=False,
+        description="Seconds a turn can run before it is stopped.",
     )
 
 
