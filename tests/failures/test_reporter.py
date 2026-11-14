@@ -17,6 +17,7 @@ from ricky.failures import (
     ResponseTeardownFailed,
     SessionCloseFailed,
     TranscriptionFailed,
+    TurnTimedOut,
     WakeVerificationFailed,
 )
 from ricky.failures.reporter import FailureReporter
@@ -73,6 +74,14 @@ def noticed(text: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> Take
         (
             ResponseFailed("status 429: rate limited"),
             "Your last response failed: status 429: rate limited",
+        ),
+        (
+            TurnTimedOut(300.0),
+            "Your last response took longer than 300 seconds and was stopped.",
+        ),
+        (
+            TurnTimedOut(2.5),
+            "Your last response took longer than 2.5 seconds and was stopped.",
         ),
     ],
 )

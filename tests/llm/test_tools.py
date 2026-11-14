@@ -18,11 +18,12 @@ from ricky.llm.tools import (
     ShowSettings,
     Sleep,
     ToolResult,
+    Wait,
     Weather,
     WebFetch,
     WebSearch,
 )
-from ricky.llm.types import EndSession, PerformMove
+from ricky.llm.types import EndSession, PerformMove, StayQuiet
 from ricky.llm.urls import UrlAllowlist
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 from tests.fakes import FakePageFetcher, FakeSearchEngine
@@ -83,6 +84,27 @@ def test_sleep_ends_the_session() -> None:
     result = asyncio.run(tool.run({}))
 
     assert result == ToolResult("Going to sleep.", effects=(EndSession(),))
+
+
+@pytest.mark.parametrize(
+    ("args", "effect"),
+    [
+        pytest.param({}, StayQuiet(None), id="without seconds"),
+        pytest.param({"seconds": 300}, StayQuiet(300), id="with seconds"),
+    ],
+)
+def test_wait_stays_quiet(args: dict[str, object], effect: StayQuiet) -> None:
+    result = asyncio.run(Wait().run(args))
+
+    assert result == ToolResult("Waiting.", effects=(effect,))
+
+
+@pytest.mark.parametrize("seconds", [0, 1801])
+def test_wait_refuses_seconds_out_of_range(seconds: int) -> None:
+    result = asyncio.run(Wait().run({"seconds": seconds}))
+
+    assert result.is_error
+    assert result.effects == ()
 
 
 def run_current_time(
@@ -298,8 +320,9 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
             ("web.search_provider",       "ddgs",                                   False),
             ("web.fetch_provider",        "ddgs",                                   False),
             ("web.max_results",           5,                                        False),
-            ("conversation.timeout",      120.0,                                    True),
-            ("conversation.turn_grace",   60.0,                                     True),
+            ("conversation.tick_interval", 30.0,                                    True),
+            ("conversation.max_ticks",    3,                                        True),
+            ("conversation.max_turn_duration", 300.0,                               True),
             ("wake.phrases",              ["hej ricky", "hej riki", "hey ricky", "hi ricky"], False),  # noqa: E501
         ]
     }
@@ -311,7 +334,7 @@ def test_show_settings_lists_every_setting_the_model_may_read() -> None:
     ("key", "value", "applied", "settings"),
     [
         ("tts.speed", "1.5", 1.5, {"tts": {"speed": 1.5}}),
-        ("conversation.timeout", 30, 30.0, {"conversation": {"timeout": 30.0}}),
+        ("conversation.tick_interval", 60, 60.0, {"conversation": {"tick_interval": 60.0}}),
         ("timezone", "Asia/Tokyo", "Asia/Tokyo", {"timezone": "Asia/Tokyo"}),
     ],
 )
@@ -353,7 +376,7 @@ def test_change_setting_rejects_settings_that_are_not_editable(key: str) -> None
 @pytest.mark.parametrize(
     ("key", "value", "reason"),
     [
-        ("conversation.timeout", -1, "Input should be greater than 0"),
+        ("conversation.tick_interval", -1, "Input should be greater than 0"),
         ("tts.speed", 5, "Input should be less than or equal to 2"),
         ("tts.volume_boost", "inf", "Input should be a finite number"),
         ("timezone", "Mars/Base", "invalid timezone: Mars/Base"),

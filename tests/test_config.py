@@ -160,7 +160,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
     write_settings(
         {
             "llm": {"model": "gpt-x"},
-            "conversation": {"timeout": 30},
+            "conversation": {"tick_interval": 45},
             "session_store": {"root": "/tmp/ricky-sessions"},
             "audio": {"input_device": "usb"},
         }
@@ -169,7 +169,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
     config = open_config_store().current
 
     assert config.llm.model == "gpt-x"
-    assert config.conversation.timeout == 30.0
+    assert config.conversation.tick_interval == 45.0
     assert config.session_store.root == Path("/tmp/ricky-sessions")
     assert config.audio.input_device == "usb"
 
@@ -283,9 +283,9 @@ def test_an_unknown_setting_in_a_group_is_rejected() -> None:
 
 
 def test_a_bad_value_is_rejected() -> None:
-    write_settings({"conversation": {"timeout": "soon"}})
+    write_settings({"conversation": {"tick_interval": "soon"}})
 
-    with pytest.raises(ConfigError, match="timeout"):
+    with pytest.raises(ConfigError, match="tick_interval"):
         _ = open_config_store().current
 
 
@@ -476,10 +476,10 @@ def test_reloading_a_broken_settings_file_keeps_the_current_config() -> None:
 def test_an_edit_is_validated_and_coerced_like_a_settings_file() -> None:
     config_store = open_config_store()
 
-    config_store.apply({"wake.phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
+    config_store.apply({"wake.phrases": "Hey Ricky, HEJ RIKI", "conversation.tick_interval": "45"})
 
     assert config_store.current.wake.phrases == ("hej riki", "hey ricky")
-    assert config_store.current.conversation.timeout == 30.0
+    assert config_store.current.conversation.tick_interval == 45.0
 
 
 def test_an_edit_of_an_unknown_setting_is_rejected() -> None:
@@ -495,8 +495,8 @@ def test_an_edit_of_an_unknown_setting_is_rejected() -> None:
 def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
     config_store = open_config_store()
 
-    with pytest.raises(ConfigError, match=r"invalid edit: conversation\.timeout"):
-        config_store.apply({"llm.model": "gpt-x", "conversation.timeout": "soon"})
+    with pytest.raises(ConfigError, match=r"invalid edit: conversation\.tick_interval"):
+        config_store.apply({"llm.model": "gpt-x", "conversation.tick_interval": "soon"})
 
     assert config_store.current == open_config_store().current
     assert not settings_path().exists()
@@ -509,12 +509,14 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"llm.tool_timeout": 0},
         {"llm.tool_timeout": -1},
         {"web.max_results": -1},
-        {"conversation.timeout": 0},
-        {"conversation.timeout": 3601},
-        {"conversation.timeout": "inf"},
-        {"conversation.turn_grace": -1},
-        {"conversation.turn_grace": 601},
-        {"conversation.turn_grace": "inf"},
+        {"conversation.tick_interval": 0},
+        {"conversation.tick_interval": 3601},
+        {"conversation.tick_interval": "inf"},
+        {"conversation.max_ticks": -1},
+        {"conversation.max_ticks": 21},
+        {"conversation.max_turn_duration": 0},
+        {"conversation.max_turn_duration": 3601},
+        {"conversation.max_turn_duration": "inf"},
         {"stt.language": "english"},
         {"stt.language": "EN"},
         {"stt.vad_threshold": 1.5},
@@ -646,12 +648,12 @@ def test_an_edit_persists_the_settings_file_plus_the_edit() -> None:
 def test_an_edit_is_persisted_as_its_validated_value() -> None:
     config_store = open_config_store()
 
-    config_store.apply({"wake.phrases": "Hey Ricky, HEJ RIKI", "conversation.timeout": "30"})
+    config_store.apply({"wake.phrases": "Hey Ricky, HEJ RIKI", "conversation.tick_interval": "45"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
     assert settings == {
         "wake": {"phrases": ["hej riki", "hey ricky"]},
-        "conversation": {"timeout": 30.0},
+        "conversation": {"tick_interval": 45.0},
     }
 
 
@@ -749,8 +751,9 @@ def test_config_options_lists_every_setting() -> None:
         "web.search_provider",
         "web.fetch_provider",
         "web.max_results",
-        "conversation.timeout",
-        "conversation.turn_grace",
+        "conversation.tick_interval",
+        "conversation.max_ticks",
+        "conversation.max_turn_duration",
         "session_store.root",
         "persona.path",
         "memory.root",
@@ -852,8 +855,9 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "web.search_provider",
         "web.fetch_provider",
         "web.max_results",
-        "conversation.timeout",
-        "conversation.turn_grace",
+        "conversation.tick_interval",
+        "conversation.max_ticks",
+        "conversation.max_turn_duration",
         "wake.phrases",
     ]
 
@@ -868,8 +872,9 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
         "tts.speed",
         "tts.chunking",
         "tts.pause_seconds",
-        "conversation.timeout",
-        "conversation.turn_grace",
+        "conversation.tick_interval",
+        "conversation.max_ticks",
+        "conversation.max_turn_duration",
     ]
 
 

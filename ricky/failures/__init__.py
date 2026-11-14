@@ -8,6 +8,7 @@ from ricky.failures.failures import (
     ResponseTeardownFailed,
     SessionCloseFailed,
     TranscriptionFailed,
+    TurnTimedOut,
     WakeVerificationFailed,
     notice_for,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "ResponseTeardownFailed",
     "SessionCloseFailed",
     "TranscriptionFailed",
+    "TurnTimedOut",
     "WakeVerificationFailed",
     "notice_for",
 ]

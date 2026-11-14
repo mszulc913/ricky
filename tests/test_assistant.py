@@ -863,6 +863,7 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
         "list_jobs",
         "cancel_job",
         "sleep",
+        "wait",
     ]
 
 

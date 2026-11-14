@@ -62,8 +62,8 @@ setting and the persona file to copy to the robot.
 
 ### Wake word
 Say "hey ricky" to start a conversation; your first sentence can follow in the same breath.
-Then talk without the wake word until you tell ricky to sleep or `conversation.timeout`
-(default 120 seconds) passes with no speech. The default
+Then talk without the wake word until you tell ricky to sleep, or until no one speaks for about
+two minutes. The default
 `openwakeword+transcript` engine listens with the bundled `ricky/voice/wake/hey_ricky.onnx`
 model. A model score at or above `wake.trusted_threshold` wakes ricky at once. For a lower score,
 ricky sends the 2 s of audio that the model fired on to the speech-to-text model, and wakes only if

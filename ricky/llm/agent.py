@@ -14,6 +14,7 @@ from ricky.llm.types import (
     EndSession,
     IncomingMessage,
     Message,
+    StayQuiet,
     Text,
     ToolCall,
     TurnEvent,
@@ -88,6 +89,10 @@ class Agent:
             for effect in effects:
                 yield effect
             if any(isinstance(effect, EndSession) for effect in effects):
+                return
+            # Other tool results in the same batch still need an answer.
+            quiet = [effect for effect in effects if isinstance(effect, StayQuiet)]
+            if len(quiet) == len(tool_calls):
                 return
 
     async def _record_interruption(self, message: Message, usage: Usage | None) -> None:

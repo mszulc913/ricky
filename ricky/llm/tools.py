@@ -21,7 +21,7 @@ from ricky.config import (
 from ricky.integrations.meteo_gate import MeteoGate, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
-from ricky.llm.types import Effect, EndSession, PerformMove, ToolSpec
+from ricky.llm.types import Effect, EndSession, PerformMove, StayQuiet, ToolSpec
 from ricky.llm.urls import UrlAllowlist
 from ricky.log_reader import Level, LogEntry, LogsUnavailableError, log_history
 
@@ -120,6 +120,28 @@ class Sleep(Tool[SleepArgs]):
 
     async def _run(self, args: SleepArgs) -> ToolResult:  # noqa: ARG002
         return ToolResult("Going to sleep.", effects=(EndSession(),))
+
+
+class WaitArgs(ToolArgs):
+    seconds: int | None = Field(default=None, ge=1, le=1800)
+
+
+class Wait(Tool[WaitArgs]):
+    name = "wait"
+
+    @property
+    def description(self) -> str:
+        return (
+            "End your turn and say nothing more. "
+            "Call it on a silence tick when you have nothing to say. "
+            "Without `seconds`, the next silence tick comes at the usual time. "
+            "With `seconds`, no silence tick comes for that many seconds. "
+            'Pass `seconds` when the human asks for time, such as "give me five minutes". '
+            "When the human speaks, the wait ends."
+        )
+
+    async def _run(self, args: WaitArgs) -> ToolResult:
+        return ToolResult("Waiting.", effects=(StayQuiet(args.seconds),))
 
 
 class CurrentTimeArgs(ToolArgs):

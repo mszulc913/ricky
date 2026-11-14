@@ -20,7 +20,7 @@ from ricky.llm.completion import (
 )
 from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore, SessionStore
-from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult
+from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult, Wait
 from ricky.llm.types import (
     EndSession,
     Event,
@@ -28,6 +28,7 @@ from ricky.llm.types import (
     Message,
     PerformMove,
     ReasoningEffort,
+    StayQuiet,
     Text,
     TextDelta,
     ToolCall,
@@ -523,6 +524,41 @@ async def test_ending_the_session_ends_the_turn_without_another_answer() -> None
         Message(role="assistant", content=[Text(content="Goodnight."), tool_call]),
         Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
     )
+
+
+async def test_staying_quiet_ends_the_turn_without_another_answer() -> None:
+    tool_call = ToolCall(name="wait", id="call-1", arguments='{"seconds": 300}')
+    harness = build(
+        [[TextDelta(content="Take your time."), tool_call], [TextDelta(content="still here")]],
+        tools=[Wait()],
+    )
+
+    events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
+
+    assert events == [TextDelta(content="Take your time."), tool_call, StayQuiet(300)]
+    assert len(harness.completion.requests) == 1
+    assert harness.context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="Take your time."), tool_call]),
+        Message(role="tool", content=[Text(content="Waiting.")], tool_call_id="call-1"),
+    )
+
+
+async def test_staying_quiet_beside_another_tool_still_answers_its_result() -> None:
+    move = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    wait = ToolCall(name="wait", id="call-2", arguments='{"seconds": 300}')
+    harness = build([[move, wait], [TextDelta(content="Nodded.")]], tools=[Move(["nod"]), Wait()])
+
+    events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
+
+    assert events == [
+        move,
+        wait,
+        PerformMove(move="nod"),
+        StayQuiet(300),
+        TextDelta(content="Nodded."),
+    ]
+    assert len(harness.completion.requests) == 2
 
 
 @pytest.mark.parametrize("arguments", ["{not json", "{'move': 'nod'}", "nod"])

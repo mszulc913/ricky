@@ -17,14 +17,12 @@ the value of each setting.
 ## Conversation states
 
 `Conversation` is always in one of three states. Each of its methods changes the state
-at once, so `VoiceInput` always reads the current state. The deadline is the time the
-session expires; every wake, submit and keep-alive moves it to now plus
-`conversation.timeout`.
+at once, so `VoiceInput` always reads the current state.
 
 - `IDLE`: the session is closed.
-- `LISTENING`: the session is open, and no turn runs.
-- `RESPONDING`: a turn runs. After the deadline, it gets `conversation.turn_grace`
-  more seconds, and then it is cut off.
+- `LISTENING`: the session is open, and no turn runs. Silence ticks run only in this state.
+- `RESPONDING`: a turn runs. When the turn runs longer than `conversation.max_turn_duration`,
+  ricky stops it and reports a failure. The session stays open.
 
 ```mermaid
 stateDiagram-v2
@@ -32,18 +30,19 @@ stateDiagram-v2
     IDLE --> LISTENING: wake word
     IDLE --> RESPONDING: wake word with a sentence
     IDLE --> RESPONDING: reminder job
-    LISTENING --> LISTENING: speech keeps the session alive
+    LISTENING --> LISTENING: speech restarts the silence
     LISTENING --> RESPONDING: sentence submitted
-    LISTENING --> IDLE: timeout
+    LISTENING --> RESPONDING: silence tick
+    LISTENING --> IDLE: tick after the last silence tick
     RESPONDING --> LISTENING: answer finished
     RESPONDING --> LISTENING: barge-in
-    RESPONDING --> IDLE: sleep tool or timeout
+    RESPONDING --> IDLE: sleep tool
 ```
 
-`wake()` sets the deadline, moving `IDLE` to `LISTENING`. `submit()` cancels a running
+`wake()` moves `IDLE` to `LISTENING`. `submit()` cancels a running
 turn and queues the next one, moving to `RESPONDING`. One worker task runs the turns and
 closes the sessions in order. So a new turn starts only after the cancelled one has
-stopped. A finished turn extends the deadline. The `sleep` tool ends
+stopped. The `sleep` tool ends
 the turn with `EndSession`, which closes the session and returns to `IDLE`.
 
 Failures and background jobs leave notices for the model in the `Inbox`. A notice waits
@@ -99,6 +98,12 @@ interrupted it.
 Ricky does not cancel the speaker echo itself. On the robot, the Reachy SDK enables
 WebRTC echo cancellation in its capture pipeline. The host audio device has none.
 
-The session closes when `conversation.timeout` passes with no speech (default 120
-seconds); `wake()`, `submit()` and `keep_alive()` all restart that clock. A turn still running at the deadline gets `conversation.turn_grace` more seconds
-(default 60) before `interrupt()` cuts it off.
+The session closes after a silence. After each `conversation.tick_interval` of silence in
+`LISTENING`, ricky gets a silence tick: a notice that starts a turn. The notice tells the model
+how long the human has not spoken and how many ticks are left. The model can ask whether the
+human is still there, call `sleep`, or call `wait` to stay quiet. `wait` with a number of
+seconds delays the next tick, for example when the human asks for five minutes. A reminder turn
+during the wait does not move that tick. After `conversation.max_ticks` ticks, the next tick
+closes the session without a turn. Each tick costs one LLM request. With the default settings,
+ricky gets three ticks 30 s apart and sleeps after about two minutes of silence. `wake()`,
+`submit()` and `keep_alive()` restart the count and cancel a wait.
