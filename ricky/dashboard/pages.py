@@ -9,6 +9,7 @@ _LEVEL_BUTTONS = "".join(
     f'aria-pressed="{str(value == "all").lower()}">{label}</button>'
     for value, label in LEVEL_FILTERS
 )
+_LOADING = '<div class="loading"><span class="spinner"></span>loading</div>'
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,7 @@ PAGES = (
         title="Vitals",
         subtitle="How fast I hear you, think, and answer.",
         icon='<path d="M3 12h4l3-7 4 14 3-7h4"/>',
-        body='<div id="vitals" class="content-stack"></div>',
+        body=f'<div id="vitals" class="content-stack">{_LOADING}</div>',
     ),
     Page(
         name="conversations",
@@ -44,10 +45,9 @@ PAGES = (
             '<path d="M20 20l-4.5-4.5"/></svg>'
             '<input id="session-search" type="search" '
             'placeholder="Search text, tools or ids"></label></div>'
-            '<div class="session-list" id="session-list"></div>'
+            f'<div class="session-list" id="session-list">{_LOADING}</div>'
             "</div>"
-            '<div class="detail" id="session-detail">'
-            '<div class="empty">Select a session.</div></div>'
+            f'<div class="detail" id="session-detail">{_LOADING}</div>'
             "</div>"
             '<button type="button" class="action new-messages" id="new-messages" hidden>'
             "new messages</button>"
@@ -72,10 +72,9 @@ PAGES = (
             '<button type="button" data-kind="false-wakes" aria-pressed="false">'
             'false wakes <span id="false-wake-count"></span></button>'
             "</div></div>"
-            '<div class="session-list" id="recording-list"></div>'
+            f'<div class="session-list" id="recording-list">{_LOADING}</div>'
             "</div>"
-            '<div class="detail" id="recording-detail">'
-            '<div class="empty">Select a recording.</div></div>'
+            f'<div class="detail" id="recording-detail">{_LOADING}</div>'
             "</div>"
         ),
     ),
@@ -87,7 +86,7 @@ PAGES = (
             '<path d="M6 9a6 6 0 0 1 12 0c0 4-4 5-4 9a3 3 0 0 1-6 0"/>'
             '<path d="M10 9a2 2 0 0 1 4 0"/>'
         ),
-        body='<div id="listening" class="content-stack"></div>',
+        body=f'<div id="listening" class="content-stack">{_LOADING}</div>',
         refresh_ms=None,
     ),
     Page(
@@ -98,14 +97,14 @@ PAGES = (
             "Topics I look up when they matter."
         ),
         icon='<path d="M12 3v6M8 9h8l-1 6H9zM12 15v6"/>',
-        body='<div id="memory" class="content-stack"></div>',
+        body=f'<div id="memory" class="content-stack">{_LOADING}</div>',
     ),
     Page(
         name="schedule",
         title="Schedule",
         subtitle="Jobs I set for my future self: alarms, reminders and chores.",
         icon='<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
-        body='<div id="schedule" class="content-stack"></div>',
+        body=f'<div id="schedule" class="content-stack">{_LOADING}</div>',
     ),
     Page(
         name="system",
@@ -114,11 +113,14 @@ PAGES = (
         icon='<path d="M4 7h16v10H4z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/>',
         body=(
             '<section class="panel"><div class="panel-title"><h2>robot health</h2>'
-            '<span>live / /proc and /sys</span></div><div id="system-health"></div></section>'
+            f'<span>live / /proc and /sys</span></div><div id="system-health">{_LOADING}</div>'
+            "</section>"
             '<section class="panel"><div class="panel-title"><h2>last 24 hours</h2>'
-            '<span>sampled every 30 s</span></div><div id="system-history"></div></section>'
+            f'<span>sampled every 30 s</span></div><div id="system-history">{_LOADING}</div>'
+            "</section>"
             '<section class="panel"><div class="panel-title"><h2>service</h2>'
-            '<span>ricky.service</span></div><div id="system-service"></div></section>'
+            f'<span>ricky.service</span></div><div id="system-service">{_LOADING}</div>'
+            "</section>"
             '<div class="panel-tools">'
             '<label class="search"><input id="log-search" type="search" '
             'placeholder="Filter log lines"></label>'
@@ -144,7 +146,7 @@ PAGES = (
             '<button type="button" data-view="json" aria-pressed="false">json</button>'
             '<button type="button" data-view="yaml" aria-pressed="false">yaml</button>'
             "</div></div>"
-            '<div id="config-body"></div>'
+            f'<div id="config-body">{_LOADING}</div>'
         ),
     ),
 )

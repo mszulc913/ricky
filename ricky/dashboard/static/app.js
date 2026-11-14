@@ -111,6 +111,23 @@ async function get(path) {
   }
 }
 
+async function markBusy(node, task) {
+  const focused = node.contains(document.activeElement) ? document.activeElement : null;
+  node._busyCount = (node._busyCount || 0) + 1;
+  node.setAttribute("aria-busy", "true");
+  node.inert = true;
+  try {
+    return await task();
+  } finally {
+    node._busyCount -= 1;
+    if (node._busyCount === 0) {
+      node.removeAttribute("aria-busy");
+      node.inert = false;
+      if (focused?.isConnected) focused.focus({ preventScroll: true });
+    }
+  }
+}
+
 function updateView(root, html) {
   const active = document.activeElement;
   const focused = active instanceof HTMLElement && active.id && root.contains(active) ? active : null;
@@ -1094,7 +1111,7 @@ function selectSession(id) {
     button.setAttribute("aria-selected", String(button.dataset.id === id));
   });
   hideNewMessages();
-  refreshDetail().catch(() => {});
+  markBusy(document.getElementById("session-detail"), refreshDetail).catch(() => {});
 }
 
 function applyDetail(detail) {
@@ -1165,7 +1182,7 @@ function applyRow(row) {
   if (existing) {
     existing.outerHTML = sessionItem(row);
   } else {
-    list.querySelector(".empty")?.remove();
+    list.querySelector(".loading, .empty")?.remove();
     const template = document.createElement("template");
     template.innerHTML = sessionItem(row);
     const button = template.content.firstElementChild;
@@ -1655,6 +1672,7 @@ async function recordings() {
   if (state.recording) return;
   const initial = hashedRecordingId() || listed[0]?.id;
   if (initial) await showRecording(initial);
+  else document.getElementById("recording-detail").innerHTML = `<div class="empty">Select a recording.</div>`;
 }
 
 const hashedKind = location.hash.match(/^#([a-z-]+)\//)?.[1];
@@ -1666,7 +1684,7 @@ document.querySelectorAll("#recording-kinds button[data-kind]").forEach((button)
     selectRecordingKind(button.dataset.kind);
     history.replaceState(null, "", location.pathname);
     document.getElementById("recording-detail").innerHTML = `<div class="empty">Select a recording.</div>`;
-    recordings();
+    markBusy(document.getElementById("recording-list"), recordings).catch(() => {});
   });
 });
 
@@ -1676,9 +1694,11 @@ async function showRecording(recordingId) {
   document.querySelectorAll("#recording-list button[data-id]").forEach((button) => {
     button.setAttribute("aria-selected", String(button.dataset.id === recordingId));
   });
-  const recording = await get(`/api/${kindName}/${encodeURIComponent(recordingId)}`).catch(() => null);
+  const detail = document.getElementById("recording-detail");
+  const path = `/api/${kindName}/${encodeURIComponent(recordingId)}`;
+  const recording = await markBusy(detail, () => get(path)).catch(() => null);
   if (state.recording !== recordingId || state.recordingKind !== kindName) return;
-  document.getElementById("recording-detail").innerHTML = recording
+  detail.innerHTML = recording
     ? renderRecording(recording, kindName)
     : `<div class="empty">Recording not found.</div>`;
 }
@@ -1829,22 +1849,24 @@ async function system() {
       logs.scrollIntoView();
     }
   }
-  const command = async (path) => {
-    const error = document.getElementById("action-error");
-    const response = await fetch(path, {
+  const command = async (action) => {
+    const response = await fetch(`/api/system/${action}`, {
       method: "POST",
       headers: { "X-Dashboard": "1" },
     });
-    if (!response.ok) {
-      error.textContent = await response.text();
-      return;
-    }
-    error.textContent = "";
-    setTimeout(system, 1500);
+    if (!response.ok) throw new Error(await response.text());
+    document.getElementById("action-error").textContent = "";
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await system();
   };
-  document.getElementById("wake")?.addEventListener("click", () => command("/api/system/wake"));
-  document.getElementById("sleep")?.addEventListener("click", () => command("/api/system/sleep"));
-  document.getElementById("restart")?.addEventListener("click", () => command("/api/system/restart"));
+  ["wake", "sleep", "restart"].forEach((action) => {
+    const button = document.getElementById(action);
+    button?.addEventListener("click", () => {
+      markBusy(button, () => command(action)).catch((error) => {
+        document.getElementById("action-error").textContent = error.message;
+      });
+    });
+  });
 }
 
 function temperatureRange(samples) {
@@ -2075,6 +2097,7 @@ if (render) {
   if (page === "conversations") startConversationLive();
   render().catch((error) => {
     const target = document.querySelector(".content");
+    document.querySelectorAll(".loading").forEach((node) => node.remove());
     if (target) target.insertAdjacentHTML("beforeend", `<div class="panel"><div class="empty error">${esc(error.message)}</div></div>`);
   });
   if (page !== "conversations" && refreshEvery) setInterval(() => render().catch(() => {}), refreshEvery);
@@ -2086,7 +2109,7 @@ const search = document.getElementById("session-search");
 search?.addEventListener("input", (event) => {
   state.search = event.target.value;
   clearTimeout(search._timer);
-  search._timer = setTimeout(() => refreshList().catch(() => {}), 200);
+  search._timer = setTimeout(() => markBusy(document.getElementById("session-list"), refreshList).catch(() => {}), 200);
 });
 
 document.getElementById("session-list")?.addEventListener("click", (event) => {
@@ -2102,7 +2125,7 @@ document.getElementById("new-messages")?.addEventListener("click", () => {
 
 document.getElementById("log-search")?.addEventListener("input", (event) => {
   state.logs = event.target.value;
-  system();
+  markBusy(document.getElementById("system-service"), system).catch(() => {});
 });
 
 levelButtons.forEach((button) => {
@@ -2116,18 +2139,20 @@ levelButtons.forEach((button) => {
     url.hash = "logs";
     history.replaceState(null, "", url);
     state.logsScrolled = false;
-    system();
+    markBusy(document.getElementById("system-service"), system).catch(() => {});
   });
 });
 
-document.getElementById("refresh-logs")?.addEventListener("click", system);
+document.getElementById("refresh-logs")?.addEventListener("click", (event) => {
+  markBusy(event.currentTarget, system).catch(() => {});
+});
 
 
 document.querySelectorAll(".range button[data-view]").forEach((button) => {
   button.addEventListener("click", () => {
     state.configView = button.dataset.view;
     document.querySelectorAll(".range button[data-view]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-    config();
+    markBusy(document.getElementById("config-body"), config).catch(() => {});
   });
 });
 
