@@ -1,7 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Self
 from zoneinfo import ZoneInfo
 
 from ricky.files import write_atomic
@@ -44,9 +43,6 @@ class Document:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(self.path, text.encode("utf-8"))
         return text
-
-    def rename(self, target: Self) -> None:
-        self.path.rename(target.path)
 
     def delete(self) -> None:
         self.path.unlink()

@@ -10,7 +10,7 @@ from ricky.conversation.inbox import Delivery, Inbox
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext, Draft
-from ricky.llm.prompt import system_notice
+from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, system_notice
 from ricky.llm.tools import Tool
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.logging import get_logger
@@ -53,7 +53,9 @@ class BackgroundJobRunner:
         job = due_job.job
         context = self._new_context()
         text = f"Background job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: {job.text}"
-        notice = system_notice(text, self._now().astimezone(self._timezone.read()))
+        notice = system_notice(
+            f"{text}\n{BACKGROUND_JOB_RULES}", self._now().astimezone(self._timezone.read())
+        )
         incoming = IncomingMessage(
             Message(role="user", content=[Text(content=notice)]), session_name=text
         )
@@ -63,7 +65,7 @@ class BackgroundJobRunner:
         except Exception as error:
             logger.exception("background job failed", job_id=job.id)
             self._inbox.add_notice(
-                f"Background job {job.id} failed: {error}",
+                f"Background job {job.id} failed: {error}\n{BACKGROUND_RESULT_RULES}",
                 get_current_span().get_span_context(),
                 delivery=Delivery.ANY_SESSION,
             )
@@ -72,7 +74,7 @@ class BackgroundJobRunner:
             await context.close_session()
         if answer:
             self._inbox.add_notice(
-                f"Background job {job.id} finished: {answer}",
+                f"Background job {job.id} finished: {answer}\n{BACKGROUND_RESULT_RULES}",
                 get_current_span().get_span_context(),
                 delivery=Delivery.ANY_SESSION,
             )

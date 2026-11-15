@@ -10,6 +10,8 @@ from typing import ClassVar, Self, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
+from pydantic_core import CoreSchema
 
 from ricky.config import (
     ConfigError,
@@ -62,7 +64,7 @@ class Tool[ArgsT: ToolArgs](ABC):
 
     @property
     def parameters(self) -> dict[str, JsonValue]:
-        return _get_args_type(type(self)).model_json_schema()
+        return _get_args_type(type(self)).model_json_schema(schema_generator=_UntitledSchema)
 
     @property
     def spec(self) -> ToolSpec:
@@ -100,7 +102,13 @@ class Move(Tool[MoveArgs]):
 
 
 class SleepArgs(ToolArgs):
-    pass
+    goodbye: str = Field(
+        description=(
+            "What you say before you sleep. It is about the human, not about your sleep: "
+            "fit it to the time of day and to what they do next. "
+            "Leave it empty to sleep without a word."
+        )
+    )
 
 
 class Sleep(Tool[SleepArgs]):
@@ -109,21 +117,24 @@ class Sleep(Tool[SleepArgs]):
     @property
     def description(self) -> str:
         return (
-            "Call this tool to end the conversation and go back to sleep. "
-            'Call it only when the human is clearly done: a goodbye such as "thanks, bye" '
-            "is a strong signal. If the signal is weak, ask a short question first, like "
-            '"anything else?", and sleep only when the answer confirms the end. '
-            "When you say goodbye, call this tool in the same reply: a goodbye without "
-            "it keeps you awake. Nothing you say after the call is heard "
-            "until a wake word wakes you up again."
+            "Say goodbye and go back to sleep, which ends the conversation. "
+            "Put your goodbye in `goodbye`, not in your reply, so that it is said once."
         )
 
-    async def _run(self, args: SleepArgs) -> ToolResult:  # noqa: ARG002
-        return ToolResult("Going to sleep.", effects=(EndSession(),))
+    async def _run(self, args: SleepArgs) -> ToolResult:
+        return ToolResult("Going to sleep.", effects=(EndSession(args.goodbye),))
 
 
 class WaitArgs(ToolArgs):
-    seconds: int | None = Field(default=None, ge=1, le=1800)
+    seconds: int | None = Field(
+        default=None,
+        ge=1,
+        le=1800,
+        description=(
+            'Seconds until the next silence tick, when the human asks for time, such as "give me '
+            'five minutes". Leave it out to get the next tick at the usual time.'
+        ),
+    )
 
 
 class Wait(Tool[WaitArgs]):
@@ -131,18 +142,17 @@ class Wait(Tool[WaitArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "Stay quiet until the next silence tick. "
-            "Pass `seconds` to delay that tick, "
-            'for example when the human says "give me five minutes".'
-        )
+        return "Stay quiet until the human speaks or the next silence tick comes."
 
     async def _run(self, args: WaitArgs) -> ToolResult:
         return ToolResult("Waiting.", effects=(StayQuiet(args.seconds),))
 
 
 class CurrentTimeArgs(ToolArgs):
-    timezone: str | None = None
+    timezone: str | None = Field(
+        default=None,
+        description="IANA timezone name, such as Asia/Tokyo. Leave it out for the time here.",
+    )
 
 
 class CurrentTime(Tool[CurrentTimeArgs]):
@@ -153,11 +163,7 @@ class CurrentTime(Tool[CurrentTimeArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "Get the current time, on a 24-hour clock, and the IANA timezone it is in. "
-            "Pass an IANA timezone name (e.g. 'Asia/Tokyo') to ask about another place; "
-            "omit the argument for the local time here."
-        )
+        return "Get the current time, on a 24-hour clock, and its IANA timezone."
 
     async def _run(self, args: CurrentTimeArgs) -> ToolResult:
         if args.timezone is None:
@@ -171,7 +177,9 @@ class CurrentTime(Tool[CurrentTimeArgs]):
 
 
 class WeatherArgs(ToolArgs):
-    station_id: str = _WARSAW_WIGOS_ID
+    station_id: str = Field(
+        default=_WARSAW_WIGOS_ID, description="WIGOS station id. The default is Warsaw."
+    )
 
 
 class Weather(Tool[WeatherArgs]):
@@ -184,9 +192,8 @@ class Weather(Tool[WeatherArgs]):
     @property
     def description(self) -> str:
         return (
-            "Get the latest weather observations (real readings) for a WIGOS weather station. "
-            f"Defaults to Warsaw ({_WARSAW_WIGOS_ID}): assume that's the location "
-            "if there are no specifics in the conversation."
+            "Get the latest real readings from a WIGOS weather station. "
+            "Use Warsaw unless the conversation is about another place."
         )
 
     async def _run(self, args: WeatherArgs) -> ToolResult:
@@ -228,7 +235,7 @@ class WebSearch(Tool[WebSearchArgs]):
 
 
 class WebFetchArgs(ToolArgs):
-    url: str
+    url: str = Field(description=f"A URL that {WebSearch.name} returned.")
 
 
 class WebFetch(Tool[WebFetchArgs]):
@@ -246,7 +253,7 @@ class WebFetch(Tool[WebFetchArgs]):
 
     @property
     def description(self) -> str:
-        return f"Fetch the contents of a web page returned by {WebSearch.name}."
+        return f"Read a web page in full. It reads only pages that {WebSearch.name} returned."
 
     async def _run(self, args: WebFetchArgs) -> ToolResult:
         if not self._allowlist.allows(args.url):
@@ -267,12 +274,15 @@ class WebFetch(Tool[WebFetchArgs]):
         return ToolResult(result)
 
 
-class ShowSettingsArgs(ToolArgs):
-    pass
+class SettingsArgs(ToolArgs):
+    key: str | None = Field(
+        default=None, description="The setting to change. Leave it out to list the settings."
+    )
+    value: JsonValue = Field(default=None, description="The new value of key.")
 
 
-class ShowSettings(Tool[ShowSettingsArgs]):
-    name = "show_settings"
+class Settings(Tool[SettingsArgs]):
+    name = "settings"
 
     def __init__(self, store: ConfigStore) -> None:
         self._store = store
@@ -280,11 +290,18 @@ class ShowSettings(Tool[ShowSettingsArgs]):
     @property
     def description(self) -> str:
         return (
-            "Show your settings: the current value, whether it is editable, and what it does. "
-            f"Change the editable ones with {ChangeSetting.name}."
+            "List your settings with their values and what they do, or change an editable one. "
+            "A change is saved and applies at once."
         )
 
-    async def _run(self, args: ShowSettingsArgs) -> ToolResult:  # noqa: ARG002
+    async def _run(self, args: SettingsArgs) -> ToolResult:
+        if args.key is None:
+            return self._list()
+        if "value" not in args.model_fields_set:
+            return ToolResult.error(f"pass a value to change '{args.key}'")
+        return self._change(args.key, args.value)
+
+    def _list(self) -> ToolResult:
         config = self._store.current
         settings = {
             option.path: {
@@ -297,42 +314,32 @@ class ShowSettings(Tool[ShowSettingsArgs]):
         }
         return ToolResult(json.dumps(settings, default=str))
 
-
-class ChangeSettingArgs(ToolArgs):
-    key: str
-    value: JsonValue
-
-
-class ChangeSetting(Tool[ChangeSettingArgs]):
-    name = "change_setting"
-
-    def __init__(self, store: ConfigStore) -> None:
-        self._store = store
-
-    @property
-    def description(self) -> str:
-        return (
-            "Change one of your settings and save it; the change applies at once. "
-            f"Call {ShowSettings.name} to see which settings you can change."
-        )
-
-    async def _run(self, args: ChangeSettingArgs) -> ToolResult:
-        option = _editable_options().get(args.key)
+    def _change(self, key: str, value: JsonValue) -> ToolResult:
+        option = _editable_options().get(key)
         if option is None:
-            return ToolResult.error(f"'{args.key}' is not an editable setting")
+            return ToolResult.error(f"'{key}' is not an editable setting")
         try:
-            self._store.apply({args.key: args.value})
+            self._store.apply({key: value})
         except ConfigError as e:
             return ToolResult.error(str(e))
-        value = option.read(self._store.current)
-        return ToolResult(json.dumps({"key": args.key, "value": value}, default=str))
+        changed = option.read(self._store.current)
+        return ToolResult(json.dumps({"key": key, "value": changed}, default=str))
 
 
 class InspectLogsArgs(ToolArgs):
-    min_level: Level = "warn"
-    limit: int = Field(default=20, ge=1, le=50)
-    since_minutes: int | None = Field(default=None, ge=1)
-    query: str | None = None
+    min_level: Level = Field(default="warn", description="The lowest level to show.")
+    limit: int = Field(
+        default=20, ge=1, le=50, description="How many of the newest entries to show."
+    )
+    since_minutes: int | None = Field(
+        default=None, ge=1, description="How far back to look, in minutes."
+    )
+    query: str | None = Field(
+        default=None,
+        description=(
+            "A case-insensitive Python regex matched against the message and the logger name."
+        ),
+    )
 
 
 class InspectLogs(Tool[InspectLogsArgs]):
@@ -347,10 +354,8 @@ class InspectLogs(Tool[InspectLogsArgs]):
     @property
     def description(self) -> str:
         return (
-            "Read your own logs, newest entries last. Call it only when the human asks "
-            "about your health, a failure, or why something did not work. "
-            "`since_minutes` limits how far back to look; `query` is a case-insensitive "
-            "Python regex matched against the message and the logger name."
+            "Read your own logs, newest last. Use it only when the human asks about your health, "
+            "a failure, or why something did not work."
         )
 
     async def _run(self, args: InspectLogsArgs) -> ToolResult:
@@ -446,6 +451,18 @@ def _localize(observations: StationObservations, timezone: ZoneInfo) -> StationO
 @cache
 def _editable_options() -> Mapping[str, ConfigOption]:
     return {option.path: option for option in config_options() if option.editable}
+
+
+class _UntitledSchema(GenerateJsonSchema):
+    def field_title_should_be_set(self, schema: object) -> bool:  # noqa: ARG002
+        return False
+
+    def generate(self, schema: CoreSchema, mode: JsonSchemaMode = "validation") -> JsonSchemaValue:
+        json_schema = super().generate(schema, mode)
+        json_schema.pop("title", None)
+        for definition in json_schema.get("$defs", {}).values():
+            definition.pop("title", None)
+        return json_schema
 
 
 def _get_args_type[ArgsT: ToolArgs](tool_cls: type[Tool[ArgsT]]) -> type[ArgsT]:

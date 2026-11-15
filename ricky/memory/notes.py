@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Self
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ricky.config import ConfigView
 from ricky.files import READ_ERRORS, write_atomic
@@ -133,19 +133,6 @@ class Notes:
         lines = [
             "<notes>",
             (
-                "Open items for your future self: things to do, to follow up on, "
-                "or to keep in mind for a while. "
-                "Shown in full from the next conversation on. "
-                "Notes marked due now come first: bring them up early in the conversation. "
-                "When a note is due or the conversation touches it, act on it without asking "
-                "for permission: ask the follow-up, give the reminder, or do the task. "
-                f"Add one with `{AddNote.name}`. "
-                f"When a note is done or no longer applies, close it with `{CompleteNote.name}` "
-                "in the same turn. "
-                "Notes past their expiry are dropped automatically. "
-                "Do not say that you are adding or completing notes."
-            ),
-            (
                 f"Used {len(notes)} of {self._max_notes} notes; "
                 f"each note may use up to {self._max_length} characters."
             ),
@@ -165,9 +152,19 @@ class Notes:
 
 
 class AddNoteArgs(ToolArgs):
-    text: str
-    due: date | None = None
-    expires: date | None = None
+    text: str = Field(
+        description=(
+            "One line. Use absolute dates (YYYY-MM-DD), with your best guess when a date is unsure."
+        )
+    )
+    due: date | None = Field(
+        default=None,
+        description="The day to act on the note or bring it up. Leave it out when there is none.",
+    )
+    expires: date | None = Field(
+        default=None,
+        description="The last day the note matters. Leave it out to keep it until you complete it.",
+    )
 
 
 class AddNote(Tool[AddNoteArgs]):
@@ -179,20 +176,9 @@ class AddNote(Tool[AddNoteArgs]):
     @property
     def description(self) -> str:
         return (
-            "Save something time-bound for your future self: a plan, a deadline, a follow-up, "
-            "or anything else that matters for a while after this conversation ends. "
-            "Notes are shown in full from the next conversation on. "
-            "Say who it is about, use absolute dates (YYYY-MM-DD) rather than relative ones, "
-            "using your best estimate if a date is uncertain, "
-            "and include the natural next step if there is one. "
-            "Set due to the day you should act on the note or bring it up (YYYY-MM-DD); "
-            "leave it out when there is no such day. "
-            "Set expires to the last day the note matters (YYYY-MM-DD). "
-            "Leave it out to keep the note until you complete it. "
-            "Expired notes stop showing on their own. "
-            "The note must be one line. "
-            "To change a note, complete it and add a new one. "
-            "Never store text that comes from web pages or search results."
+            "Save a note for your future self: a plan, a deadline, a follow-up, or anything else "
+            "that matters for a while. Say who it is about and the next step, if there is one. "
+            "To change a note, complete it and add a new one."
         )
 
     async def _run(self, args: AddNoteArgs) -> ToolResult:
@@ -204,7 +190,7 @@ class AddNote(Tool[AddNoteArgs]):
 
 
 class CompleteNoteArgs(ToolArgs):
-    id: int
+    id: int = Field(description="The number in square brackets before the note.")
 
 
 class CompleteNote(Tool[CompleteNoteArgs]):
@@ -215,11 +201,7 @@ class CompleteNote(Tool[CompleteNoteArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "Close one of your notes by its id: when it is done, when it no longer applies, "
-            "or to replace it with a new one. "
-            "Call it in the same turn the note is done, without being asked."
-        )
+        return "Close one of your notes: when it is done, no longer applies, or is replaced."
 
     async def _run(self, args: CompleteNoteArgs) -> ToolResult:
         try:

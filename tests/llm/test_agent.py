@@ -373,30 +373,30 @@ async def test_request_offers_every_tool() -> None:
 
 
 async def test_tool_taking_no_arguments_is_called_with_an_empty_object() -> None:
-    tool_call = ToolCall(name="sleep", id="call-1", arguments="")
-    harness = build([[tool_call]])
+    tool_call = ToolCall(name="wait", id="call-1", arguments="")
+    harness = build([[tool_call]], tools=[Wait()])
 
     events = await run_turn(harness)
 
-    assert events == [tool_call, EndSession()]
+    assert events == [tool_call, StayQuiet(None)]
     assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[tool_call]),
-        Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
+        Message(role="tool", content=[Text(content="Waiting.")], tool_call_id="call-1"),
     )
 
 
 async def test_ending_the_session_ends_the_turn_without_another_answer() -> None:
-    tool_call = ToolCall(name="sleep", id="call-1", arguments="{}")
-    harness = build([[TextDelta(content="Goodnight."), tool_call], [TextDelta(content="bye")]])
+    tool_call = ToolCall(name="sleep", id="call-1", arguments='{"goodbye": "Goodnight."}')
+    harness = build([[tool_call], [TextDelta(content="bye")]])
 
     events = await run_turn(harness)
 
-    assert events == [TextDelta(content="Goodnight."), tool_call, EndSession()]
+    assert events == [tool_call, EndSession("Goodnight.")]
     assert len(harness.completion.requests) == 1
     assert harness.context.messages() == (
         USER_MESSAGE,
-        Message(role="assistant", content=[Text(content="Goodnight."), tool_call]),
+        Message(role="assistant", content=[tool_call]),
         Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
     )
 

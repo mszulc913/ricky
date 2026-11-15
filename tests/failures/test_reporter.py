@@ -22,6 +22,7 @@ from ricky.failures import (
     WakeVerificationFailed,
 )
 from ricky.failures.reporter import FailureReporter
+from ricky.llm.prompt import FAILURE_RULES
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.sounds import Sounds
 from ricky.tracing import InputKind
@@ -41,8 +42,8 @@ def sounded(logs: list[EventDict]) -> list[str]:
     return [log["sound"] for log in logs if log["event"] == "sound played"]
 
 
-def noticed(text: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> TakenInputs:
-    content = f'<system-notice at="2026-11-05 14:02">{text}</system-notice>'
+def noticed(failure: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> TakenInputs:
+    content = f'<system-notice at="2026-11-05 14:02">{failure}\n{FAILURE_RULES}</system-notice>'
     return TakenInputs(
         IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
         [InputSource(span_context, InputKind.NOTICE)],
@@ -148,10 +149,10 @@ async def test_a_second_failure_within_the_cooldown_leaves_its_notice_without_a_
                 content=[
                     Text(
                         content='<system-notice at="2026-11-05 14:02">'
-                        "Your idle motion animation failed.</system-notice>\n"
+                        f"Your idle motion animation failed.\n{FAILURE_RULES}</system-notice>\n"
                         '<system-notice at="2026-11-05 14:02">'
-                        "Speech recognition failed; you did not hear what the user said."
-                        "</system-notice>"
+                        "Speech recognition failed; you did not hear what the user said.\n"
+                        f"{FAILURE_RULES}</system-notice>"
                     )
                 ],
             ),

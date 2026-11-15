@@ -5,6 +5,7 @@ from opentelemetry.trace import get_current_span
 
 from ricky.conversation.inbox import Inbox
 from ricky.failures.failures import Failure, notice_for
+from ricky.llm.prompt import FAILURE_RULES
 from ricky.logging import get_logger
 from ricky.sounds import Sound, Sounds
 
@@ -27,7 +28,9 @@ class FailureReporter:
         self._sound()
         notice = notice_for(failure)
         if notice is not None:
-            self._inbox.add_notice(notice, get_current_span().get_span_context())
+            self._inbox.add_notice(
+                f"{notice}\n{FAILURE_RULES}", get_current_span().get_span_context()
+            )
 
     def _sound(self) -> None:
         now = time.monotonic()

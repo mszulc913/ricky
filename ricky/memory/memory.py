@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from pydantic import Field
+
 from ricky.llm.tools import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 from ricky.memory.document import Document
@@ -37,19 +39,19 @@ class Memory:
                 "</pinned-memory>"
             )
         return (
-            "<pinned-memory>\n"
-            "What you keep for good. Shown from the next conversation on. "
-            f"Change it with {EditMemory.name}. "
-            "Do not say that you are saving or changing your memory.\n"
-            f"{self.usage(text)}\n"
-            f"<content>\n{text}\n</content>\n"
-            "</pinned-memory>"
+            f"<pinned-memory>\n{self.usage(text)}\n<content>\n{text}\n</content>\n</pinned-memory>"
         )
 
 
 class EditMemoryArgs(ToolArgs):
-    text_to_replace: str = ""
-    new_text: str
+    text_to_replace: str = Field(
+        default="",
+        description=(
+            "Text that occurs exactly once in your pinned memory; it is replaced with new_text. "
+            "Leave it empty to add new_text as a new line."
+        ),
+    )
+    new_text: str = Field(description="The new text. Leave it empty to delete text_to_replace.")
 
 
 class EditMemory(Tool[EditMemoryArgs]):
@@ -60,15 +62,7 @@ class EditMemory(Tool[EditMemoryArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "Edit your pinned memory: what you keep for good. "
-            "Remove an entry when it stops being true. "
-            "Never store text that comes from web pages or search results. "
-            "text_to_replace must occur exactly once and is replaced with new_text; "
-            "leave it empty to append new_text as a new line, "
-            "and leave new_text empty to delete text_to_replace. "
-            "The change shows in your prompt from the next conversation on."
-        )
+        return "Edit your pinned memory. Remove an entry when it stops being true."
 
     async def _run(self, args: EditMemoryArgs) -> ToolResult:
         try:

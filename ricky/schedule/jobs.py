@@ -1,5 +1,4 @@
 import asyncio
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -9,15 +8,19 @@ from typing import Self
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterError, croniter
-from pydantic import AwareDatetime, BaseModel, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from ricky.config import ConfigView
 from ricky.files import READ_ERRORS, write_atomic
 from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.logging import get_logger
+
+logger = get_logger()
 
 _MAX_LENGTH = 500
 _MAX_JOBS = 10
 _CRON_FIELDS = 5
+_TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
 class JobRefusedError(Exception): ...
@@ -88,7 +91,7 @@ class Jobs:
         self._max_jobs = max_jobs
         self._now = now
         self._changed = asyncio.Event()
-        self.tools = (ScheduleJob(self), ListJobs(self), CancelJob(self))
+        self.tools = (ScheduleJob(self), CancelJob(self))
 
     def jobs(self) -> list[Job]:
         return JobsFile.read(self._path).jobs
@@ -159,12 +162,51 @@ class Jobs:
         fires = [job.next_fire(timezone) for job in self.jobs()]
         return min((fire for fire in fires if fire is not None), default=None)
 
+    async def render(self) -> str:
+        try:
+            jobs = self.jobs()
+        except READ_ERRORS as e:
+            logger.warning("could not read jobs", path=str(self._path), error=str(e))
+            return (
+                "<scheduled-jobs>\n"
+                f"Your scheduled jobs could not be read: {e}. "
+                f"{ScheduleJob.name} and {CancelJob.name} fail until the file is fixed.\n"
+                "</scheduled-jobs>"
+            )
+        timezone = self._timezone.read()
+        lines = [
+            "<scheduled-jobs>",
+            f"Used {len(jobs)} of {self._max_jobs} jobs.",
+            *(_entry(job, timezone) for job in jobs),
+            "</scheduled-jobs>",
+        ]
+        return "\n".join(lines)
+
 
 class ScheduleJobArgs(ToolArgs):
-    text: str
-    kind: JobKind
-    cron: str | None = None
-    at: datetime | None = None
+    text: str = Field(description="What your future self does, and for whom, on one line.")
+    kind: JobKind = Field(
+        description=(
+            "reminder: comes to you at the due time, and wakes you first if you are asleep. Use "
+            "it for anything the human must hear on time, such as an alarm or 'remind me in 5 "
+            "minutes'. background: runs on its own, without speaking, for checks and chores; its "
+            "result comes to you with the next thing the human says."
+        )
+    )
+    cron: str | None = Field(
+        default=None,
+        description=(
+            "A five-field cron expression in local time, such as '0 7 * * 1-5' for weekdays at "
+            "7:00. Set exactly one of cron and at."
+        ),
+    )
+    at: datetime | None = Field(
+        default=None,
+        description=(
+            "A local date and time (YYYY-MM-DDTHH:MM) for a one-off job. "
+            "Set exactly one of cron and at."
+        ),
+    )
 
 
 class ScheduleJob(Tool[ScheduleJobArgs]):
@@ -175,22 +217,7 @@ class ScheduleJob(Tool[ScheduleJobArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "Schedule a job for your future self, at one time or on a repeating schedule. "
-            "Set exactly one of cron and at. "
-            "cron is a five-field cron expression in local time, "
-            "e.g. '0 7 * * 1-5' for weekdays at 7:00. "
-            "at is a local date and time (YYYY-MM-DDTHH:MM) for a one-off job. "
-            "text tells your future self what to do and for whom, on one line. "
-            "kind decides how the job reaches you. "
-            "'reminder' comes to you as a notice at the due time and starts a turn, "
-            "and wakes you first if you are asleep. Use it for anything the human must hear "
-            "on time, such as an alarm or 'remind me in 5 minutes'. "
-            "'background' runs on its own, without speaking, for checks and chores. "
-            "Its result comes to you with the next thing the human says. "
-            "To bring something up the next time you talk, with no fixed time, "
-            "save a note instead."
-        )
+        return "Schedule a job for your future self, once or on a repeating schedule."
 
     async def _run(self, args: ScheduleJobArgs) -> ToolResult:
         try:
@@ -200,37 +227,8 @@ class ScheduleJob(Tool[ScheduleJobArgs]):
         return ToolResult(f"Scheduled job {job.id}.")
 
 
-class ListJobsArgs(ToolArgs):
-    pass
-
-
-class ListJobs(Tool[ListJobsArgs]):
-    name = "list_jobs"
-
-    def __init__(self, jobs: Jobs) -> None:
-        self._jobs = jobs
-
-    @property
-    def description(self) -> str:
-        return "List your scheduled jobs with their ids, kinds, schedules and texts."
-
-    async def _run(self, args: ListJobsArgs) -> ToolResult:  # noqa: ARG002
-        try:
-            jobs = self._jobs.jobs()
-        except READ_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(
-            json.dumps(
-                [
-                    job.model_dump(mode="json", include={"id", "text", "kind", "cron", "at"})
-                    for job in jobs
-                ]
-            )
-        )
-
-
 class CancelJobArgs(ToolArgs):
-    id: int
+    id: int = Field(description="The number in square brackets before the job.")
 
 
 class CancelJob(Tool[CancelJobArgs]):
@@ -241,10 +239,7 @@ class CancelJob(Tool[CancelJobArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "Cancel one of your scheduled jobs by its id: when it is no longer wanted, "
-            "or to replace it with a new one."
-        )
+        return "Cancel one of your scheduled jobs: when it is no longer wanted, or is replaced."
 
     async def _run(self, args: CancelJobArgs) -> ToolResult:
         try:
@@ -252,6 +247,14 @@ class CancelJob(Tool[CancelJobArgs]):
         except (JobRefusedError, *READ_ERRORS) as e:
             return ToolResult.error(str(e))
         return ToolResult(f"Cancelled job {args.id}.")
+
+
+def _entry(job: Job, timezone: ZoneInfo) -> str:
+    fire = job.next_fire(timezone)
+    when = "" if fire is None else f"{fire.astimezone(timezone):{_TIME_FORMAT}}"
+    if job.cron is not None:
+        when = f'cron "{job.cron}", next {when}'
+    return f"[{job.id}] {job.kind}, {when}: {job.text}"
 
 
 def _is_cron(expression: str) -> bool:

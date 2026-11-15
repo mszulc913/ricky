@@ -2,6 +2,7 @@ import asyncio
 
 from ricky.config import ConversationConfig
 from ricky.conversation.silence import SilenceClock
+from ricky.llm.prompt import silence_tick
 from tests.helpers import build_config_store, until
 
 TIMEOUT = 0.05
@@ -37,13 +38,7 @@ async def test_an_armed_clock_counts_its_ticks_and_then_reaches_the_limit() -> N
     await until(lambda: callbacks.limits == 1)
     clock.disarm()
 
-    assert callbacks.ticks == [
-        "The human has not spoken for 0 seconds. Silence tick 1 of 2.",
-        (
-            "The human has not spoken for 0 seconds. Silence tick 2 of 2. "
-            "The session closes at the next tick."
-        ),
-    ]
+    assert callbacks.ticks == [silence_tick(1, 2, 0), silence_tick(2, 2, 0)]
 
 
 async def test_a_disarmed_clock_does_not_tick() -> None:
@@ -69,10 +64,7 @@ async def test_a_restart_counts_the_ticks_again() -> None:
     await until(lambda: len(callbacks.ticks) == 2)
     clock.disarm()
 
-    assert callbacks.ticks == [
-        "The human has not spoken for 0 seconds. Silence tick 1 of 2.",
-        "The human has not spoken for 0 seconds. Silence tick 1 of 2.",
-    ]
+    assert callbacks.ticks == [silence_tick(1, 2, 0), silence_tick(1, 2, 0)]
 
 
 async def test_a_delay_holds_the_next_tick() -> None:

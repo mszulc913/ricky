@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -210,26 +209,66 @@ def test_a_hand_edited_bad_schedule_fails_to_read(
         build_jobs(tmp_path).jobs()
 
 
-async def test_the_tools_schedule_list_and_cancel_jobs(tmp_path: Path) -> None:
-    schedule, list_jobs, cancel = build_jobs(tmp_path).tools
+async def test_the_block_lists_every_job_with_its_next_fire_in_local_time(
+    tmp_path: Path,
+) -> None:
+    jobs = build_jobs(tmp_path, max_jobs=10)
+    jobs.add("Wake the human up.", JobKind.REMINDER, cron="0 7 * * 1-5")
+    jobs.add("Check if it rains.", JobKind.BACKGROUND, at=datetime(2026, 11, 4, 20, 0, tzinfo=UTC))
+
+    prompt = await jobs.render()
+
+    assert prompt == (
+        "<scheduled-jobs>\n"
+        "Used 2 of 10 jobs.\n"
+        '[1] reminder, cron "0 7 * * 1-5", next 2026-11-05 07:00: Wake the human up.\n'
+        "[2] background, 2026-11-04 21:00: Check if it rains.\n"
+        "</scheduled-jobs>"
+    )
+
+
+async def test_an_empty_block_still_shows_the_budget(tmp_path: Path) -> None:
+    jobs = build_jobs(tmp_path, max_jobs=10)
+
+    prompt = await jobs.render()
+
+    assert prompt == "<scheduled-jobs>\nUsed 0 of 10 jobs.\n</scheduled-jobs>"
+
+
+async def test_an_unreadable_file_is_reported_in_the_block(tmp_path: Path) -> None:
+    (tmp_path / "jobs.json").write_text("{", encoding="utf-8")
+    jobs = build_jobs(tmp_path)
+
+    prompt = await jobs.render()
+
+    assert prompt.startswith(
+        "<scheduled-jobs>\nYour scheduled jobs could not be read: 1 validation error for JobsFile\n"
+    )
+    assert prompt.endswith(
+        "schedule_job and cancel_job fail until the file is fixed.\n</scheduled-jobs>"
+    )
+
+
+async def test_the_tools_schedule_and_cancel_jobs(tmp_path: Path) -> None:
+    jobs = build_jobs(tmp_path)
+    schedule, cancel = jobs.tools
 
     scheduled = await schedule.run(
         {"text": "Wake the human up.", "kind": "reminder", "cron": "0 7 * * *"}
     )
-    listed = await list_jobs.run({})
+    listed = jobs.jobs()
     cancelled = await cancel.run({"id": 1})
-    listed_after = await list_jobs.run({})
 
     assert scheduled == ToolResult("Scheduled job 1.")
-    assert json.loads(listed.result) == [
-        {"id": 1, "text": "Wake the human up.", "kind": "reminder", "cron": "0 7 * * *", "at": None}
+    assert listed == [
+        Job(id=1, text="Wake the human up.", kind=JobKind.REMINDER, created=NOW, cron="0 7 * * *")
     ]
     assert cancelled == ToolResult("Cancelled job 1.")
-    assert listed_after == ToolResult("[]")
+    assert jobs.jobs() == []
 
 
 async def test_a_refused_tool_call_is_an_error(tmp_path: Path) -> None:
-    schedule, _, cancel = build_jobs(tmp_path).tools
+    schedule, cancel = build_jobs(tmp_path).tools
 
     scheduled = await schedule.run({"text": "x", "kind": "reminder", "cron": "nope"})
     cancelled = await cancel.run({"id": 3})

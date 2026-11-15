@@ -26,17 +26,16 @@ from ricky.llm.prompt import (
     MEMORY_GUIDE,
     SYSTEM_PROMPT,
     EmotionTagsSection,
-    FileSection,
+    PersonaSection,
     StartTimeSection,
     StaticSection,
 )
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tools import (
-    ChangeSetting,
     CurrentTime,
     InspectLogs,
-    ShowSettings,
+    Settings,
     Sleep,
     Tool,
     Wait,
@@ -122,11 +121,12 @@ def build_assistant(
     sections = [
         StaticSection(SYSTEM_PROMPT),
         EmotionTagsSection(emotion_tags),
-        FileSection(config.persona.path),
+        PersonaSection(config.persona.path),
         StaticSection(MEMORY_GUIDE),
         memory,
         notes,
         topics,
+        jobs,
         SessionHistory(store, config_store.timezone),
         StartTimeSection(config_store.timezone, now),
     ]
@@ -137,8 +137,7 @@ def build_assistant(
             WebFetch(fetch, urls),
             Weather(config_store.timezone),
             CurrentTime(config_store.timezone),
-            ShowSettings(config_store),
-            ChangeSetting(config_store),
+            Settings(config_store),
             InspectLogs(config_store.timezone),
             *memory.tools,
             *notes.tools,

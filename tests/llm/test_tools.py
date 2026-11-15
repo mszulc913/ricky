@@ -1,21 +1,24 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from zoneinfo import ZoneInfo
 
 import pytest
+from pydantic import Field
 
 from ricky.config import Config, ConfigStore, config_options, log_path, settings_path
 from ricky.integrations.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
 from ricky.integrations.web.fetch import FetchError, Page
 from ricky.integrations.web.search import SearchError, SearchResult
 from ricky.llm.tools import (
-    ChangeSetting,
     CurrentTime,
     InspectLogs,
     Move,
-    ShowSettings,
+    Settings,
     Sleep,
+    Tool,
+    ToolArgs,
     ToolResult,
     Wait,
     Weather,
@@ -33,6 +36,43 @@ TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
 class NodOnly(Move):
     pass
+
+
+class Mood(StrEnum):
+    HAPPY = "happy"
+    SAD = "sad"
+
+
+class MoodArgs(ToolArgs):
+    mood: Mood = Field(description="How you feel.")
+    note: str | None = None
+
+
+class SetMood(Tool[MoodArgs]):
+    name = "set_mood"
+
+    @property
+    def description(self) -> str:
+        return "Set your mood."
+
+    async def _run(self, args: MoodArgs) -> ToolResult:
+        return ToolResult(args.mood)
+
+
+def test_parameters_describe_the_arguments_without_titles() -> None:
+    tool = SetMood()
+
+    parameters = tool.parameters
+
+    assert parameters == {
+        "$defs": {"Mood": {"enum": ["happy", "sad"], "type": "string"}},
+        "properties": {
+            "mood": {"$ref": "#/$defs/Mood", "description": "How you feel."},
+            "note": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": None},
+        },
+        "required": ["mood"],
+        "type": "object",
+    }
 
 
 def test_run_returns_the_move_and_asks_the_renderers_to_perform_it() -> None:
@@ -77,12 +117,22 @@ def test_run_resolves_args_type_through_subclass() -> None:
     assert json.loads(result.result) == {"move": "nod"}
 
 
-def test_sleep_ends_the_session() -> None:
+@pytest.mark.parametrize("goodbye", ["See you at dinner.", ""])
+def test_sleep_ends_the_session_with_the_goodbye(goodbye: str) -> None:
+    tool = Sleep()
+
+    result = asyncio.run(tool.run({"goodbye": goodbye}))
+
+    assert result == ToolResult("Going to sleep.", effects=(EndSession(goodbye),))
+
+
+def test_sleep_without_a_goodbye_is_refused() -> None:
     tool = Sleep()
 
     result = asyncio.run(tool.run({}))
 
-    assert result == ToolResult("Going to sleep.", effects=(EndSession(),))
+    assert result.is_error
+    assert result.effects == ()
 
 
 @pytest.mark.parametrize(
@@ -278,8 +328,8 @@ def test_weather_reports_backend_errors() -> None:
     )
 
 
-def test_show_settings_shows_every_visible_setting_and_no_secret() -> None:
-    tool = ShowSettings(build_config_store(timezone="Europe/Warsaw"))
+def test_settings_without_a_key_lists_every_visible_setting_and_no_secret() -> None:
+    tool = Settings(build_config_store(timezone="Europe/Warsaw"))
     options = config_options()
 
     result = asyncio.run(tool.run({}))
@@ -299,11 +349,11 @@ def test_show_settings_shows_every_visible_setting_and_no_secret() -> None:
         ("timezone", "Asia/Tokyo", "Asia/Tokyo", {"timezone": "Asia/Tokyo"}),
     ],
 )
-def test_change_setting_applies_and_saves_the_validated_value(
+def test_settings_applies_and_saves_the_validated_value(
     key: str, value: object, applied: object, settings: dict[str, object]
 ) -> None:
     store = ConfigStore({})
-    tool = ChangeSetting(store)
+    tool = Settings(store)
 
     result = asyncio.run(tool.run({"key": key, "value": value}))
 
@@ -320,10 +370,10 @@ def test_change_setting_applies_and_saves_the_validated_value(
         pytest.param("llm.modle", id="unknown"),
     ],
 )
-def test_change_setting_rejects_settings_that_are_not_editable(key: str) -> None:
+def test_settings_rejects_settings_that_are_not_editable(key: str) -> None:
     store = ConfigStore({})
     before = store.current
-    tool = ChangeSetting(store)
+    tool = Settings(store)
 
     result = asyncio.run(tool.run({"key": key, "value": "x"}))
 
@@ -343,10 +393,10 @@ def test_change_setting_rejects_settings_that_are_not_editable(key: str) -> None
         ("timezone", "Mars/Base", "invalid timezone: Mars/Base"),
     ],
 )
-def test_change_setting_rejects_invalid_values(key: str, value: object, reason: str) -> None:
+def test_settings_rejects_invalid_values(key: str, value: object, reason: str) -> None:
     store = ConfigStore({})
     before = store.current
-    tool = ChangeSetting(store)
+    tool = Settings(store)
 
     result = asyncio.run(tool.run({"key": key, "value": value}))
 
@@ -356,13 +406,13 @@ def test_change_setting_rejects_invalid_values(key: str, value: object, reason: 
     assert not settings_path().exists()
 
 
-def test_change_setting_reports_a_failed_save_and_keeps_the_old_value() -> None:
+def test_settings_reports_a_failed_save_and_keeps_the_old_value() -> None:
     path = settings_path()
     path.parent.mkdir(parents=True)
     path.mkdir()
     store = ConfigStore({})
     before = store.current
-    tool = ChangeSetting(store)
+    tool = Settings(store)
 
     result = asyncio.run(tool.run({"key": "tts.speed", "value": 1.5}))
 
@@ -370,6 +420,20 @@ def test_change_setting_reports_a_failed_save_and_keeps_the_old_value() -> None:
     error = f"could not write {path}: [Errno 21] Is a directory: '{partial}' -> '{path}'"
     assert result == ToolResult(json.dumps({"error": error}), is_error=True)
     assert store.current == before
+
+
+def test_settings_with_a_key_but_no_value_changes_nothing() -> None:
+    store = ConfigStore({})
+    before = store.current
+    tool = Settings(store)
+
+    result = asyncio.run(tool.run({"key": "tts.speed"}))
+
+    assert result == ToolResult(
+        json.dumps({"error": "pass a value to change 'tts.speed'"}), is_error=True
+    )
+    assert store.current == before
+    assert not settings_path().exists()
 
 
 def allowing(*urls: str) -> UrlAllowlist:

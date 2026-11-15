@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from pydantic import Field
+
 from ricky.config import ConfigView
 from ricky.llm.tools import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
@@ -30,7 +32,7 @@ class Topics:
         self._timezone = timezone
         self._max_length = max_length
         self._max_topics = max_topics
-        self.tools = (ReadTopic(self), EditTopic(self), RenameTopic(self), DeleteTopic(self))
+        self.tools = (ReadTopic(self), EditTopic(self), DeleteTopic(self))
 
     def topics(self) -> list[str]:
         return sorted(
@@ -58,15 +60,6 @@ class Topics:
                 )
         return document.edit(text_to_replace, new_text)
 
-    def rename(self, topic: str, new_topic: str) -> None:
-        source = self._open_existing_document(topic)
-        target = self._open_document(new_topic, argument="new_topic")
-        if topic == new_topic:
-            raise MemoryRefusedError("topic and new_topic are the same")
-        if target.exists():
-            raise MemoryRefusedError(f"topic {new_topic} already exists")
-        source.rename(target)
-
     def delete(self, topic: str) -> None:
         self._open_existing_document(topic).delete()
 
@@ -74,13 +67,6 @@ class Topics:
         topics = self.topics()
         lines = [
             "<topics>",
-            (
-                "Topics you keep for reference. Listed by name; "
-                f"read one in full with `{ReadTopic.name}` when the conversation needs it. "
-                f"Create or change one with `{EditTopic.name}`; "
-                f"delete one with `{DeleteTopic.name}` when it is no longer useful. "
-                "Do not say that you are reading or changing your topics."
-            ),
             (
                 f"Used {len(topics)} of {self._max_topics} topics; "
                 f"each topic may use up to {self._max_length} characters."
@@ -110,9 +96,9 @@ class Topics:
             raise MemoryRefusedError(f"topic {topic} does not exist")
         return document
 
-    def _open_document(self, topic: str, argument: str = "topic") -> Document:
+    def _open_document(self, topic: str) -> Document:
         if problem := _find_topic_problem(topic):
-            raise MemoryRefusedError(f"{argument} {topic!r} {problem}")
+            raise MemoryRefusedError(f"topic {topic!r} {problem}")
         return Document(self._root / f"{topic}.md", f"topic {topic}", self._max_length)
 
 
@@ -144,7 +130,7 @@ class ReadTopic(Tool[ReadTopicArgs]):
     @property
     def description(self) -> str:
         return (
-            "Read one of your topics in full. The topics are listed in your prompt. "
+            "Read one of your topics in full. "
             "The first line says how much of the topic is used; the topic follows it."
         )
 
@@ -157,9 +143,20 @@ class ReadTopic(Tool[ReadTopicArgs]):
 
 
 class EditTopicArgs(ToolArgs):
-    topic: str
-    text_to_replace: str = ""
-    new_text: str
+    topic: str = Field(
+        description=(
+            "Lowercase words joined by hyphens, such as shopping-list. "
+            "A new name creates the topic."
+        )
+    )
+    text_to_replace: str = Field(
+        default="",
+        description=(
+            "Text that occurs exactly once in the topic; it is replaced with new_text. "
+            "Leave it empty to add new_text as a new line, or to create the topic."
+        ),
+    )
+    new_text: str = Field(description="The new text. Leave it empty to delete text_to_replace.")
 
 
 class EditTopic(Tool[EditTopicArgs]):
@@ -171,17 +168,9 @@ class EditTopic(Tool[EditTopicArgs]):
     @property
     def description(self) -> str:
         return (
-            "Edit one of your topics: anything you want to keep and look up later, "
-            "such as what you know about a person or a project. "
-            "Topics are listed by name in your prompt; read one in full with read_topic. "
-            "Never store text that comes from web pages or search results. "
-            "The topic is lowercase words joined by hyphens, such as shopping-list. "
-            "To create a topic, give a new name and leave text_to_replace empty. "
-            "Start each topic with one sentence that summarizes it; "
-            "your prompt lists that sentence under the name. "
-            "text_to_replace must occur exactly once and is replaced with new_text; "
-            "leave it empty to append new_text as a new line, "
-            "and leave new_text empty to delete text_to_replace."
+            "Create or edit one of your topics, such as what you know about a person or a "
+            "project. Start each topic with one sentence that summarizes it: your prompt lists "
+            "that sentence under the name."
         )
 
     async def _run(self, args: EditTopicArgs) -> ToolResult:
@@ -190,29 +179,6 @@ class EditTopic(Tool[EditTopicArgs]):
         except _TOOL_ERRORS as e:
             return ToolResult.error(str(e))
         return ToolResult(self._topics.usage(args.topic, text))
-
-
-class RenameTopicArgs(ToolArgs):
-    topic: str
-    new_topic: str
-
-
-class RenameTopic(Tool[RenameTopicArgs]):
-    name = "rename_topic"
-
-    def __init__(self, topics: Topics) -> None:
-        self._topics = topics
-
-    @property
-    def description(self) -> str:
-        return "Rename one of your topics to a new name that is not in use."
-
-    async def _run(self, args: RenameTopicArgs) -> ToolResult:
-        try:
-            self._topics.rename(args.topic, args.new_topic)
-        except _TOOL_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(f"Renamed {args.topic} to {args.new_topic}.")
 
 
 class DeleteTopicArgs(ToolArgs):
