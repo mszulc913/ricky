@@ -1588,6 +1588,25 @@ nav,
   font-size: 10.5px;
 }
 
+.message-head .cache-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+}
+
+.message-head .cache-badge + .model {
+  margin-left: 0;
+}
+
+.cache-badge.miss {
+  color: var(--red);
+}
+
+.cache-badge.partial {
+  color: var(--yellow);
+}
+
 
 .list-head .search {
   flex: 1;

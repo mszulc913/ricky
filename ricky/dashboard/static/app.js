@@ -1059,6 +1059,7 @@ function sparkline(series, key, color) {
 }
 
 const CONVERSATION_POLL_MS = 10000;
+const CACHE_PARTIAL_RATIO = 0.9;
 let conversationStream = null;
 let conversationPoll = null;
 let listRefreshTimer;
@@ -1320,7 +1321,28 @@ function transcriptContext(session, rendered = new Set()) {
     measured,
     turns: new Map((session.turns || []).map((item) => [item.trace_id, item])),
     recordingIds: session.recording_ids || {},
+    cacheStatuses: cacheStatuses(session.entries),
   };
+}
+
+function cacheStatuses(entries) {
+  const statuses = new Map();
+  let reusable = 0;
+  for (const entry of entries) {
+    if (entry.role !== "assistant" || !entry.usage) continue;
+    const read = entry.usage.cache_read_tokens;
+    if (!read) statuses.set(entry.id, "miss");
+    else if (read < reusable * CACHE_PARTIAL_RATIO) statuses.set(entry.id, "partial");
+    reusable = entry.usage.prompt_tokens;
+  }
+  return statuses;
+}
+
+function cacheBadge(entry, status) {
+  if (!status) return "";
+  const { cache_read_tokens: read, prompt_tokens: prompt } = entry.usage;
+  const label = status === "miss" ? "cache miss" : "partial cache";
+  return `<span class="cache-badge ${status}" title="${esc(`${num(read)} of ${num(prompt)} prompt tokens read from cache`)}">${label}</span>`;
 }
 
 function renderTranscriptEntry(entry, context) {
@@ -1332,12 +1354,13 @@ function renderTranscriptEntry(entry, context) {
   }
   if (entry.role === "assistant") {
     const calls = entry.blocks.filter((block) => block.type === "tool_call");
+    const cache = cacheBadge(entry, context.cacheStatuses.get(entry.id));
     const rows = state.showTools
       ? calls
-          .map((block) => {
+          .map((block, index) => {
             const result = context.results.get(block.id);
             if (result) context.used.add(block.id);
-            return renderToolCallMessage(entry, block, result);
+            return renderToolCallMessage(entry, block, result, !entry.text && index === 0 ? cache : "");
           })
           .join("")
       : "";
@@ -1347,7 +1370,7 @@ function renderTranscriptEntry(entry, context) {
           .map((block, index) => renderContext("thinking", `thinking-${entry.id}-${index}`, "R", "Reasoning", block.content))
           .join("")
       : "";
-    const answer = entry.text ? renderAssistantMessage(entry, turn) : "";
+    const answer = entry.text ? renderAssistantMessage(entry, turn, cache) : "";
     return thinking + answer + rows;
   }
   if (entry.role === "tool") {
@@ -1511,7 +1534,7 @@ function userMeta(turn) {
   return `<div class="chips">${parts.map(([key, value]) => `<span class="chip">${esc(key)} <b>${esc(value)}</b></span>`).join("")}</div>`;
 }
 
-function renderAssistantMessage(entry, turn) {
+function renderAssistantMessage(entry, turn, cache) {
   const text = entry.blocks
     .filter((block) => block.type === "text")
     .map((block) => block.content)
@@ -1519,7 +1542,7 @@ function renderAssistantMessage(entry, turn) {
   if (!text) return "";
   const body = `<p>${esc(text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${assistantMetaMarkup(entry, turn)}</span>`;
   const model = entry.model || turn?.model;
-  const meta = model ? `<span class="model">${esc(model)}</span>` : "";
+  const meta = `${cache}${model ? `<span class="model">${esc(model)}</span>` : ""}`;
   return messageShell(entry, body, "assistant", "R", "Me", meta);
 }
 
@@ -1555,7 +1578,7 @@ function pretty(value) {
   }
 }
 
-function renderToolCallMessage(entry, block, result) {
+function renderToolCallMessage(entry, block, result, cache) {
   const resultRow = result ? toolResultMarkup(block.id, result) : `<span class="label">result</span><pre>(no result)</pre>`;
   const body = `<div class="tool-card">
     <div class="tool-row"><span class="label">input</span><pre data-scroll="tool-input-${esc(block.id)}">${esc(pretty(block.arguments || "{}"))}</pre></div>
@@ -1564,7 +1587,7 @@ function renderToolCallMessage(entry, block, result) {
   return `<article class="message tool">
     <div class="avatar-col"><span class="role">T</span><span class="thread"></span></div>
     <div class="message-body">
-      <div class="message-head"><strong>Tool call</strong><span class="tool-name">${esc(block.name)}()</span><span>${esc(time(entry.timestamp))}</span></div>
+      <div class="message-head"><strong>Tool call</strong><span class="tool-name">${esc(block.name)}()</span><span>${esc(time(entry.timestamp))}</span>${cache}</div>
       ${body}
     </div>
   </article>`;
