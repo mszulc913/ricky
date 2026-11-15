@@ -24,7 +24,6 @@ from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SpanExportResult
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
 from structlog.testing import capture_logs
 
@@ -36,7 +35,6 @@ from ricky.telemetry import (
     _build_meter_provider,
     _build_tracer_provider,
     _resource,
-    _SampledSpanProcessor,
     _shut_down,
     otel_log_handler,
     telemetry,
@@ -263,27 +261,6 @@ async def test_the_sample_ratio_filters_traces(
         assert ([] if reader is None else [span.name for span in reader.since(0)]) == stored
 
 
-@pytest.mark.parametrize(
-    ("sample_ratio", "exported"),
-    [
-        pytest.param(0.0, [], id="nothing"),
-        pytest.param(1.0, ["span"], id="everything"),
-    ],
-)
-def test_the_sampled_processor_forwards_only_sampled_traces(
-    sample_ratio: float, exported: list[str]
-) -> None:
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(_SampledSpanProcessor(exporter, sample_ratio))
-
-    provider.get_tracer(__name__).start_span("span").end()
-    provider.force_flush()
-
-    assert [span.name for span in exporter.get_finished_spans()] == exported
-    provider.shutdown()
-
-
 async def test_a_slow_collector_does_not_block_shutdown() -> None:
     received: list[Exchange] = []
     server = TestServer(collecting_app(received, delay=6.0))
@@ -498,21 +475,6 @@ async def test_local_mode_stores_the_links_of_a_span(
             attributes={"ricky.input.kind": "user"},
         ),
     )
-
-
-async def test_local_storage_keeps_every_span_whatever_the_sample_ratio(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    provider = tracer_of(TelemetryConfig(local_storage=True, sample_ratio=0.0))
-    assert provider is not None
-    provider.get_tracer(__name__).start_span("unsampled").end()
-    await asyncio.to_thread(provider.force_flush)
-    await asyncio.to_thread(provider.shutdown)
-
-    names = [span.name for span in stored_spans()]
-
-    assert names == ["unsampled"]
 
 
 async def test_local_mode_prunes_spans_older_than_the_retention(

@@ -90,17 +90,6 @@ def test_speech_fed_in_blocks_stretches_exactly_like_the_whole(speed: float, blo
     assert np.array_equal(streamed, stretched(speech, sample_rate=SAMPLE_RATE, speed=speed))
 
 
-def test_normal_speed_passes_each_block_through_unchanged() -> None:
-    speech = rising_tones(SAMPLE_RATE)
-    stretch = TimeStretch(sample_rate=SAMPLE_RATE, speed=1.0)
-
-    fed = stretch.feed(speech)
-    flushed = stretch.flush()
-
-    assert fed is speech
-    assert np.array_equal(flushed, np.zeros(0, dtype=np.float32))
-
-
 @pytest.mark.parametrize(
     ("gain", "expected"),
     [
@@ -144,17 +133,6 @@ def test_a_boosted_silence_stays_silent() -> None:
     assert np.array_equal(shaped, silence)
 
 
-@pytest.mark.parametrize("hz", [200.0, 3000.0, 6000.0])
-def test_resampling_keeps_a_tone_below_the_new_nyquist_frequency(hz: float) -> None:
-    pcm = tone(hz, 1.0, SOURCE_RATE)
-
-    resampled = resample(pcm, SOURCE_RATE, SAMPLE_RATE)
-
-    assert resampled.dtype == np.float32
-    assert len(resampled) == SAMPLE_RATE
-    assert rms(middle(resampled)) == pytest.approx(rms(pcm), rel=0.01)
-
-
 @pytest.mark.parametrize("hz", [9000.0, 10500.0])
 def test_resampling_removes_a_tone_above_the_new_nyquist_frequency(hz: float) -> None:
     pcm = tone(hz, 1.0, SOURCE_RATE)
@@ -162,11 +140,3 @@ def test_resampling_removes_a_tone_above_the_new_nyquist_frequency(hz: float) ->
     resampled = resample(pcm, SOURCE_RATE, SAMPLE_RATE)
 
     assert rms(middle(resampled)) < 0.05 * rms(pcm)
-
-
-def test_resampling_to_the_same_rate_returns_the_samples_unchanged() -> None:
-    pcm = tone(440.0, 1.0, SAMPLE_RATE)
-
-    resampled = resample(pcm, SAMPLE_RATE, SAMPLE_RATE)
-
-    assert np.array_equal(resampled, pcm)

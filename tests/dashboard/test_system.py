@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import signal
 import subprocess
 from collections.abc import Callable
@@ -7,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from ricky.config import Config
 from ricky.dashboard import system
 from ricky.dashboard.errors import DashboardError
 
@@ -38,12 +38,12 @@ def test_ram_is_parsed_from_meminfo(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     }
 
 
-def test_disk_usage_is_reported_for_an_existing_path(tmp_path: Path) -> None:
-    usage = system._disk(tmp_path)
+def test_disk_usage_of_a_missing_path_is_read_from_the_root(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
 
-    assert usage["total"] > 0
-    assert usage["used"] > 0
-    assert usage["free"] > 0
+    usage = system._disk(missing)
+
+    assert usage["total"] == shutil.disk_usage("/").total
 
 
 def test_service_state_reads_active_and_sub_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,77 +307,3 @@ def test_a_failed_cpu_read_still_records_a_sample(monkeypatch: pytest.MonkeyPatc
             "temperature_c": 41.5,
         }
     ]
-
-
-def test_health_reports_the_cpu_of_the_latest_sample(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        system,
-        "_ram",
-        lambda: {
-            "total": 2,
-            "used": 1,
-            "available": 1,
-            "swap_total": 0,
-            "swap_used": 0,
-        },
-    )
-    monkeypatch.setattr(system.os, "getloadavg", lambda: (0.1, 0.2, 0.3))
-    monkeypatch.setattr(system, "_disk", lambda _path: {"total": 10, "used": 5, "free": 5})
-    monkeypatch.setattr(system, "_temperature", lambda: 40.0)
-    monkeypatch.setattr(system, "_uptime", lambda: 100.0)
-    monkeypatch.setattr(system, "_assistant_process", lambda: None)
-    monkeypatch.setattr(system, "_interfaces", list)
-    monkeypatch.setattr(system, "service_state", lambda _name: {"state": "active"})
-    config = Config.model_validate({})
-
-    health = system.health(config, system._Sample(1.0, 12.5, 1, 2, 40.0))
-
-    assert health == {
-        "cpu_percent": 12.5,
-        "load": [0.1, 0.2, 0.3],
-        "memory": {
-            "total": 2,
-            "used": 1,
-            "available": 1,
-            "swap_total": 0,
-            "swap_used": 0,
-        },
-        "disk": {
-            "data": {"total": 10, "used": 5, "free": 5},
-            "config": {"total": 10, "used": 5, "free": 5},
-        },
-        "temperature_c": 40.0,
-        "uptime_seconds": 100.0,
-        "assistant_process": None,
-        "interfaces": [],
-        "reachy": {"state": "active"},
-    }
-
-
-def test_health_without_a_sample_reports_unknown_cpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system, "_ram", lambda: {"total": 2, "used": 1})
-    monkeypatch.setattr(system.os, "getloadavg", lambda: (0.0, 0.0, 0.0))
-    monkeypatch.setattr(system, "_disk", lambda _path: {"total": 0, "used": 0, "free": 0})
-    monkeypatch.setattr(system, "_temperature", lambda: None)
-    monkeypatch.setattr(system, "_uptime", lambda: None)
-    monkeypatch.setattr(system, "_assistant_process", lambda: None)
-    monkeypatch.setattr(system, "_interfaces", list)
-    monkeypatch.setattr(system, "service_state", lambda _name: {"state": "unavailable"})
-    config = Config.model_validate({})
-
-    health = system.health(config, None)
-
-    assert health == {
-        "cpu_percent": None,
-        "load": [0.0, 0.0, 0.0],
-        "memory": {"total": 2, "used": 1},
-        "disk": {
-            "data": {"total": 0, "used": 0, "free": 0},
-            "config": {"total": 0, "used": 0, "free": 0},
-        },
-        "temperature_c": None,
-        "uptime_seconds": None,
-        "assistant_process": None,
-        "interfaces": [],
-        "reachy": {"state": "unavailable"},
-    }

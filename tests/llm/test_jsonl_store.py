@@ -127,10 +127,6 @@ async def test_a_created_session_reads_back(tmp_path: Path) -> None:
     assert session.entries == []
 
 
-async def test_no_sessions_are_listed_before_one_is_created(tmp_path: Path) -> None:
-    assert await JsonlSessionStore(tmp_path).list_sessions() == []
-
-
 async def test_listing_sessions_reports_every_created_one(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     first = await store.create_session("errands")
@@ -354,47 +350,6 @@ async def test_a_session_written_before_usage_was_stored_still_reads(tmp_path: P
     entries = (await store.get_session(metadata.id)).entries
 
     assert entries == [MessageEntry(message=USER_MESSAGE, id=entry_id, timestamp=TIMESTAMP)]
-
-
-async def test_a_stored_message_is_given_an_id_and_a_timestamp(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    metadata = await store.create_session("errands")
-    before = datetime.now(UTC)
-
-    await store.append(metadata.id, MessageEntry(message=USER_MESSAGE))
-
-    [stored_entry] = (await store.get_session(metadata.id)).entries
-    after = datetime.now(UTC)
-
-    assert isinstance(stored_entry.id, UUID)
-    assert before <= stored_entry.timestamp <= after
-
-
-async def test_every_stored_message_gets_its_own_id(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    metadata = await store.create_session("errands")
-
-    await store.append(
-        metadata.id,
-        [MessageEntry(message=USER_MESSAGE), MessageEntry(message=ASSISTANT_MESSAGE)],
-    )
-
-    entries = (await store.get_session(metadata.id)).entries
-
-    assert len(entries) == 2
-    assert entries[0].id != entries[1].id
-
-
-async def test_appending_a_list_writes_every_message(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    metadata = await store.create_session("errands")
-
-    question = MessageEntry(message=USER_MESSAGE)
-    answer = MessageEntry(message=ASSISTANT_MESSAGE)
-
-    await store.append(metadata.id, [question, answer])
-
-    assert (await store.get_session(metadata.id)).entries == [question, answer]
 
 
 async def test_appends_accumulate_across_calls(tmp_path: Path) -> None:

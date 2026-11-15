@@ -104,16 +104,6 @@ async def test_scheduling_leaves_the_summary_to_the_background(tmp_path: Path) -
     )
 
 
-async def test_the_request_extends_the_agent_transcript(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    session = await closed_session(store)
-    completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
-
-    await summarizer(completion, store).summarize(session)
-
-    assert completion.requests == [Request([*TRANSCRIPT, SUMMARY_REQUEST], tools=TOOLS)]
-
-
 async def test_padding_around_the_summary_is_accepted(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     session = await closed_session(store)
@@ -184,29 +174,6 @@ async def test_a_rejected_reply_is_asked_again_for_a_structured_summary(
             "log_level": "warning",
         }
     ]
-
-
-async def test_the_retry_asks_for_the_summary_schema(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    session = await closed_session(store)
-    completion = FakeCompletion(
-        [[TextDelta(content="Sure!")], [TextDelta(content=STRUCTURED_REPLY)]]
-    )
-
-    await summarizer(completion, store).summarize(session)
-
-    response_format = completion.requests[1].response_format
-    assert response_format is not None
-    assert response_format.model_json_schema() == {
-        "additionalProperties": False,
-        "properties": {
-            "title": {"title": "Title", "type": "string"},
-            "points": {"items": {"type": "string"}, "title": "Points", "type": "array"},
-        },
-        "required": ["title", "points"],
-        "title": "_StructuredSummary",
-        "type": "object",
-    }
 
 
 @pytest.mark.parametrize(

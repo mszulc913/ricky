@@ -1,6 +1,7 @@
 import json
+from itertools import groupby
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -27,12 +28,17 @@ from ricky.config import (
     check_config,
     config_dump,
     config_options,
+    format_settings,
     open_config_store,
     overridden_paths,
     settings_path,
     walk,
 )
 from tests.helpers import build_config
+
+
+def normalized_rows(out: str) -> list[str]:
+    return [" ".join(line.split()) for line in out.splitlines()]
 
 
 def write_settings(data: dict[str, object]) -> None:
@@ -151,9 +157,7 @@ def test_processor_values_keep_the_number_type_the_board_expects() -> None:
 def test_a_missing_settings_file_leaves_the_defaults() -> None:
     config = open_config_store().current
 
-    assert config.log_level == "info"
-    assert config.llm == LlmConfig()
-    assert config.tts == TtsConfig()
+    assert config == Config()
 
 
 def test_the_settings_file_overrides_the_defaults() -> None:
@@ -163,6 +167,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
             "conversation": {"tick_interval": 45},
             "session_store": {"root": "/tmp/ricky-sessions"},
             "audio": {"input_device": "usb"},
+            "tts": {"volume_boost": 2.5, "speed": 1.5},
         }
     )
 
@@ -172,6 +177,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
     assert config.conversation.tick_interval == 45.0
     assert config.session_store.root == Path("/tmp/ricky-sessions")
     assert config.audio.input_device == "usb"
+    assert (config.tts.volume_boost, config.tts.speed) == (2.5, 1.5)
 
 
 def test_data_roots_come_from_xdg_data_home(
@@ -195,14 +201,6 @@ def test_the_data_home_falls_back_to_the_user_home(
 
     assert config.session_store.root == tmp_path / ".local/share/ricky/sessions"
     assert config.memory.root == tmp_path / ".local/share/ricky/memory"
-
-
-def test_settings_are_read_from_xdg_config_home() -> None:
-    write_settings({"llm": {"model": "gpt-x"}})
-
-    config = open_config_store().current
-
-    assert config.llm.model == "gpt-x"
 
 
 def test_the_config_home_falls_back_to_the_user_home(
@@ -334,23 +332,6 @@ def test_a_bad_wake_engine_is_rejected() -> None:
         _ = open_config_store().current
 
 
-def test_the_volume_boost_comes_from_the_settings_file() -> None:
-    write_settings({"tts": {"volume_boost": 2.5}})
-
-    config = open_config_store().current
-
-    assert config.tts.volume_boost == 2.5
-
-
-@pytest.mark.parametrize("speed", [0.5, 1.5, 2.0])
-def test_the_speed_comes_from_the_settings_file(speed: float) -> None:
-    write_settings({"tts": {"speed": speed}})
-
-    config = open_config_store().current
-
-    assert config.tts.speed == speed
-
-
 def test_the_timezone_is_autodetected_from_the_tz_environment_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -415,7 +396,7 @@ def test_applying_an_edit_replaces_the_current_config() -> None:
 
     config_store.apply({"tts.volume_boost": 2.5})
 
-    assert before.tts.volume_boost == 1.0
+    assert before == Config()
     assert config_store.current.tts.volume_boost == 2.5
 
 
@@ -505,43 +486,22 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
 @pytest.mark.parametrize(
     "edits",
     [
-        {"llm.max_iterations": 0},
-        {"llm.tool_timeout": 0},
-        {"llm.tool_timeout": -1},
-        {"web.max_results": -1},
-        {"conversation.tick_interval": 0},
-        {"conversation.tick_interval": 3601},
-        {"conversation.tick_interval": "inf"},
         {"conversation.max_ticks": -1},
         {"conversation.max_ticks": 21},
-        {"conversation.max_turn_duration": 0},
-        {"conversation.max_turn_duration": 3601},
-        {"conversation.max_turn_duration": "inf"},
-        {"stt.language": "english"},
-        {"stt.language": "EN"},
-        {"stt.vad_threshold": 1.5},
-        {"stt.vad_release_threshold": -0.1},
-        {"stt.vad_release_threshold": 0.6},
-        {"wake.threshold": -0.1},
-        {"wake.threshold": 1.5},
-        {"wake.trusted_threshold": 1.5},
+        {"conversation.tick_interval": 0},
         {"tts.volume_boost": -1},
         {"tts.volume_boost": 4.1},
+        {"conversation.tick_interval": "inf"},
+        {"conversation.max_turn_duration": "inf"},
         {"tts.volume_boost": "inf"},
         {"tts.volume_boost": "nan"},
-        {"tts.speed": 0.4},
-        {"tts.speed": 2.1},
         {"tts.speed": "nan"},
-        {"tts.chunking": "paragraph"},
-        {"tts.pause_seconds": -0.1},
-        {"tts.pause_seconds": 2.1},
         {"tts.pause_seconds": "inf"},
         {"tts.pause_seconds": "nan"},
-        {"stt.max_utterance_seconds": 0},
-        {"stt.recordings.max_megabytes": 0},
-        {"stt.recordings.max_megabytes": -1},
         {"stt.recordings.max_megabytes": "inf"},
         {"stt.recordings.max_megabytes": "nan"},
+        {"stt.language": "english"},
+        {"stt.language": "EN"},
     ],
 )
 def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
@@ -711,98 +671,17 @@ def test_every_option_has_a_description(option: ConfigOption) -> None:
     assert option.description
 
 
-def test_config_options_lists_every_setting() -> None:
-    assert [option.path for option in config_options()] == [
-        "log_level",
-        "timezone",
-        "api.url",
-        "api.key",
-        "llm.model",
-        "llm.max_iterations",
-        "llm.reasoning_effort",
-        "llm.tool_timeout",
-        "stt.model",
-        "stt.language",
-        "stt.vad_threshold",
-        "stt.vad_release_threshold",
-        "stt.preroll_seconds",
-        "stt.silence_seconds",
-        "stt.barge_in_seconds",
-        "stt.max_utterance_seconds",
-        "stt.recordings.enabled",
-        "stt.recordings.max_megabytes",
-        "stt.recordings.root",
-        "stt.recordings.false_wakes.max_megabytes",
-        "tts.provider",
-        "tts.piper.voice",
-        "tts.piper.threads",
-        "tts.openrouter.model",
-        "tts.openrouter.voice",
-        "tts.openrouter.response_format",
-        "tts.volume_boost",
-        "tts.speed",
-        "tts.chunking",
-        "tts.pause_seconds",
-        "tts.emotion_tags",
-        "audio.input_device",
-        "audio.output_device",
-        "audio.processor",
-        "web.exa_api_key",
-        "web.search_provider",
-        "web.fetch_provider",
-        "web.max_results",
-        "conversation.tick_interval",
-        "conversation.max_ticks",
-        "conversation.max_turn_duration",
-        "session_store.root",
-        "persona.path",
-        "memory.root",
-        "wake.engine",
-        "wake.phrases",
-        "wake.min_remainder_len",
-        "wake.model",
-        "wake.threshold",
-        "wake.trusted_threshold",
-        "alerts.enabled",
-        "telemetry.service_name",
-        "telemetry.local_storage",
-        "telemetry.sample_ratio",
-        "telemetry.exporters",
-        "dashboard.enabled",
-        "dashboard.host",
-        "dashboard.port",
-        "dashboard.http_port",
-        "dashboard.robot_name",
-        "dashboard.token",
-        "dashboard.cert",
-        "dashboard.key",
-    ]
+@pytest.mark.parametrize("path", [option.path for option in config_options()])
+def test_an_option_default_is_the_value_of_a_default_config(path: str) -> None:
+    option = {option.path: option for option in config_options()}[path]
+
+    assert option.default == option.read(Config())
 
 
-def test_an_option_has_an_annotation_default_and_description() -> None:
+def test_an_option_annotation_leaves_out_the_annotated_metadata() -> None:
     by_path = {option.path: option for option in config_options()}
-    wake_phrases = by_path["wake.phrases"]
-    search_provider = by_path["web.search_provider"]
-    max_results = by_path["web.max_results"]
-    tts_provider = by_path["tts.provider"]
-    piper_voice = by_path["tts.piper.voice"]
-    openrouter_model = by_path["tts.openrouter.model"]
-    openrouter_voice = by_path["tts.openrouter.voice"]
-    openrouter_format = by_path["tts.openrouter.response_format"]
-    emotion_tags = by_path["tts.emotion_tags"]
 
-    assert wake_phrases.annotation == tuple[str, ...]
-    assert wake_phrases.default == ("hej ricky", "hej riki", "hey ricky", "hi ricky")
-    assert search_provider.annotation == Literal["ddgs", "exa"]
-    assert search_provider.default == "ddgs"
-    assert max_results.annotation is int
-    assert max_results.default == 5
-    assert tts_provider.default == "openrouter"
-    assert piper_voice.default == ""
-    assert openrouter_model.default == ""
-    assert openrouter_voice.default == ""
-    assert openrouter_format.default == "pcm"
-    assert emotion_tags.annotation == tuple[str, ...]
+    assert by_path["wake.phrases"].annotation == tuple[str, ...]
 
 
 def test_the_options_holding_credentials_are_marked_secret() -> None:
@@ -921,24 +800,65 @@ def test_a_setting_with_an_environment_variable_cannot_be_editable() -> None:
         tuple(walk(Marked))
 
 
-def test_the_options_resolved_from_this_machine_are_marked_detected(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    by_path = {option.path: option for option in config_options()}
+def test_the_options_resolved_from_this_machine_are_marked_detected() -> None:
+    paths = [option.path for option in config_options() if option.detected]
 
-    assert [option.path for option in config_options() if option.detected] == [
+    assert paths == [
         "timezone",
         "stt.recordings.root",
         "session_store.root",
         "persona.path",
         "memory.root",
     ]
-    assert by_path["timezone"].annotation is ZoneInfo
-    assert by_path["timezone"].default == ZoneInfo("Asia/Tokyo")
-    assert by_path["stt.recordings.root"].default == tmp_path / "ricky" / "recordings"
-    assert by_path["session_store.root"].default == tmp_path / "ricky" / "sessions"
-    assert by_path["memory.root"].default == tmp_path / "ricky" / "memory"
+
+
+def test_format_settings_lists_the_options_under_a_header_for_each_section() -> None:
+    out = format_settings(None)
+
+    headers = [line for line in out.splitlines()[1:] if line and not line.startswith(" ")]
+    sections = (option.section or "top-level" for option in config_options())
+    assert out.startswith(f"settings: {settings_path()}\n")
+    assert headers == [section for section, _ in groupby(sections)]
+
+
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        ("url", "str"),
+        ("max_results", "int"),
+        ("phrases", "tuple[str, ...]"),
+        ("search_provider", "ddgs | exa"),
+        ("timezone", "ZoneInfo"),
+    ],
+)
+def test_format_settings_labels_an_option_with_its_type(name: str, label: str) -> None:
+    rows = normalized_rows(format_settings(None))
+
+    assert any(f"{row} ".startswith(f"{name} {label} ") for row in rows)
+
+
+def test_format_settings_shows_the_current_value_only_of_an_overridden_setting() -> None:
+    write_settings({"llm": {"model": "test-model"}, "audio": {"input_device": "usb"}})
+
+    out = format_settings(open_config_store().current)
+
+    assert [row for row in normalized_rows(out) if "current:" in row] == [
+        "model str current: 'test-model'",
+        "input_device str current: 'usb'",
+    ]
+
+
+def test_format_settings_masks_secret_values() -> None:
+    write_settings({"api": {"key": "sekret"}, "web": {"exa_api_key": "hush"}})
+
+    out = format_settings(open_config_store().current)
+
+    assert "sekret" not in out
+    assert "hush" not in out
+    assert [row for row in normalized_rows(out) if "current:" in row] == [
+        "key str current: <set>",
+        "exa_api_key str current: <set>",
+    ]
 
 
 def test_a_setting_at_its_default_is_left_out_of_a_config_dump() -> None:

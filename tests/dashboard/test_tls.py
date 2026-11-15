@@ -30,7 +30,8 @@ def write_expired_certificate(directory: Path, host: str) -> None:
     (directory / "ca.cnf").write_text(CA_CONFIG)
     subprocess.run(
         [
-            "openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+            "openssl", "req", "-new", "-nodes",
+            "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
             "-keyout", "tls.key", "-out", "tls.csr", "-subj", f"/CN={host}",
         ],
         cwd=directory,
@@ -101,7 +102,8 @@ def test_an_existing_valid_certificate_is_reused(tmp_path: Path) -> None:
 def test_a_certificate_for_another_host_is_replaced(tmp_path: Path) -> None:
     subprocess.run(
         [
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "openssl", "req", "-x509", "-nodes", "-days", "1",
+            "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
             "-keyout", str(tmp_path / "tls.key"), "-out", str(tmp_path / "tls.crt"),
             "-subj", "/CN=elsewhere", "-addext", "subjectAltName=DNS:elsewhere",
         ],

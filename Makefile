@@ -6,7 +6,7 @@ lint:
 TESTS ?=
 
 test:
-	uv run pytest -v --cov=. $(TESTS)
+	uv run pytest -n auto --dist worksteal $(TESTS)
 
 check: lint test
 

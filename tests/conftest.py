@@ -1,9 +1,11 @@
+import logging
 import os
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import structlog
 from opentelemetry import _logs, metrics, trace
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
@@ -18,6 +20,20 @@ from tests.helpers import EMBEDDING_MODEL, MELSPECTROGRAM_MODEL, RecordedTelemet
 @pytest.fixture(scope="session")
 def feature_models() -> FeatureModels:
     return FeatureModels(melspectrogram=MELSPECTROGRAM_MODEL, embedding=EMBEDDING_MODEL)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def plain_tracebacks() -> None:
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.StackInfoRenderer(),
+            structlog.dev.set_exc_info,
+            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
+            structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback),
+        ]
+    )
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -42,6 +58,21 @@ def reset_telemetry(otel: RecordedTelemetry) -> None:
     otel.spans.clear()
     otel.logs.clear()
     otel.metrics.get_metrics_data()
+
+
+@pytest.fixture(autouse=True)
+def restore_logging() -> Iterator[None]:
+    config = structlog.get_config()
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield
+    structlog.configure(**config)
+    for handler in root.handlers:
+        handler.close()
+    root.handlers.clear()
+    for handler in handlers:
+        root.addHandler(handler)
+    root.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

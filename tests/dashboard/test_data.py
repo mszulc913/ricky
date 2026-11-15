@@ -642,7 +642,12 @@ def test_settings_mask_secrets(path: str, settings: dict[str, object], shown: st
 @pytest.mark.parametrize(
     ("path", "settings", "shown"),
     [
-        pytest.param("log_level", {}, {"type": "choice", "value": "info"}, id="choice"),
+        pytest.param(
+            "log_level",
+            {"log_level": "debug"},
+            {"type": "choice", "value": "debug"},
+            id="choice",
+        ),
         pytest.param(
             "timezone",
             {"timezone": "Europe/Warsaw"},
@@ -662,9 +667,24 @@ def test_settings_mask_secrets(path: str, settings: dict[str, object], shown: st
             id="optional-path",
         ),
         pytest.param("dashboard.cert", {}, {"type": "path?", "value": None}, id="unset-path"),
-        pytest.param("dashboard.port", {}, {"type": "int", "value": 8080}, id="int"),
-        pytest.param("dashboard.enabled", {}, {"type": "bool", "value": True}, id="bool"),
-        pytest.param("tts.speed", {}, {"type": "float", "value": 1.0}, id="float"),
+        pytest.param(
+            "dashboard.port",
+            {"dashboard": {"port": 9443}},
+            {"type": "int", "value": 9443},
+            id="int",
+        ),
+        pytest.param(
+            "dashboard.enabled",
+            {"dashboard": {"enabled": False}},
+            {"type": "bool", "value": False},
+            id="bool",
+        ),
+        pytest.param(
+            "tts.speed",
+            {"tts": {"speed": 1.25}},
+            {"type": "float", "value": 1.25},
+            id="float",
+        ),
     ],
 )
 def test_settings_label_types_and_show_json_values(

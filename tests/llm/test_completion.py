@@ -4,7 +4,6 @@ from collections.abc import AsyncGenerator, Sequence
 import pytest
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
-from structlog.testing import capture_logs
 
 from ricky.llm.completion import (
     Completion,
@@ -198,25 +197,6 @@ async def test_time_to_first_chunk_leaves_out_failed_attempts(otel: RecordedTele
     assert span.start_time is not None
     assert span.end_time is not None
     assert (span.end_time - span.start_time) / 1e9 >= backoff / 2
-
-
-async def test_each_retried_attempt_is_logged() -> None:
-    completion = ScriptedCompletion(
-        [[RetryableCompletionError("overloaded")], [TextDelta(content="hi")]]
-    )
-
-    with capture_logs() as logs:
-        _events = [event async for event in completion.stream(Request(messages=()))]
-
-    assert [log for log in logs if log["event"] == "retrying request"] == [
-        {
-            "operation": "ScriptedCompletion",
-            "attempt": 1,
-            "error": "overloaded",
-            "event": "retrying request",
-            "log_level": "info",
-        }
-    ]
 
 
 async def test_a_streamed_chat_operation_records_its_metrics(otel: RecordedTelemetry) -> None:

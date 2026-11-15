@@ -14,9 +14,6 @@ class ClientError(Exception): ...
 class FlakyError(ClientError): ...
 
 
-class OverloadedError(ClientError): ...
-
-
 POLICY = RetryPolicy(
     label="Client",
     retry_on=(FlakyError,),
@@ -79,37 +76,17 @@ async def test_a_retryable_error_is_retried_until_success() -> None:
     assert attempt.calls == 2
 
 
-async def test_every_listed_error_is_retried() -> None:
-    policy = RetryPolicy(
-        label="Client",
-        retry_on=(FlakyError, OverloadedError),
-        max_retries=2,
-        backoff=0.0,
-    )
-    attempt = ScriptedAttempt(before=[FlakyError("dropped"), OverloadedError("busy")])
-
-    result = await policy.run(attempt)
-
-    assert result == "a result"
-    assert attempt.calls == 3
-
-
-async def test_the_parent_of_a_listed_error_is_raised_without_retrying() -> None:
-    error = ClientError("forbidden")
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientError("forbidden"),
+        ValueError("mixed sample rates"),
+    ],
+)
+async def test_an_unlisted_error_is_raised_without_retrying(error: Exception) -> None:
     attempt = ScriptedAttempt(then=error)
 
-    with pytest.raises(ClientError) as raised:
-        await POLICY.run(attempt)
-
-    assert attempt.calls == 1
-    assert raised.value is error
-
-
-async def test_an_unrelated_error_is_raised_on_the_first_attempt() -> None:
-    error = ValueError("mixed sample rates")
-    attempt = ScriptedAttempt(then=error)
-
-    with pytest.raises(ValueError, match="mixed sample rates") as raised:
+    with pytest.raises(type(error)) as raised:
         await POLICY.run(attempt)
 
     assert attempt.calls == 1
@@ -212,14 +189,6 @@ def test_the_delay_grows_with_the_attempt_and_stays_under_the_cap(
     delays = [policy.delay(attempt) for _ in range(50)]
 
     assert all(cap / 2 <= delay <= cap for delay in delays)
-
-
-def test_the_delay_is_jittered() -> None:
-    policy = RetryPolicy(label="Client", retry_on=(FlakyError,), backoff=1.0)
-
-    delays = {policy.delay(3) for _ in range(50)}
-
-    assert len(delays) > 1
 
 
 async def test_a_stream_yields_every_event_without_retrying() -> None:

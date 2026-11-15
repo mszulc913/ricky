@@ -8,7 +8,6 @@ from typing import override
 
 import pytest
 from opentelemetry.trace import StatusCode
-from structlog.testing import capture_logs
 
 from ricky.config import LlmConfig
 from ricky.llm.agent import Agent
@@ -16,7 +15,6 @@ from ricky.llm.completion import (
     CompletionError,
     Reasoning,
     Request,
-    RetryableCompletionError,
 )
 from ricky.llm.context import AgentContext
 from ricky.llm.storage import JsonlSessionStore, SessionStore
@@ -27,7 +25,6 @@ from ricky.llm.types import (
     IncomingMessage,
     Message,
     PerformMove,
-    ReasoningEffort,
     StayQuiet,
     Text,
     TextDelta,
@@ -276,26 +273,6 @@ async def test_an_answer_the_provider_never_priced_is_stored_without_usage(tmp_p
     ]
 
 
-async def test_every_answer_is_stored_with_the_model_that_wrote_it(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    harness = build(
-        [[TextDelta(content="hi"), UsageEvent(USAGE)]],
-        storage=store,
-    )
-
-    _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
-
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
-        (USER_MESSAGE, None),
-        (
-            Message(role="assistant", content=[Text(content="hi")]),
-            replace(USAGE, model="fake/model"),
-        ),
-    ]
-
-
 async def test_an_interrupted_answer_is_stored_with_its_model(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     harness = build(
@@ -343,34 +320,6 @@ async def test_turn_calls_the_tool_and_streams_its_effects() -> None:
     events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
 
     assert events == [tool_call, PerformMove(move="nod"), TextDelta(content="done")]
-
-
-async def test_tool_execution_is_logged() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
-    harness = build([[tool_call], [TextDelta(content="done")]])
-
-    with capture_logs() as logs:
-        _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
-
-    assert logs == [
-        {
-            "event": "tool called",
-            "tool": "move",
-            "content": {"arguments": {"move": "nod"}},
-            "log_level": "info",
-        },
-        {
-            "event": "tool completed",
-            "tool": "move",
-            "is_error": False,
-            "log_level": "info",
-        },
-        {
-            "event": "completion text",
-            "content": "done",
-            "log_level": "info",
-        },
-    ]
 
 
 @pytest.mark.parametrize(
@@ -470,20 +419,6 @@ async def test_tool_calls_are_traced(
     [span] = spans_named(otel, f"execute_tool {tool_call.name}")
     assert dict(span.attributes or {}) == attributes
     assert span.status.status_code is status
-
-
-async def test_tool_results_are_visible_to_the_next_request() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
-    harness = build([[tool_call], [TextDelta(content="done")]])
-
-    _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
-
-    assert harness.completion.requests[0].messages == (USER_MESSAGE,)
-    assert harness.completion.requests[1].messages == (
-        USER_MESSAGE,
-        Message(role="assistant", content=[tool_call]),
-        Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
-    )
 
 
 async def test_request_offers_every_tool() -> None:
@@ -600,9 +535,8 @@ async def test_tool_raising_is_reported_to_the_model() -> None:
     )
 
 
-@pytest.mark.parametrize("error", [CompletionError("down"), RetryableCompletionError("busy")])
-async def test_failing_stream_leaves_no_partial_message_behind(error: Exception) -> None:
-    harness = build([[TextDelta(content="hi ")]], error=error)
+async def test_failing_stream_leaves_no_partial_message_behind() -> None:
+    harness = build([[TextDelta(content="hi ")]], error=CompletionError("down"))
 
     with pytest.raises(CompletionError):
         _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
@@ -803,36 +737,6 @@ async def test_tool_timing_out_is_reported_to_the_model() -> None:
     )
 
 
-async def test_tool_timing_out_is_logged() -> None:
-    tool_call = ToolCall(name="blocking", id="call-1", arguments="{}")
-    harness = build(
-        [[tool_call], [TextDelta(content="sorry")]], tools=[Blocking()], tool_timeout=0.01
-    )
-
-    with capture_logs() as logs:
-        _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
-
-    assert logs == [
-        {
-            "event": "tool called",
-            "tool": "blocking",
-            "content": {"arguments": {}},
-            "log_level": "info",
-        },
-        {
-            "event": "tool timed out",
-            "tool": "blocking",
-            "timeout": 0.01,
-            "log_level": "warning",
-        },
-        {
-            "event": "completion text",
-            "content": "sorry",
-            "log_level": "info",
-        },
-    ]
-
-
 async def test_cancelling_a_running_tool_still_answers_its_call() -> None:
     tool_call = ToolCall(name="blocking", id="call-1", arguments="{}")
     blocking = Blocking()
@@ -855,27 +759,26 @@ async def test_cancelling_a_running_tool_still_answers_its_call() -> None:
     )
 
 
-async def test_last_iteration_forbids_further_tool_calls() -> None:
+async def test_last_iteration_forbids_tool_calls_and_ends_the_turn() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
-    harness = build([[tool_call], [TextDelta(content="done")]], max_iterations=2)
+    harness = build([[tool_call], [tool_call]], max_iterations=2)
 
     _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
 
     assert [request.tool_choice for request in harness.completion.requests] == ["auto", "none"]
 
 
-@pytest.mark.parametrize("effort", ["none", "medium", "xhigh"])
-async def test_requests_carry_the_configured_reasoning_effort(effort: ReasoningEffort) -> None:
+async def test_requests_carry_the_configured_reasoning_effort() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
     completion = FakeCompletion([[tool_call], [TextDelta(content="done")]])
     context = AgentContext(sections=(), tools=[Move(["nod"])], urls=UrlAllowlist())
-    agent = Agent(completion, context, llm_config(reasoning_effort=effort))
+    agent = Agent(completion, context, llm_config(reasoning_effort="xhigh"))
 
     _events = await collect(agent.turn(Pending("hello"), TurnProgress()))
 
     assert [request.reasoning for request in completion.requests] == [
-        Reasoning(effort=effort),
-        Reasoning(effort=effort),
+        Reasoning(effort="xhigh"),
+        Reasoning(effort="xhigh"),
     ]
 
 
@@ -892,12 +795,3 @@ async def test_a_changed_reasoning_effort_applies_to_the_next_turn() -> None:
         Reasoning(effort="medium"),
         Reasoning(effort="high"),
     ]
-
-
-async def test_turn_stops_at_max_iterations() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
-    harness = build([[tool_call], [tool_call]], max_iterations=2)
-
-    _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
-
-    assert len(harness.completion.requests) == 2

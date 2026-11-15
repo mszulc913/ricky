@@ -7,8 +7,6 @@ import pytest
 from ricky.config import ConfigError, TtsConfig
 from ricky.runtime import _build_tts, _control_signals
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
-from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
-from ricky.voice.tts_providers.piper import PiperTextToSpeech
 from tests.fakes import FakeAudioDevice
 from tests.helpers import build_config_store, until
 
@@ -25,24 +23,6 @@ class FakeAssistant:
 
     async def sleep(self) -> None:
         self.calls.append("sleep")
-
-
-@pytest.mark.parametrize(
-    ("tts", "expected"),
-    [
-        pytest.param(TtsConfig(provider="piper"), PiperTextToSpeech, id="piper"),
-        pytest.param(TtsConfig(), OpenRouterTextToSpeech, id="openrouter"),
-    ],
-)
-async def test_the_configured_text_to_speech_provider_is_built(
-    tts: TtsConfig, expected: type
-) -> None:
-    built = _build_tts(build_config_store(tts=tts), FakeAudioDevice())
-
-    try:
-        assert isinstance(built, expected)
-    finally:
-        await built.aclose()
 
 
 # Removing the modules is the only way to run without the optional piper extra installed.

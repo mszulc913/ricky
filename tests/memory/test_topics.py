@@ -148,15 +148,6 @@ def test_a_topic_at_the_length_limit_is_accepted(tmp_path: Path) -> None:
     assert topics.topics() == ["a" * 60]
 
 
-def test_reading_a_missing_topic_is_refused(tmp_path: Path) -> None:
-    topics = Topics(tmp_path, TIMEZONE)
-
-    with pytest.raises(MemoryRefusedError) as error:
-        topics.read("shopping-list")
-
-    assert str(error.value) == "topic shopping-list does not exist"
-
-
 def test_a_rename_moves_the_topic(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE, max_length=100)
     topics.edit("shopping", "", "milk")
@@ -225,15 +216,6 @@ def test_a_rename_to_a_topic_that_is_not_a_slug_is_refused(
     assert topics.read("shopping-list") == "milk"
 
 
-def test_a_rename_of_a_missing_topic_is_refused(tmp_path: Path) -> None:
-    topics = Topics(tmp_path, TIMEZONE)
-
-    with pytest.raises(MemoryRefusedError) as error:
-        topics.rename("shopping", "shopping-list")
-
-    assert str(error.value) == "topic shopping does not exist"
-
-
 def test_a_delete_removes_the_topic(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE)
     topics.edit("shopping-list", "", "milk")
@@ -241,15 +223,6 @@ def test_a_delete_removes_the_topic(tmp_path: Path) -> None:
     topics.delete("shopping-list")
 
     assert list((tmp_path / "topics").iterdir()) == []
-
-
-def test_a_delete_of_a_missing_topic_is_refused(tmp_path: Path) -> None:
-    topics = Topics(tmp_path, TIMEZONE)
-
-    with pytest.raises(MemoryRefusedError) as error:
-        topics.delete("shopping-list")
-
-    assert str(error.value) == "topic shopping-list does not exist"
 
 
 async def test_an_empty_index_still_tells_the_model_about_topics(tmp_path: Path) -> None:

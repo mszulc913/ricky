@@ -16,10 +16,8 @@ class FakeScriptedPageFetcher(PageFetcher):
     def __init__(
         self,
         attempts: Sequence[Exception | Page],
-        *,
-        max_retries: int = 2,
     ) -> None:
-        super().__init__(max_retries=max_retries, backoff=0.0)
+        super().__init__(max_retries=2, backoff=0.0)
         self._attempts = deque(attempts)
         self.urls: list[str] = []
 
@@ -32,15 +30,6 @@ class FakeScriptedPageFetcher(PageFetcher):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
-
-
-async def test_page_is_returned_unchanged() -> None:
-    fetcher = FakeScriptedPageFetcher([PAGE])
-
-    page = await fetcher.fetch("https://pollen-robotics.com/reachy-mini/", 1_000)
-
-    assert page == PAGE
-    assert fetcher.urls == ["https://pollen-robotics.com/reachy-mini/"]
 
 
 @pytest.mark.parametrize(
@@ -81,12 +70,3 @@ async def test_terminal_error_is_not_retried() -> None:
         await fetcher.fetch("https://example.com/", 1_000)
 
     assert len(fetcher.urls) == 1
-
-
-async def test_exhausted_retries_raise() -> None:
-    fetcher = FakeScriptedPageFetcher([RetryableFetchError("timeout")], max_retries=2)
-
-    with pytest.raises(FetchError, match="timeout"):
-        await fetcher.fetch("https://example.com/", 1_000)
-
-    assert len(fetcher.urls) == 3

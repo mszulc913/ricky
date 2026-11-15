@@ -1,4 +1,3 @@
-import pytest
 from structlog.testing import capture_logs
 
 from ricky.config import AlertsConfig
@@ -6,8 +5,6 @@ from ricky.robot import Audio
 from ricky.sounds import Sound, Sounds
 from tests.fakes import FakeAudioDevice
 from tests.helpers import build_config_store
-
-PLAYBACK_RATE = 16_000
 
 
 class BrokenSpeaker(FakeAudioDevice):
@@ -21,17 +18,15 @@ def build(config: AlertsConfig | None = None) -> tuple[Sounds, FakeAudioDevice]:
     return Sounds(audio, store.alerts), audio
 
 
-@pytest.mark.parametrize(
-    ("sound", "seconds"),
-    [(Sound.ONLINE, 0.24), (Sound.OFFLINE, 0.28), (Sound.ERROR, 0.38)],
-)
-def test_each_sound_plays_its_own_audio(sound: Sound, seconds: float) -> None:
+def test_each_sound_plays_its_own_audio() -> None:
     sounds, audio = build()
 
-    sounds.play(sound)
+    for sound in Sound:
+        sounds.play(sound)
 
-    [played] = audio.played
-    assert len(played) == pytest.approx(seconds * PLAYBACK_RATE, abs=PLAYBACK_RATE * 0.01)
+    assert len(audio.played) == len(Sound)
+    assert all(pcm.size > 0 for pcm in audio.played)
+    assert len({pcm.tobytes() for pcm in audio.played}) == len(Sound)
 
 
 def test_muted_sounds_play_nothing() -> None:

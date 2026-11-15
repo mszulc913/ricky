@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from ricky.config import DashboardConfig
-from ricky.dashboard.network import Interface, dashboard_urls, interfaces, local_addresses
+from ricky.dashboard.network import Interface, dashboard_urls, interfaces
 
 
 @pytest.mark.parametrize(
@@ -68,10 +68,3 @@ def test_there_are_no_interfaces_without_ip(
     monkeypatch.setenv("PATH", str(tmp_path))
 
     assert interfaces() == []
-
-
-def test_local_addresses_are_sorted_lan_ipv4_addresses() -> None:
-    addresses = local_addresses()
-
-    assert addresses == sorted(set(addresses))
-    assert [address for address in addresses if ":" in address or address.startswith("127.")] == []

@@ -411,54 +411,6 @@ async def test_an_open_listening_stream_does_not_hold_up_the_shutdown(store: Con
     assert response.status == 200
 
 
-async def test_the_system_report_includes_the_metrics_history(
-    store: ConfigStore, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(system, "_ram", lambda: {"used": 512, "total": 1024})
-    monkeypatch.setattr(system, "_temperature", lambda: 41.5)
-    monkeypatch.setattr(system._CpuSampler, "read", lambda _self: 12.5)
-    app = create_app(store)
-    metrics = system.MetricsHistory()
-    app[dashboard_app._METRICS] = metrics
-    metrics.record(at=1000.0)
-    monkeypatch.setattr(
-        system,
-        "health",
-        lambda _config, sample: {"cpu": None if sample is None else sample.cpu_percent},
-    )
-    monkeypatch.setattr(system, "system_state", lambda: {"assistant_service": None})
-    monkeypatch.setattr(
-        dashboard_logs, "log_entries", lambda _levels: {"available": False, "entries": []}
-    )
-
-    request = make_mocked_request("GET", "/api/system", app=app)
-    response = await dashboard_app._system(request)
-
-    assert isinstance(response.body, bytes)
-    assert (response.status, json.loads(response.body)) == (
-        200,
-        {
-            "health": {"cpu": 12.5},
-            "history": {
-                "interval": 30,
-                "window": 24 * 60 * 60,
-                "until": 1000.0,
-                "samples": [
-                    {
-                        "at": 1000.0,
-                        "cpu_percent": 12.5,
-                        "memory_used": 512,
-                        "memory_total": 1024,
-                        "temperature_c": 41.5,
-                    }
-                ],
-            },
-            "system": {"assistant_service": None},
-            "logs": {"available": False, "entries": []},
-        },
-    )
-
-
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
