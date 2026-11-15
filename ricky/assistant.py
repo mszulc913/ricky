@@ -147,11 +147,10 @@ def build_assistant(
         ]
 
     urls = UrlAllowlist()
-    context = AgentContext(
-        sections=sections, tools=[*agent_tools(urls), Sleep(), Wait()], urls=urls, storage=store
-    )
-    agent = Agent(completion, context, config_store.llm)
-    summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
+    tools = [*agent_tools(urls), Sleep(), Wait()]
+    context = AgentContext(sections=sections, tools=tools, urls=urls, storage=store)
+    agent = Agent(completion, tools, config_store.llm)
+    summarizer = SessionSummarizer(completion, store, tasks, tools=tools)
     summarizer.schedule_sweep()
     conversation = Conversation(
         agent,

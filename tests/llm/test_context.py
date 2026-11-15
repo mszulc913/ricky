@@ -1,11 +1,15 @@
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import override
 from zoneinfo import ZoneInfo
 
 import pytest
 from opentelemetry import trace
 
-from ricky.llm.context import AgentContext, ClosedSession
+from ricky.llm.completion import CompletionStream, Request
+from ricky.llm.context import AgentContext, ClosedSession, Draft
 from ricky.llm.prompt import (
     SYSTEM_PROMPT,
     EmotionTagsSection,
@@ -13,10 +17,22 @@ from ricky.llm.prompt import (
     StartTimeSection,
     StaticSection,
 )
-from ricky.llm.storage import JsonlSessionStore
+from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
 from ricky.llm.tools import Sleep
-from ricky.llm.types import Message, Role, Text, Usage
+from ricky.llm.types import (
+    Event,
+    IncomingMessage,
+    Message,
+    Text,
+    TextDelta,
+    Thinking,
+    ThinkingDelta,
+    ToolCall,
+    Usage,
+    UsageEvent,
+)
 from ricky.llm.urls import UrlAllowlist
+from tests.fakes import FakeCompletion
 from tests.helpers import build_config_store
 
 USAGE = Usage(
@@ -26,11 +42,15 @@ USAGE = Usage(
     completion_tokens=17,
 )
 USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
-USER_MESSAGE_WITH_URL = Message(
-    role="user", content=[Text(content="read https://example.com/page")]
-)
 ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="hi")])
 SYSTEM_MESSAGE = Message(role="system", content=[Text(content=SYSTEM_PROMPT)])
+CUT_OFF_NOTE = Message(
+    role="user",
+    content=[
+        Text(content="<system>You were cut off here; the user did not get the rest.</system>")
+    ],
+)
+WEATHER = ToolCall(name="weather", id="call-1", arguments="{}")
 EMOTION_SECTION = """\
 <emotion>
 You can change how your voice sounds with emotion tags. Put a tag directly before the \
@@ -49,6 +69,58 @@ def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     )
 
 
+def incoming(text: str = "hello", session_name: str | None = None) -> IncomingMessage:
+    return IncomingMessage(Message(role="user", content=[Text(content=text)]), session_name)
+
+
+async def streamed(*events: Event) -> CompletionStream:
+    async with FakeCompletion([events]).stream(Request(messages=())) as stream:
+        async for _event in stream:
+            pass
+    return stream
+
+
+async def begin_turn(context: AgentContext, text: str = "hello") -> Draft:
+    await context.open_session()
+    return context.begin_turn(incoming(text))
+
+
+async def record_turn(context: AgentContext, *replies: CompletionStream) -> None:
+    draft = await begin_turn(context)
+    for reply in replies:
+        draft.add_reply(reply)
+    await draft.finish()
+
+
+class RecordingStore(JsonlSessionStore):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.batches: list[list[str]] = []
+
+    @override
+    async def append(
+        self, session_id: SessionID, entries: SessionEntry | Sequence[SessionEntry]
+    ) -> None:
+        batch = entries if isinstance(entries, Sequence) else [entries]
+        self.batches.append([entry.type for entry in batch])
+        await super().append(session_id, entries)
+
+
+class FailingOnceStore(JsonlSessionStore):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.failed = False
+
+    @override
+    async def append(
+        self, session_id: SessionID, entries: SessionEntry | Sequence[SessionEntry]
+    ) -> None:
+        if not self.failed:
+            self.failed = True
+            raise OSError("disk full")
+        await super().append(session_id, entries)
+
+
 class FailingOnceSection:
     def __init__(self) -> None:
         self.failed = False
@@ -63,14 +135,13 @@ class FailingOnceSection:
 async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> None:
     context = context_with_persona(tmp_path / "RICKY.md", "Be warm and a little dry.")
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
     assert context.messages() == (
         Message(
             role="system",
             content=[Text(content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.")],
         ),
-        USER_MESSAGE,
     )
 
 
@@ -83,11 +154,10 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
         urls=UrlAllowlist(),
     )
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
     assert context.messages() == (
         Message(role="system", content=[Text(content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}")]),
-        USER_MESSAGE,
     )
 
 
@@ -96,9 +166,9 @@ async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
         sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())], urls=UrlAllowlist()
     )
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+    assert context.messages() == (SYSTEM_MESSAGE,)
 
 
 async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
@@ -107,17 +177,17 @@ async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: P
         urls=UrlAllowlist(),
     )
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+    assert context.messages() == (SYSTEM_MESSAGE,)
 
 
 async def test_an_empty_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
     context = context_with_persona(tmp_path / "RICKY.md", "   \n")
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+    assert context.messages() == (SYSTEM_MESSAGE,)
 
 
 async def test_a_persona_path_that_is_a_directory_leaves_the_system_prompt_alone(
@@ -129,9 +199,9 @@ async def test_a_persona_path_that_is_a_directory_leaves_the_system_prompt_alone
         sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
     )
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+    assert context.messages() == (SYSTEM_MESSAGE,)
 
 
 async def test_a_persona_that_is_not_utf8_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
@@ -141,9 +211,9 @@ async def test_a_persona_that_is_not_utf8_leaves_the_system_prompt_alone(tmp_pat
         sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
     )
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
+    assert context.messages() == (SYSTEM_MESSAGE,)
 
 
 async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
@@ -151,68 +221,100 @@ async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> Non
     persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
     context = AgentContext(sections=[FileSection(persona_path)], urls=UrlAllowlist())
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
     assert context.messages() == (
         Message(role="system", content=[Text(content="Be warm and a little dry.")]),
-        USER_MESSAGE,
     )
 
 
 async def test_the_persona_is_read_at_the_start_of_each_session(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     context = context_with_persona(persona_path, "first persona")
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
     await context.close_session()
 
     persona_path.write_text("second persona", encoding="utf-8")
-    await context.add_message(ASSISTANT_MESSAGE)
+    await context.open_session()
 
     assert context.messages() == (
         Message(role="system", content=[Text(content=f"{SYSTEM_PROMPT}\n\nsecond persona")]),
-        ASSISTANT_MESSAGE,
     )
+
+
+async def test_opening_an_open_session_keeps_its_prompt() -> None:
+    clock = iter(
+        [datetime(2026, 11, 3, 9, 15, tzinfo=UTC), datetime(2026, 11, 3, 10, 40, tzinfo=UTC)]
+    )
+    timezone = build_config_store(timezone=ZoneInfo("UTC")).timezone
+    context = AgentContext(
+        sections=[StartTimeSection(timezone, now=lambda: next(clock))], urls=UrlAllowlist()
+    )
+    await context.open_session()
+    first = context.messages()
+
+    await context.open_session()
+
+    assert context.messages() == first
+    assert next(clock) == datetime(2026, 11, 3, 10, 40, tzinfo=UTC)
+
+
+async def test_a_turn_needs_an_open_session() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+
+    with pytest.raises(RuntimeError, match="a turn needs an open session"):
+        context.begin_turn(incoming())
 
 
 async def test_the_system_prompt_heads_the_transcript() -> None:
     context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
 
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
 
-    assert context.messages() == (
-        SYSTEM_MESSAGE,
-        USER_MESSAGE,
-        ASSISTANT_MESSAGE,
-    )
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE)
 
 
 async def test_an_empty_prompt_sends_no_system_message() -> None:
     context = AgentContext(sections=(), urls=UrlAllowlist())
 
-    await context.add_message(USER_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (USER_MESSAGE,)
+    assert context.messages() == ()
 
 
-async def test_messages_are_a_snapshot_the_next_append_does_not_touch() -> None:
+async def test_messages_are_a_snapshot_the_next_turn_does_not_touch() -> None:
     context = AgentContext(sections=(), urls=UrlAllowlist())
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
 
     snapshot = context.messages()
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
 
     assert snapshot == (USER_MESSAGE,)
-    assert context.messages() == (
+    assert context.messages() == (USER_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE)
+
+
+async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
+    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
+    await record_turn(context, await streamed(TextDelta(content="hi")))
+    draft = await begin_turn(context, "weather?")
+
+    draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
+    draft.add_tool_result(WEATHER, "sunny")
+
+    assert draft.messages() == (
+        SYSTEM_MESSAGE,
         USER_MESSAGE,
         ASSISTANT_MESSAGE,
+        Message(role="user", content=[Text(content="weather?")]),
+        Message(role="assistant", content=[Text(content="Let me check."), WEATHER]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
     )
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE)
 
 
 async def test_closing_the_session_drops_the_transcript() -> None:
     context = AgentContext(sections=(), urls=UrlAllowlist())
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
 
     await context.close_session()
 
@@ -221,76 +323,81 @@ async def test_closing_the_session_drops_the_transcript() -> None:
 
 async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    tools = (Sleep(),)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], tools=tools, urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        tools=(Sleep(),),
+        urls=UrlAllowlist(),
+        storage=store,
     )
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
 
     closed = await context.close_session()
 
     [metadata] = await store.list_sessions()
     assert closed == ClosedSession(metadata.id, (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE))
+    assert context.session_id is None
 
 
 async def test_closing_an_unstored_session_returns_nothing() -> None:
     context = AgentContext(sections=(), urls=UrlAllowlist())
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
 
     closed = await context.close_session()
 
     assert closed is None
 
 
-async def test_closing_without_an_open_session_returns_nothing(tmp_path: Path) -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=JsonlSessionStore(tmp_path))
+@pytest.mark.parametrize("opened", [False, True])
+async def test_closing_a_session_without_a_turn_returns_nothing(
+    opened: bool, tmp_path: Path
+) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    if opened:
+        await context.open_session()
 
     closed = await context.close_session()
 
     assert closed is None
+    assert await store.list_sessions() == []
 
 
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
     context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
     await context.close_session()
 
-    await context.add_message(ASSISTANT_MESSAGE)
+    await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE, ASSISTANT_MESSAGE)
+    assert context.messages() == (SYSTEM_MESSAGE,)
 
 
 async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
     urls = UrlAllowlist()
     context = AgentContext(sections=(), urls=urls)
 
-    await context.add_message(
-        Message(role="user", content=[Text(content="see https://example.com/page")])
-    )
+    await begin_turn(context, "see https://example.com/page")
 
     assert urls.allows("https://example.com/page") is True
 
 
-@pytest.mark.parametrize(
-    "role",
-    ["system", "developer", "assistant", "tool"],
-)
-async def test_a_url_the_user_did_not_bring_in_stays_unfetchable(role: Role) -> None:
+async def test_a_url_the_model_or_a_tool_wrote_stays_unfetchable() -> None:
     urls = UrlAllowlist()
     context = AgentContext(sections=(), urls=urls)
+    draft = await begin_turn(context)
 
-    await context.add_message(
-        Message(role=role, content=[Text(content="see https://example.com/page")])
-    )
+    draft.add_reply(await streamed(TextDelta(content="see https://example.com/reply"), WEATHER))
+    draft.add_tool_result(WEATHER, "see https://example.com/result")
+    await draft.finish()
 
-    assert urls.allows("https://example.com/page") is False
+    assert urls.allows("https://example.com/reply") is False
+    assert urls.allows("https://example.com/result") is False
 
 
 async def test_closing_the_session_forgets_the_urls_it_allowed() -> None:
     urls = UrlAllowlist()
     context = AgentContext(sections=(), urls=urls)
-    await context.add_message(USER_MESSAGE_WITH_URL)
+    await begin_turn(context, "read https://example.com/page")
 
     await context.close_session()
 
@@ -302,123 +409,119 @@ async def test_the_allowlist_the_tools_hold_survives_the_session_it_was_cleared_
     context = AgentContext(sections=(), urls=urls)
 
     await context.close_session()
-    await context.add_message(USER_MESSAGE_WITH_URL)
+    await begin_turn(context, "read https://example.com/page")
 
     assert urls.allows("https://example.com/page") is True
 
 
-async def test_nothing_is_stored_before_the_first_message(tmp_path: Path) -> None:
+async def test_nothing_is_stored_before_a_turn_finishes(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    draft = await begin_turn(context)
 
-    AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    draft.add_reply(await streamed(TextDelta(content="hi")))
 
     assert await store.list_sessions() == []
+    assert context.session_id is None
 
 
-async def test_the_stored_session_records_the_current_trace_id(tmp_path: Path) -> None:
+async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
+    tmp_path: Path,
+) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
         sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
     )
+    draft = await begin_turn(context)
 
     with trace.get_tracer(__name__).start_as_current_span("turn") as span:
-        await context.add_message(USER_MESSAGE)
+        await draft.finish()
+
     [metadata] = await store.list_sessions()
-
     assert metadata.trace_id == f"{span.get_span_context().trace_id:032x}"
+    assert context.session_id == metadata.id
 
 
-async def test_every_stored_message_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
+async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+    )
     tracer = trace.get_tracer(__name__)
+    reply = await streamed(TextDelta(content="Let me check."), WEATHER)
 
-    with tracer.start_as_current_span("turn") as first:
-        await context.add_message(USER_MESSAGE)
-    with tracer.start_as_current_span("turn") as second:
-        await context.add_message(ASSISTANT_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    with tracer.start_as_current_span("prompt") as prompt:
+        await context.open_session()
+    with tracer.start_as_current_span("inputs") as inputs:
+        draft = context.begin_turn(incoming())
+    with tracer.start_as_current_span("reply") as replied:
+        draft.add_reply(reply)
+    with tracer.start_as_current_span("tool") as tool:
+        draft.add_tool_result(WEATHER, "sunny")
+    await draft.finish()
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
     assert [entry.trace_id for entry in session.message_entries] == [
-        f"{first.get_span_context().trace_id:032x}",
-        f"{second.get_span_context().trace_id:032x}",
-        None,
+        f"{span.get_span_context().trace_id:032x}" for span in (prompt, inputs, replied, tool)
     ]
 
 
-async def test_the_stored_session_is_named_after_the_first_message(tmp_path: Path) -> None:
+async def test_the_stored_session_is_named_after_the_first_input(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
 
     [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-
-    assert session.metadata.name == "hello"
+    assert metadata.name == "hello"
 
 
-async def test_a_long_first_message_is_cut_down_to_a_name(tmp_path: Path) -> None:
+async def test_a_long_first_input_is_cut_down_to_a_name(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
-    await context.add_message(Message(role="user", content=[Text(content="w" * 150)]))
+    await (await begin_turn(context, "w" * 150)).finish()
 
     [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-
-    assert session.metadata.name == "w" * 100 + "..."
+    assert metadata.name == "w" * 100 + "..."
 
 
-async def test_a_given_session_name_replaces_the_first_message(tmp_path: Path) -> None:
+async def test_a_given_session_name_replaces_the_first_input(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    await context.open_session()
 
-    await context.add_message(USER_MESSAGE, session_name="turn off the lights")
-    await context.add_message(ASSISTANT_MESSAGE, session_name="ignored")
-
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-
-    assert session.metadata.name == "turn off the lights"
-
-
-async def test_the_system_prompt_is_stored_before_the_first_message(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
-    )
-
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    await context.begin_turn(incoming("hello", "turn off the lights")).finish()
+    await context.begin_turn(incoming("again", "ignored")).finish()
 
     [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-    assert [entry.message for entry in session.message_entries] == [
-        SYSTEM_MESSAGE,
-        USER_MESSAGE,
-        ASSISTANT_MESSAGE,
-    ]
+    assert metadata.name == "turn off the lights"
 
 
-async def test_the_tool_definitions_are_stored_after_the_system_prompt(tmp_path: Path) -> None:
+async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
+    tmp_path: Path,
+) -> None:
     store = JsonlSessionStore(tmp_path)
     sleep = Sleep()
     context = AgentContext(
         sections=[StaticSection(SYSTEM_PROMPT)], tools=[sleep], urls=UrlAllowlist(), storage=store
     )
 
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
+    await record_turn(context)
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
-    assert [entry.type for entry in session.entries] == ["message", "tools", "message"]
-    assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE]
+    assert [entry.type for entry in session.entries] == [
+        "message",
+        "tools",
+        "message",
+        "message",
+        "message",
+    ]
+    assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE, USER_MESSAGE]
     assert session.tool_specs == (sleep.spec,)
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
 
 
 async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path) -> None:
@@ -427,7 +530,7 @@ async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path
         sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
     )
 
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
@@ -435,50 +538,314 @@ async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path
     assert session.tool_specs == ()
 
 
-async def test_the_usage_of_a_message_reaches_the_store(tmp_path: Path) -> None:
+async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
 
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE, USAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi"), UsageEvent(USAGE)))
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
-
     assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
-        (ASSISTANT_MESSAGE, USAGE),
+        (ASSISTANT_MESSAGE, replace(USAGE, model="fake/model")),
     ]
+
+
+async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -> None:
+    store = RecordingStore(tmp_path)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], tools=[Sleep()], urls=UrlAllowlist(), storage=store
+    )
+
+    await record_turn(context, await streamed(TextDelta(content="hi")))
+    await record_turn(context)
+
+    assert store.batches == [["message", "tools", "message", "message"], ["message"]]
+
+
+async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: Path) -> None:
+    store = FailingOnceStore(tmp_path)
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+    )
+    with pytest.raises(OSError, match="disk full"):
+        await record_turn(context, await streamed(TextDelta(content="hi")))
+
+    await record_turn(context)
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE, USER_MESSAGE]
+    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE, USER_MESSAGE)
+
+
+async def test_every_turn_entry_records_the_time_it_was_added(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    reply = await streamed(TextDelta(content="Let me check."), WEATHER)
+    draft = await begin_turn(context)
+    draft.add_reply(reply)
+    draft.add_tool_result(WEATHER, "sunny")
+    added = datetime.now(UTC)
+
+    await draft.finish()
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [entry.timestamp <= added for entry in session.message_entries] == [True, True, True]
 
 
 async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
 
     await context.close_session()
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context, await streamed(TextDelta(content="hi")))
 
     sessions = [await store.get_session(metadata.id) for metadata in await store.list_sessions()]
-
-    assert [[entry.message for entry in session.message_entries] for session in sessions] == [
+    assert [session.messages for session in sessions] == [
         [USER_MESSAGE],
-        [ASSISTANT_MESSAGE],
+        [USER_MESSAGE, ASSISTANT_MESSAGE],
     ]
 
 
-async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -> None:
+async def test_a_prompt_that_fails_to_render_opens_no_session(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(sections=[FailingOnceSection()], urls=UrlAllowlist(), storage=store)
     with pytest.raises(OSError, match="disk unavailable"):
-        await context.add_message(USER_MESSAGE)
+        await context.open_session()
 
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
 
     [metadata] = await store.list_sessions()
     session = await store.get_session(metadata.id)
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
-    assert [entry.message for entry in session.message_entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
+    assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE]
+
+
+async def test_a_turn_without_a_delivered_mark_keeps_all_its_text() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
+    draft.add_tool_result(WEATHER, "sunny")
+    draft.add_reply(await streamed(TextDelta(content="It is sunny.")))
+
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="Let me check."), WEATHER]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
+        Message(role="assistant", content=[Text(content="It is sunny.")]),
+    )
+
+
+async def test_a_turn_delivered_in_full_changes_nothing() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="Let me check. "), WEATHER))
+    draft.add_tool_result(WEATHER, "sunny")
+    draft.add_reply(await streamed(TextDelta(content="It is sunny.")))
+
+    draft.mark_delivered(len("Let me check. It is sunny."))
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="Let me check. "), WEATHER]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
+        Message(role="assistant", content=[Text(content="It is sunny.")]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("delivered", "kept"),
+    [
+        pytest.param(9, "It is", id="mid-word"),
+        pytest.param(5, "It is", id="end-of-word"),
+        pytest.param(6, "It is", id="after-a-space"),
+        pytest.param(11, "It is", id="punctuation-belongs-to-the-word"),
+    ],
+)
+async def test_a_reply_is_cut_back_to_the_last_full_word_delivered(
+    delivered: int, kept: str
+) -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="It is sunny."), UsageEvent(USAGE)))
+
+    draft.mark_delivered(delivered)
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content=kept)]),
+        CUT_OFF_NOTE,
+    )
+
+
+async def test_a_mark_in_the_trailing_whitespace_of_a_reply_changes_nothing() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="Let me check.\n"), WEATHER))
+    draft.add_tool_result(WEATHER, "sunny")
+
+    draft.mark_delivered(len("Let me check."))
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="Let me check.\n"), WEATHER]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
+    )
+
+
+async def test_tool_results_are_matched_to_the_calls_of_their_own_reply() -> None:
+    call = ToolCall(name="weather", id="0", arguments="{}")
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(call))
+    draft.add_tool_result(call, "sunny")
+    draft.add_reply(await streamed(call))
+
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[call]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="0"),
+        Message(role="assistant", content=[call]),
+        Message(role="tool", content=[Text(content="Interrupted.")], tool_call_id="0"),
+    )
+
+
+async def test_the_delivered_mark_counts_text_over_the_whole_turn() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(
+        await streamed(
+            ThinkingDelta(content="the user wants the weather"),
+            TextDelta(content="Let me check."),
+            WEATHER,
+        )
+    )
+    draft.add_tool_result(WEATHER, "sunny")
+    draft.add_reply(await streamed(TextDelta(content="It is sunny "), TextDelta(content="today.")))
+
+    draft.mark_delivered(len("Let me check.") + len("It is sun"))
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(
+            role="assistant",
+            content=[
+                Thinking(content="the user wants the weather"),
+                Text(content="Let me check."),
+                WEATHER,
+            ],
+        ),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
+        Message(role="assistant", content=[Text(content="It is")]),
+        CUT_OFF_NOTE,
+    )
+
+
+async def test_a_reply_cut_to_nothing_keeps_its_thinking_and_tool_call() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(
+        await streamed(ThinkingDelta(content="hmm"), TextDelta(content="Let me check."), WEATHER)
+    )
+    draft.add_tool_result(WEATHER, "sunny")
+
+    draft.mark_delivered(0)
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Thinking(content="hmm"), WEATHER]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
+        CUT_OFF_NOTE,
+    )
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        pytest.param([TextDelta(content="It is sunny.")], id="undelivered-text"),
+        pytest.param([ThinkingDelta(content="hmm")], id="thinking-only"),
+        pytest.param([], id="empty"),
+    ],
+)
+async def test_a_reply_with_no_text_left_and_no_tool_call_is_dropped_without_a_note(
+    events: list[Event],
+) -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(*events))
+
+    draft.mark_delivered(0)
+    await draft.finish()
+
+    assert context.messages() == (USER_MESSAGE,)
+
+
+async def test_a_tool_call_left_without_a_result_is_answered_as_interrupted() -> None:
+    move = ToolCall(name="move", id="call-2", arguments="{}")
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER, move))
+    draft.add_tool_result(WEATHER, "sunny")
+
+    draft.mark_delivered(len("Let me check."))
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="Let me check."), WEATHER, move]),
+        Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
+        Message(role="tool", content=[Text(content="Interrupted.")], tool_call_id="call-2"),
+    )
+
+
+async def test_a_cut_reply_with_an_unanswered_call_has_its_result_before_the_note() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
+
+    draft.mark_delivered(len("Let me"))
+    await draft.finish()
+
+    assert context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="Let me"), WEATHER]),
+        Message(role="tool", content=[Text(content="Interrupted.")], tool_call_id="call-1"),
+        CUT_OFF_NOTE,
+    )
+
+
+async def test_a_cut_reply_keeps_its_usage(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="It is sunny."), UsageEvent(USAGE)))
+
+    draft.mark_delivered(5)
+    await draft.finish()
+
+    [metadata] = await store.list_sessions()
+    session = await store.get_session(metadata.id)
+    assert [(entry.message, entry.usage) for entry in session.message_entries] == [
+        (USER_MESSAGE, None),
+        (
+            Message(role="assistant", content=[Text(content="It is")]),
+            replace(USAGE, model="fake/model"),
+        ),
+        (CUT_OFF_NOTE, None),
+    ]
 
 
 async def test_the_start_time_is_local() -> None:
@@ -502,12 +869,12 @@ async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() ->
     context = AgentContext(
         sections=[StartTimeSection(timezone, now=lambda: next(clock))], urls=UrlAllowlist()
     )
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
+    await record_turn(context)
+    await record_turn(context)
     first_session = context.messages()
     await context.close_session()
 
-    await context.add_message(USER_MESSAGE)
+    await record_turn(context)
 
     assert (first_session, context.messages()) == (
         (
@@ -522,7 +889,7 @@ async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() ->
                 ],
             ),
             USER_MESSAGE,
-            ASSISTANT_MESSAGE,
+            USER_MESSAGE,
         ),
         (
             Message(

@@ -39,10 +39,10 @@ stateDiagram-v2
     RESPONDING --> IDLE: sleep tool
 ```
 
-`wake()` moves `IDLE` to `LISTENING`. `submit()` cancels a running
-turn and queues the next one, moving to `RESPONDING`. One worker task runs the turns and
-closes the sessions in order. So a new turn starts only after the cancelled one has
-stopped. The `sleep` tool ends
+`wake()` moves `IDLE` to `LISTENING`. `submit()` queues a turn and moves to `RESPONDING`.
+It does not stop a running turn: a sentence that comes during a turn waits for the next
+turn. One worker task runs the turns and closes the sessions in order. So a new turn starts
+only after the turn before it has stopped. The `sleep` tool ends
 the turn with `EndSession`, which closes the session and returns to `IDLE`.
 
 Failures and background jobs leave notices for the model in the `Inbox`. A notice waits
@@ -89,10 +89,12 @@ selects it:
 utterance holds `stt.barge_in_seconds` (default 0.3) of speech; a pause shorter than
 `stt.silence_seconds` does not reset that count. It then calls `Conversation.interrupt()`,
 which cancels the response and returns to `LISTENING`. The recording keeps the whole
-utterance, including its preroll, and is submitted as a fresh turn. If no audio played and
-no tool ran, the transcript keeps no part of the cancelled response, so the new utterance
-follows the previous one. Otherwise, the transcript keeps the answer as far as the model
-streamed it, and a note that the user interrupted it.
+utterance, including its preroll, and is submitted as a fresh turn. The transcript keeps the
+request of the cancelled turn and only the part of the answer that the user heard. Ricky
+calculates that part from the audio that played, and cuts the text back to the last full
+word. When the cut removes text, the transcript gets a note that the user did not hear the
+rest. A tool call that did not run gets the result "Interrupted.". Ricky writes a turn to
+the session store only when the turn ends, so a power cut during a turn loses it.
 
 Ricky does not cancel the speaker echo itself. On the robot, the Reachy SDK enables
 WebRTC echo cancellation in its capture pipeline. The host audio device has none.

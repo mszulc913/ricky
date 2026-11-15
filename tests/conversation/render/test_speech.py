@@ -9,14 +9,21 @@ from opentelemetry.trace import StatusCode
 
 from ricky.config import TtsConfig
 from ricky.conversation.render import TurnOutput
-from ricky.conversation.render.speech import _LOOKAHEAD_SECONDS, SpeechRenderer, _SentenceBuffer
-from ricky.llm.types import TextDelta, ToolCall, TurnProgress
-from ricky.robot import PCM, Activity
+from ricky.conversation.render.speech import (
+    _CHARACTERS_PER_SECOND,
+    _LOOKAHEAD_SECONDS,
+    SpeechRenderer,
+    _Chunk,
+    _SentenceBuffer,
+)
+from ricky.llm.types import TextDelta, ToolCall
+from ricky.robot import PCM, Activity, Audio
 from tests.fakes import SAMPLE_RATE, FakeAudioDevice, FakeMotionDevice, FakeTextToSpeech
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
     gated_stream,
+    ignore_delivery,
     spans_named,
     stream,
     until,
@@ -81,7 +88,32 @@ def speech_renderer(tts: FakeTextToSpeech, audio: FakeAudioDevice) -> SpeechRend
 
 def sentences(text: str) -> list[str]:
     buffer = _SentenceBuffer()
-    return list(buffer.feed(text))
+    return [chunk.text for chunk in buffer.feed(text)]
+
+
+# Queues each push behind the audio still playing, as the real speakers do, from time zero.
+class QueuedAudioDevice(FakeAudioDevice):
+    def __init__(self) -> None:
+        super().__init__()
+        self._queued_until_ns = 0
+
+    def _play(self, audio: Audio) -> int:
+        super()._play(audio)
+        started = self._queued_until_ns
+        self._queued_until_ns += round(audio.duration * 1e9)
+        return started
+
+
+def renderer_stopped_at(
+    tts: FakeTextToSpeech, audio: FakeAudioDevice, stopped_at: float, config: TtsConfig
+) -> SpeechRenderer:
+    return SpeechRenderer(
+        tts,
+        audio,
+        build_config_store(tts=config).tts,
+        FakeMotionDevice(),
+        now_ns=lambda: round(stopped_at * 1e9),
+    )
 
 
 @pytest.mark.parametrize(
@@ -100,7 +132,7 @@ async def test_the_volume_boost_scales_and_limits_the_spoken_pcm(
     config_store = build_config_store(tts=TtsConfig(chunking="sentence", volume_boost=boost))
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
-    await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress()))
+    await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery))
 
     [played] = audio.played
     assert played == pytest.approx(np.full(len(FIRST), amplitude), abs=1e-4)
@@ -113,7 +145,7 @@ async def test_a_loud_request_does_not_quiet_the_next_one() -> None:
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(
-        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
     )
 
     assert np.concatenate(audio.played) == pytest.approx(
@@ -126,9 +158,9 @@ async def test_an_applied_edit_reaches_a_running_renderer() -> None:
     config_store = build_config_store(tts=TtsConfig(chunking="sentence", volume_boost=1.0))
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
-    await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress()))
+    await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery))
     config_store.apply({"tts.volume_boost": 2.0, "tts.speed": 2.0})
-    await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress()))
+    await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery))
 
     before, *after = audio.played
     assert np.array_equal(before, np.full(len(FIRST) * 512, 0.1, dtype=np.float32))
@@ -139,7 +171,7 @@ async def test_speaks_each_sentence_as_it_completes() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=1), FakeAudioDevice()
 
     await speech_renderer(tts, audio).render(
-        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
     )
 
     assert tts.synthesized == [FIRST, SECOND]
@@ -157,7 +189,7 @@ async def test_message_chunking_speaks_all_text_up_to_a_tool_call_in_one_request
         TextDelta(content=FIRST),
     ]
 
-    await renderer.render(TurnOutput(stream(events), TurnProgress()))
+    await renderer.render(TurnOutput(stream(events), ignore_delivery))
 
     assert tts.synthesized == [f"{FIRST} {SECOND}", FIRST]
     assert [len(pcm) for pcm in audio.played] == [len(FIRST) + 1 + len(SECOND), len(FIRST)]
@@ -174,7 +206,7 @@ async def test_streamed_audio_is_played_block_by_block_with_one_pause_per_reques
         TextDelta(content=SECOND),
     ]
 
-    await renderer.render(TurnOutput(stream(events), TurnProgress()))
+    await renderer.render(TurnOutput(stream(events), ignore_delivery))
 
     pause = round(0.25 * SAMPLE_RATE)
     half = len(FIRST) * 640
@@ -193,7 +225,7 @@ async def test_a_stretched_stream_keeps_its_level_and_its_pause() -> None:
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(
-        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
     )
 
     first = round(len(FIRST) * 1280 / 1.5)
@@ -221,7 +253,7 @@ async def test_a_pause_of_silence_separates_sentences(speed: float, pause_second
     renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
 
     await renderer.render(
-        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
     )
 
     played = np.concatenate(audio.played)
@@ -240,7 +272,7 @@ async def test_speaking_starts_with_the_first_played_sentence_and_ends_with_the_
     renderer = SpeechRenderer(FakeTextToSpeech(), audio, config_store.tts, motion)
 
     await renderer.render(
-        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
     )
 
     assert motion.changes_by_playback == [
@@ -270,40 +302,127 @@ async def test_a_failed_synthesis_stops_speaking_only_once_it_started(
 
     with pytest.raises(RuntimeError, match="tts is down"):
         await renderer.render(
-            TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+            TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
         )
 
     assert motion.changes_by_playback == changes
 
 
-async def test_the_turn_is_delivered_once_its_audio_plays() -> None:
-    progress = TurnProgress()
+async def test_a_turn_spoken_to_the_end_marks_every_character_it_got_delivered() -> None:
+    marks: list[int] = []
+    text = f"{FIRST} {SECOND} "
 
     await speech_renderer(FakeTextToSpeech(), FakeAudioDevice()).render(
-        TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), progress)
+        TurnOutput(stream([TextDelta(content=text)]), marks.append)
     )
 
-    assert progress == TurnProgress(delivered=True)
+    assert marks == [len(text)]
+
+
+@pytest.mark.parametrize(
+    ("stopped_at", "pause_seconds", "delivered"),
+    [
+        pytest.param(0.0, 0.0, 0, id="before-any-speech"),
+        pytest.param(1.45, 0.0, 14, id="while-the-first-sentence-plays"),
+        pytest.param(2.9, 0.5, len(FIRST), id="during-the-pause"),
+        pytest.param(3.55, 0.5, len(FIRST) + 1 + 3, id="while-the-second-sentence-plays"),
+        pytest.param(10.0, 0.0, len(FIRST) + 1 + len(SECOND), id="after-both-sentences"),
+    ],
+)
+async def test_a_barge_in_marks_the_played_share_of_the_speech_delivered(
+    stopped_at: float, pause_seconds: float, delivered: int
+) -> None:
+    # 0.1 s a character: 2.7 s for each sentence
+    tts, audio = FakeTextToSpeech(samples_per_char=1600), QueuedAudioDevice()
+    config = TtsConfig(chunking="sentence", pause_seconds=pause_seconds)
+    renderer = renderer_stopped_at(tts, audio, stopped_at, config)
+    marks: list[int] = []
+    events = [TextDelta(content=f"{FIRST} {SECOND} ")]
+
+    task = asyncio.create_task(
+        renderer.render(TurnOutput(gated_stream(events, asyncio.Event()), marks.append))
+    )
+    await until(lambda: len(audio.played) == 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert marks == [delivered]
+
+
+@pytest.mark.parametrize("speed", [1.0, 2.0])
+async def test_a_barge_in_during_synthesis_estimates_the_speech_delivered(speed: float) -> None:
+    tts, audio = GatedTextToSpeech(asyncio.Event()), QueuedAudioDevice()
+    config = TtsConfig(chunking="message", speed=speed)
+    renderer = renderer_stopped_at(tts, audio, 0.25, config)
+    marks: list[int] = []
+
+    task = asyncio.create_task(
+        renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), marks.append))
+    )
+    await until(lambda: len(audio.played) == 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert marks == [int(0.25 * _CHARACTERS_PER_SECOND * speed)]
+
+
+async def test_a_barge_in_after_a_stalled_synthesis_counts_only_the_audio_it_made() -> None:
+    tts, audio = GatedTextToSpeech(asyncio.Event()), QueuedAudioDevice()
+    renderer = renderer_stopped_at(tts, audio, 3.0, TtsConfig(chunking="message"))
+    marks: list[int] = []
+
+    task = asyncio.create_task(
+        renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), marks.append))
+    )
+    await until(lambda: len(audio.played) == 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert marks == [int(1.0 * _CHARACTERS_PER_SECOND)]
+
+
+async def test_a_barge_in_counts_the_speech_delivered_across_a_tool_call() -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=1600), QueuedAudioDevice()
+    audio.backlog = 1.0
+    renderer = renderer_stopped_at(tts, audio, 3.15, TtsConfig(chunking="message"))
+    marks: list[int] = []
+    events = [
+        TextDelta(content=FIRST),
+        ToolCall(name="move", id="1", arguments="{}"),
+        TextDelta(content=SECOND),
+    ]
+
+    task = asyncio.create_task(renderer.render(TurnOutput(stream(events), marks.append)))
+    await until(lambda: len(audio.played) == 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert marks == [len(FIRST) + 4]
 
 
 @pytest.mark.parametrize(
     ("tts", "delivered"),
     [
-        pytest.param(FailingTextToSpeech(), False, id="before-any-audio"),
-        pytest.param(SecondSentenceFailingTextToSpeech(), True, id="after-some-audio"),
+        pytest.param(FailingTextToSpeech(), 0, id="before-any-audio"),
+        pytest.param(SecondSentenceFailingTextToSpeech(), len(FIRST), id="after-some-audio"),
     ],
 )
-async def test_a_failed_synthesis_leaves_the_turn_delivered_only_if_audio_played(
-    tts: FakeTextToSpeech, delivered: bool
+async def test_a_failed_synthesis_marks_the_speech_played_before_it_as_delivered(
+    tts: FakeTextToSpeech, delivered: int
 ) -> None:
-    progress = TurnProgress()
+    renderer = renderer_stopped_at(tts, QueuedAudioDevice(), 1.0, TtsConfig(chunking="sentence"))
+    marks: list[int] = []
 
     with pytest.raises(RuntimeError, match="tts is down"):
-        await speech_renderer(tts, FakeAudioDevice()).render(
-            TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), progress)
+        await renderer.render(
+            TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), marks.append)
         )
 
-    assert progress == TurnProgress(delivered=delivered)
+    assert marks == [delivered]
 
 
 async def test_a_synthesis_failing_mid_stream_stops_the_audio_it_started(
@@ -315,7 +434,7 @@ async def test_a_synthesis_failing_mid_stream_stops_the_audio_it_started(
     renderer = SpeechRenderer(MidStreamFailingTextToSpeech(), audio, config_store.tts, motion)
 
     with pytest.raises(RuntimeError, match="tts is down"):
-        await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress()))
+        await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery))
 
     [speak] = spans_named(otel, "speech speak")
     attributes = dict(speak.attributes or {})
@@ -340,7 +459,7 @@ async def test_a_barge_in_mid_stream_closes_the_synthesis_and_silences_the_speak
     renderer = SpeechRenderer(tts, audio, config_store.tts, motion)
 
     task = asyncio.create_task(
-        renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress()))
+        renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery))
     )
     await until(lambda: len(audio.played) == 1)
     task.cancel()
@@ -367,7 +486,7 @@ async def test_cancellation_stops_speaking() -> None:
     events = [TextDelta(content=f"{FIRST} ")]
 
     task = asyncio.create_task(
-        renderer.render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        renderer.render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: len(audio.played) == 1)
     task.cancel()
@@ -386,7 +505,7 @@ async def test_speaks_before_the_model_has_finished() -> None:
     events = [TextDelta(content=f"{FIRST} ")]
 
     task = asyncio.create_task(
-        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: tts.synthesized == [FIRST])
 
@@ -398,7 +517,7 @@ async def test_sentences_split_across_deltas_are_reassembled() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
     deltas = [TextDelta(content=chunk) for chunk in ("The first sen", "tence is he", "re. ")]
 
-    await speech_renderer(tts, audio).render(TurnOutput(stream(deltas), TurnProgress()))
+    await speech_renderer(tts, audio).render(TurnOutput(stream(deltas), ignore_delivery))
 
     assert tts.synthesized == [FIRST]
 
@@ -407,7 +526,7 @@ async def test_the_tail_is_spoken_when_the_stream_ends() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
 
     await speech_renderer(tts, audio).render(
-        TurnOutput(stream([TextDelta(content="No terminator here")]), TurnProgress())
+        TurnOutput(stream([TextDelta(content="No terminator here")]), ignore_delivery)
     )
 
     assert tts.synthesized == ["No terminator here"]
@@ -421,7 +540,7 @@ async def test_the_answer_before_a_tool_call_is_spoken_on_its_own() -> None:
         TextDelta(content=SECOND),
     ]
 
-    await speech_renderer(tts, audio).render(TurnOutput(stream(events), TurnProgress()))
+    await speech_renderer(tts, audio).render(TurnOutput(stream(events), ignore_delivery))
 
     assert tts.synthesized == [FIRST, SECOND]
 
@@ -432,7 +551,7 @@ async def test_the_answer_before_a_tool_call_is_spoken_while_the_tool_runs() -> 
     events = [TextDelta(content=FIRST), ToolCall(name="move", id="1", arguments="{}")]
 
     task = asyncio.create_task(
-        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: tts.synthesized == [FIRST])
 
@@ -443,20 +562,20 @@ async def test_the_answer_before_a_tool_call_is_spoken_while_the_tool_runs() -> 
 async def test_non_text_events_are_ignored() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
     events = [ToolCall(name="move", id="1", arguments="{}")]
-    progress = TurnProgress()
+    marks: list[int] = []
 
-    await speech_renderer(tts, audio).render(TurnOutput(stream(events), progress))
+    await speech_renderer(tts, audio).render(TurnOutput(stream(events), marks.append))
 
     assert tts.synthesized == []
     assert audio.played == []
-    assert progress == TurnProgress(delivered=False)
+    assert marks == [0]
 
 
 async def test_playback_is_awaited_before_returning() -> None:
     tts, audio = FakeTextToSpeech(), FakeAudioDevice()
 
     await speech_renderer(tts, audio).render(
-        TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress())
+        TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery)
     )
 
     assert audio.waited == [_LOOKAHEAD_SECONDS, 0.0]
@@ -468,7 +587,7 @@ async def test_cancellation_silences_the_speaker() -> None:
     events = [TextDelta(content=f"{FIRST} ")]
 
     task = asyncio.create_task(
-        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: tts.synthesized == [FIRST])
     task.cancel()
@@ -486,7 +605,7 @@ async def test_synthesis_stays_within_the_lookahead_of_the_speaker() -> None:
     events = [TextDelta(content=f"{FIRST} {SECOND} ")]
 
     task = asyncio.create_task(
-        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: audio.waited == [_LOOKAHEAD_SECONDS])
 
@@ -507,7 +626,7 @@ async def test_a_barge_in_while_the_speaker_is_behind_wastes_no_synthesis() -> N
     events = [TextDelta(content=f"{FIRST} {SECOND} ")]
 
     task = asyncio.create_task(
-        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        speech_renderer(tts, audio).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: audio.waited == [_LOOKAHEAD_SECONDS])
     task.cancel()
@@ -540,7 +659,7 @@ async def test_each_request_is_traced_inside_the_turn(
     before = time.time_ns()
     with trace.get_tracer(__name__).start_as_current_span("turn") as turn:
         await renderer.render(
-            TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), TurnProgress())
+            TurnOutput(stream([TextDelta(content=f"{FIRST} {SECOND}")]), ignore_delivery)
         )
     after = time.time_ns()
 
@@ -571,7 +690,7 @@ async def test_a_failed_synthesis_fails_the_speak_span(otel: RecordedTelemetry) 
     renderer = speech_renderer(FailingTextToSpeech(), FakeAudioDevice())
 
     with pytest.raises(RuntimeError, match="tts is down"):
-        await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), TurnProgress()))
+        await renderer.render(TurnOutput(stream([TextDelta(content=FIRST)]), ignore_delivery))
 
     [speak] = spans_named(otel, "speech speak")
     assert dict(speak.attributes or {}) == {"ricky.speech.characters": len(FIRST)}
@@ -628,7 +747,7 @@ def test_sentence_buffer_looks_past_a_whitespace_only_boundary() -> None:
 
     spoken = list(buffer.feed(f"{' ' * 12}\nHello there. Next one is here. "))
 
-    assert spoken == ["Hello there.", "Next one is here."]
+    assert spoken == [_Chunk("Hello there.", 13), _Chunk("Next one is here.", 26)]
 
 
 def test_sentence_buffer_holds_unpunctuated_text_until_drained() -> None:
@@ -639,4 +758,4 @@ def test_sentence_buffer_holds_unpunctuated_text_until_drained() -> None:
     drained = [buffer.drain(), buffer.drain()]
 
     assert spoken == []
-    assert drained == [text, ""]
+    assert drained == [_Chunk(text, 0), None]

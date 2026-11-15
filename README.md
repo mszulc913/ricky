@@ -31,12 +31,13 @@ Use headphones for this one: unlike the robot, a laptop offers no echo
 cancellation, so open speakers let ricky hear its own voice, interrupt itself and
 answer what it just said.
 
-You can also run it in the text mode, typing instead of speaking (a line is a turn, and
-typing while ricky answers interrupts it, the way speaking over it would):
+You can also run it in the text mode, typing instead of speaking (a line is a turn):
 
 ```bash
 uv run ricky local --text
 ```
+
+In this mode ricky does not speak. It writes each answer to the log, in a `completion text` line.
 
 ## Configuration
 

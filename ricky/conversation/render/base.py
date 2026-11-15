@@ -1,10 +1,10 @@
 import asyncio
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterable, AsyncIterator, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from typing import ClassVar, override
 
 from ricky.failures import Failures, RendererFailed
-from ricky.llm.types import TurnEvent, TurnProgress
+from ricky.llm.types import TurnEvent
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -14,9 +14,11 @@ _QUEUE_SIZE = 128
 
 
 class TurnOutput:
-    def __init__(self, events: AsyncIterable[TurnEvent], progress: TurnProgress) -> None:
+    def __init__(
+        self, events: AsyncIterable[TurnEvent], mark_delivered: Callable[[int], None]
+    ) -> None:
         self._events = events
-        self.progress = progress
+        self.mark_delivered = mark_delivered
 
     def __aiter__(self) -> AsyncIterator[TurnEvent]:
         return aiter(self._events)
@@ -51,7 +53,7 @@ class BroadcastRenderer(Renderer):
                 tg.create_task(
                     _render(
                         renderer,
-                        TurnOutput(_stream(queue), turn.progress),
+                        TurnOutput(_stream(queue), turn.mark_delivered),
                         queue,
                         self._failures,
                     )

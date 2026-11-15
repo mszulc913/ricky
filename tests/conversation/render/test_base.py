@@ -7,9 +7,9 @@ from structlog.testing import capture_logs
 
 from ricky.conversation.render import BroadcastRenderer, Renderer, TurnOutput
 from ricky.failures import RendererFailed
-from ricky.llm.types import TextDelta, TurnEvent, TurnProgress
+from ricky.llm.types import TextDelta, TurnEvent
 from tests.fakes import FakeFailures
-from tests.helpers import logged_errors, stream, until
+from tests.helpers import ignore_delivery, logged_errors, stream, until
 
 DELTAS = [TextDelta(content="one"), TextDelta(content="two"), TextDelta(content="three")]
 
@@ -46,8 +46,11 @@ class BlockingRenderer(Renderer):
 class DeliveringRenderer(Renderer):
     @override
     async def render(self, turn: TurnOutput) -> None:
-        async for _event in turn:
-            turn.progress.delivered = True
+        delivered = 0
+        async for event in turn:
+            if isinstance(event, TextDelta):
+                delivered += len(event.content)
+        turn.mark_delivered(delivered - 1)
 
 
 class FailingRenderer(Renderer):
@@ -71,7 +74,7 @@ async def test_every_renderer_sees_every_event_and_is_closed() -> None:
 
     with capture_logs() as logs:
         await BroadcastRenderer([first, second], FakeFailures()).render(
-            TurnOutput(stream(DELTAS), TurnProgress())
+            TurnOutput(stream(DELTAS), ignore_delivery)
         )
 
     assert first.seen == DELTAS
@@ -85,7 +88,7 @@ async def test_a_slow_renderer_does_not_hold_up_a_fast_one() -> None:
     slow, fast = BlockingRenderer(release), RecordingRenderer()
 
     renderer = BroadcastRenderer([slow, fast], FakeFailures())
-    task = asyncio.create_task(renderer.render(TurnOutput(stream(DELTAS), TurnProgress())))
+    task = asyncio.create_task(renderer.render(TurnOutput(stream(DELTAS), ignore_delivery)))
     await until(lambda: fast.closed)
 
     assert fast.seen == DELTAS
@@ -100,7 +103,7 @@ async def test_events_still_queued_when_the_stream_ends_are_rendered() -> None:
     slow = BlockingRenderer(release)
 
     renderer = BroadcastRenderer([slow], FakeFailures())
-    task = asyncio.create_task(renderer.render(TurnOutput(stream(DELTAS), TurnProgress())))
+    task = asyncio.create_task(renderer.render(TurnOutput(stream(DELTAS), ignore_delivery)))
     await until(lambda: slow.seen == DELTAS[:1])
     release.set()
     await task
@@ -113,7 +116,7 @@ async def test_cancelling_drops_events_not_yet_rendered() -> None:
     slow = BlockingRenderer(release)
 
     renderer = BroadcastRenderer([slow], FakeFailures())
-    task = asyncio.create_task(renderer.render(TurnOutput(stream(DELTAS), TurnProgress())))
+    task = asyncio.create_task(renderer.render(TurnOutput(stream(DELTAS), ignore_delivery)))
     await until(lambda: slow.seen == DELTAS[:1])
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -127,7 +130,7 @@ async def test_a_failing_renderer_does_not_silence_the_others() -> None:
     survivor = RecordingRenderer()
 
     await BroadcastRenderer([FailingRenderer(), survivor], FakeFailures()).render(
-        TurnOutput(stream(DELTAS), TurnProgress())
+        TurnOutput(stream(DELTAS), ignore_delivery)
     )
 
     assert survivor.seen == DELTAS
@@ -139,7 +142,7 @@ async def test_a_failing_renderer_logs_an_error_and_reports_its_surface() -> Non
 
     with capture_logs() as logs:
         await BroadcastRenderer([FailingRenderer()], failures).render(
-            TurnOutput(stream(DELTAS), TurnProgress())
+            TurnOutput(stream(DELTAS), ignore_delivery)
         )
 
     assert logs == [
@@ -160,7 +163,7 @@ async def test_a_failing_source_still_propagates() -> None:
 
     with pytest.raises(ExceptionGroup):
         await BroadcastRenderer([RecordingRenderer()], FakeFailures()).render(
-            TurnOutput(exploding(), TurnProgress())
+            TurnOutput(exploding(), ignore_delivery)
         )
 
 
@@ -168,14 +171,14 @@ async def test_a_renderer_that_stops_consuming_does_not_hang_the_group() -> None
     # the broadcast would block on a full queue forever if nobody closed it
     renderer = BroadcastRenderer([HalfHeartedRenderer()], FakeFailures(), queue_size=1)
 
-    await asyncio.wait_for(renderer.render(TurnOutput(stream(DELTAS), TurnProgress())), timeout=1)
+    await asyncio.wait_for(renderer.render(TurnOutput(stream(DELTAS), ignore_delivery)), timeout=1)
 
 
-async def test_a_renderer_marks_the_broadcast_turn_delivered() -> None:
-    progress = TurnProgress()
+async def test_a_renderer_marks_the_delivery_of_the_broadcast_turn() -> None:
+    marks: list[int] = []
 
     await BroadcastRenderer([RecordingRenderer(), DeliveringRenderer()], FakeFailures()).render(
-        TurnOutput(stream(DELTAS), progress)
+        TurnOutput(stream(DELTAS), marks.append)
     )
 
-    assert progress == TurnProgress(delivered=True)
+    assert marks == [len("onetwothree") - 1]

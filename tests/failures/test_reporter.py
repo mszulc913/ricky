@@ -17,6 +17,7 @@ from ricky.failures import (
     ResponseTeardownFailed,
     SessionCloseFailed,
     TranscriptionFailed,
+    TurnSaveFailed,
     TurnTimedOut,
     WakeVerificationFailed,
 )
@@ -103,6 +104,7 @@ async def test_a_reported_failure_sounds_the_error_and_leaves_its_notice(
     [
         WakeVerificationFailed(),
         ResponseTeardownFailed(),
+        TurnSaveFailed(),
         SessionCloseFailed(),
     ],
 )

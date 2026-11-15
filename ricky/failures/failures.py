@@ -43,6 +43,11 @@ class ResponseTeardownFailed:
 
 
 @dataclass(frozen=True)
+class TurnSaveFailed:
+    pass
+
+
+@dataclass(frozen=True)
 class SessionCloseFailed:
     pass
 
@@ -56,6 +61,7 @@ type Failure = (
     | ResponseFailed
     | TurnTimedOut
     | ResponseTeardownFailed
+    | TurnSaveFailed
     | SessionCloseFailed
 )
 
@@ -80,7 +86,12 @@ def notice_for(failure: Failure) -> str | None:
             return f"Your last response failed: {reason}"
         case TurnTimedOut(seconds=seconds):
             return f"Your last response took longer than {seconds:g} seconds and was stopped."
-        case WakeVerificationFailed() | ResponseTeardownFailed() | SessionCloseFailed():
+        case (
+            WakeVerificationFailed()
+            | ResponseTeardownFailed()
+            | TurnSaveFailed()
+            | SessionCloseFailed()
+        ):
             return None
         case _:
             assert_never(failure)

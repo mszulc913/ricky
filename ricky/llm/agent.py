@@ -1,25 +1,20 @@
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
 from ricky.config import ConfigView, LlmConfig
 from ricky.llm.completion import Completion, Reasoning, Request
-from ricky.llm.context import AgentContext
+from ricky.llm.context import Draft
 from ricky.llm.tools import Tool, ToolResult
 from ricky.llm.types import (
     Effect,
     EndSession,
-    IncomingMessage,
-    Message,
     StayQuiet,
-    Text,
     ToolCall,
     TurnEvent,
-    TurnProgress,
-    Usage,
 )
 from ricky.logging import get_logger
 from ricky.tracing import EXECUTE_TOOL
@@ -27,64 +22,42 @@ from ricky.tracing import EXECUTE_TOOL
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
 
-_INTERRUPTED_NOTE = "<system>The user interrupted you here; you did not finish speaking.</system>"
-_INTERRUPTED_TOOL_RESULT = "Interrupted by the user."
-
 
 class Agent:
     def __init__(
         self,
         completion: Completion,
-        context: AgentContext,
+        tools: Sequence[Tool],
         config: ConfigView[LlmConfig],
     ) -> None:
         self._completion = completion
-        self._context = context
-        self._tools = {tool.name: tool for tool in context.tools}
+        self._tools = tuple(tools)
+        self._tools_by_name = {tool.name: tool for tool in tools}
         self._config = config
 
-    async def run(self, incoming: IncomingMessage) -> Message:
-        pending = [incoming]
-        async for _event in self.turn(lambda: pending.pop() if pending else None, TurnProgress()):
-            pass
-        return next(
-            message for message in reversed(self._context.messages()) if message.role == "assistant"
-        )
-
-    async def turn(
-        self, drain: Callable[[], IncomingMessage | None], progress: TurnProgress
-    ) -> AsyncGenerator[TurnEvent]:
+    async def turn(self, draft: Draft) -> AsyncGenerator[TurnEvent]:
         for remaining in reversed(range(self._config.read().max_iterations)):
-            incoming = drain()
-            if incoming is not None:
-                await self._context.add_message(
-                    incoming.message, session_name=incoming.session_name
-                )
             request = Request(
-                self._context.messages(),
-                tools=self._context.tools,
+                draft.messages(),
+                tools=self._tools,
                 tool_choice="auto" if remaining else "none",
                 reasoning=Reasoning(effort=self._config.read().reasoning_effort),
             )
             async with self._completion.stream(request) as stream:
-                try:
-                    async for event in stream:
-                        yield event
-                # CancelledError when this generator was the one awaiting
-                # GeneratorExit when it was parked on a yield and the consumer closed it.
-                except (asyncio.CancelledError, GeneratorExit):
-                    if progress.committed:
-                        await self._record_partial(stream.message, stream.usage)
-                    raise
-
-            await self._context.add_message(stream.message, stream.usage)
+                draft.add_reply(stream)
+                async for event in stream:
+                    yield event
 
             tool_calls = [block for block in stream.message.content if isinstance(block, ToolCall)]
             if not tool_calls:
                 return
 
-            effects = await self._call_tools(tool_calls)
-            progress.ran_tools = True
+            effects: list[Effect] = []
+            # TODO: parallelize
+            for tool_call in tool_calls:
+                result = await self._run_tool(tool_call)
+                draft.add_tool_result(tool_call, result.result)
+                effects.extend(result.effects)
             for effect in effects:
                 yield effect
             if any(isinstance(effect, EndSession) for effect in effects):
@@ -94,36 +67,8 @@ class Agent:
             if len(quiet) == len(tool_calls):
                 return
 
-    async def note_interruption(self) -> None:
-        await self._context.add_message(
-            Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
-        )
-
-    async def _record_partial(self, message: Message, usage: Usage | None) -> None:
-        await self._context.add_message(message, usage)
-        for block in message.content:
-            if isinstance(block, ToolCall):
-                await self._context.add_message(_tool_message(block, _INTERRUPTED_TOOL_RESULT))
-
-    async def _call_tools(self, tool_calls: Sequence[ToolCall]) -> list[Effect]:
-        effects = []
-        unanswered = list(tool_calls)
-        try:
-            # TODO: parallelize
-            for tool_call in tool_calls:
-                result = await self._run_tool(tool_call)
-                unanswered.remove(tool_call)
-                await self._context.add_message(_tool_message(tool_call, result.result))
-                effects.extend(result.effects)
-        # An assistant tool call left without a result is a transcript no provider
-        # accepts, so an interrupted call is still answered.
-        finally:
-            for tool_call in unanswered:
-                await self._context.add_message(_tool_message(tool_call, _INTERRUPTED_TOOL_RESULT))
-        return effects
-
     async def _run_tool(self, tool_call: ToolCall) -> ToolResult:
-        tool = self._tools.get(tool_call.name)
+        tool = self._tools_by_name.get(tool_call.name)
         attributes = _tool_attributes(tool_call, tool)
         with tracer.start_as_current_span(
             f"{EXECUTE_TOOL} {tool_call.name}", attributes=attributes
@@ -168,7 +113,3 @@ def _tool_attributes(tool_call: ToolCall, tool: Tool | None) -> dict[str, str]:
     if tool is not None:
         attributes["gen_ai.tool.description"] = tool.description
     return attributes
-
-
-def _tool_message(tool_call: ToolCall, result: str) -> Message:
-    return Message(role="tool", content=[Text(content=result)], tool_call_id=tool_call.id)

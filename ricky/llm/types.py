@@ -117,15 +117,5 @@ Event = Delta | ToolCall | UsageEvent
 TurnEvent = Delta | ToolCall | Effect
 
 
-@dataclass
-class TurnProgress:
-    delivered: bool = False
-    ran_tools: bool = False
-
-    @property
-    def committed(self) -> bool:
-        return self.delivered or self.ran_tools
-
-
 ToolChoice = Literal["auto", "none"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
