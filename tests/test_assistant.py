@@ -12,7 +12,14 @@ import pytest
 from structlog.testing import capture_logs
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import AlertsConfig, Config, ConfigError, TtsConfig, open_config_store
+from ricky.config import (
+    AlertsConfig,
+    Config,
+    ConfigError,
+    ConfigStore,
+    TtsConfig,
+    open_config_store,
+)
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
 from ricky.integrations.web.fetch import Page
@@ -56,6 +63,12 @@ from tests.helpers import TIMEZONE, build_config_store, stream, write_summarized
 RUN_TIMEOUT = 0.2
 SPEECH_FRAMES = 5
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+LANGUAGE_SECTION = (
+    "<language>\n"
+    "Respond in English. When you change the `language` setting, respond in the new "
+    "language from then on.\n"
+    "</language>"
+)
 
 
 def start_time_line(clock: str = "13:00") -> str:
@@ -82,7 +95,8 @@ async def system_message(clock: str = "13:00") -> Message:
         role="system",
         content=[
             Text(
-                content=f"{SYSTEM_PROMPT}\n\n{DEFAULT_PERSONA}\n\n{MEMORY_GUIDE}\n\n"
+                content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                f"{MEMORY_GUIDE}\n\n"
                 f"{await memory_sections()}\n\n{start_time_line(clock)}"
             )
         ],
@@ -94,6 +108,7 @@ class Harness:
     assistant: Assistant
     completion: FakeCompletion
     motion: FakeMotionDevice
+    config_store: ConfigStore
 
 
 @dataclass
@@ -140,7 +155,7 @@ def build(
         failures=FakeFailures(),
         now=lambda: NOW,
     )
-    return SpokenHarness(assistant, completion, motion, audio, stt, fake_tts)
+    return SpokenHarness(assistant, completion, motion, config_store, audio, stt, fake_tts)
 
 
 def build_typed(
@@ -155,11 +170,12 @@ def build_typed(
 ) -> Harness:
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
+    config_store = build_config_store(
+        tts=tts if tts is not None else TtsConfig(emotion_tags=()),
+        timezone=timezone if timezone is not None else TIMEZONE.read(),
+    )
     assistant = build_assistant(
-        config_store=build_config_store(
-            tts=tts if tts is not None else TtsConfig(emotion_tags=()),
-            timezone=timezone if timezone is not None else TIMEZONE.read(),
-        ),
+        config_store=config_store,
         completion=completion,
         fetch=fetch or FakePageFetcher(),
         motion=motion,
@@ -171,7 +187,7 @@ def build_typed(
         failures=FakeFailures(),
         now=lambda: NOW,
     )
-    return Harness(assistant, completion, motion)
+    return Harness(assistant, completion, motion, config_store)
 
 
 # A closed session is also summarized in the background.
@@ -404,7 +420,8 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{emotion}\n\n{DEFAULT_PERSONA}\n\n"
+                        content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
+                        f"{emotion}\n\n{DEFAULT_PERSONA}\n\n"
                         f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
@@ -473,7 +490,8 @@ async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.\n\n"
+                        content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
+                        "Be warm and a little dry.\n\n"
                         f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
@@ -484,6 +502,35 @@ async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system
     assert "<content>\nMarcin lives in Warsaw.\n</content>" in sections
     assert "[1] 2026-10-07: Ask about the interview.\n</notes>" in sections
     assert "- shopping-list (updated 2026-10-07)\n  milk\n</topics>" in sections
+
+
+async def test_a_language_change_reaches_the_system_prompt_of_the_next_conversation() -> None:
+    sections = await memory_sections()
+    harness = build_typed([[TextDelta(content="cześć.")]], lines=["hej\n"])
+    polish = (
+        "<language>\n"
+        "Respond in Polish. When you change the `language` setting, respond in the new "
+        "language from then on.\n"
+        "</language>"
+    )
+
+    harness.config_store.apply({"language": "pl"})
+    await run(harness.assistant)
+
+    assert [request.messages for request in agent_requests(harness.completion)] == [
+        (
+            Message(
+                role="system",
+                content=[
+                    Text(
+                        content=f"{SYSTEM_PROMPT}\n\n{polish}\n\n{DEFAULT_PERSONA}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
+                    )
+                ],
+            ),
+            Message(role="user", content=[Text(content="hej")]),
+        ),
+    ]
 
 
 async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
@@ -513,7 +560,8 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{DEFAULT_PERSONA}\n\n{MEMORY_GUIDE}\n\n"
+                        content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                        f"{MEMORY_GUIDE}\n\n"
                         f"{sections}\n\n{expected_history}\n\n{start_time_line()}"
                     )
                 ],

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 import aiohttp
 from pydantic import BaseModel, JsonValue, ValidationError
 
+from ricky.config import ConfigView, Language
 from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
 from ricky.robot import AudioFrame
@@ -25,7 +26,7 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
         api_key: str,
         model: str,
         *,
-        language: str = "",
+        language: ConfigView[Language],
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -49,7 +50,9 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
 
     async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
         payload = _build_payload(
-            self._model, self._language, base64.b64encode(wav_bytes(frames)).decode("ascii")
+            self._model,
+            self._language.read(),
+            base64.b64encode(wav_bytes(frames)).decode("ascii"),
         )
         try:
             async with self._session.post("audio/transcriptions", json=payload) as response:
@@ -92,11 +95,9 @@ class _WireTranscription(BaseModel):
     usage: _WireUsage | None = None
 
 
-def _build_payload(model: str, language: str, audio_b64: str) -> dict[str, JsonValue]:
-    payload: dict[str, JsonValue] = {
+def _build_payload(model: str, language: Language, audio_b64: str) -> dict[str, JsonValue]:
+    return {
         "model": model,
         "input_audio": {"data": audio_b64, "format": "wav"},
+        "language": language,
     }
-    if language:
-        payload["language"] = language
-    return payload

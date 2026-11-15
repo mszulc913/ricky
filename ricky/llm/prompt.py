@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigView
+from ricky.config import LANGUAGE_NAMES, ConfigView, Language
 from ricky.llm.tools import CurrentTime, Sleep, Wait
 from ricky.logging import get_logger
 from ricky.memory.topics import ReadTopic
@@ -21,8 +21,8 @@ through your tools, so offer only what they can do.
 <output>
 Everything you say is spoken aloud, so write the way people talk. Short sentences. \
 No markdown, no bullet points, no emoji, no headings, no code. Spell out anything a \
-voice cannot pronounce. Keep your whole answer on one line. Always speak English, no matter \
-what. A sentence or two is a good answer; go longer only when the question genuinely needs it.
+voice cannot pronounce. Keep your whole answer on one line. A sentence or two is a good \
+answer; go longer only when the question genuinely needs it.
 </output>
 
 <input>
@@ -152,6 +152,19 @@ class StaticSection:
 
     async def render(self) -> str:
         return self._text
+
+
+class LanguageSection:
+    def __init__(self, language: ConfigView[Language]) -> None:
+        self._language = language
+
+    async def render(self) -> str:
+        return (
+            "<language>\n"
+            f"Respond in {LANGUAGE_NAMES[self._language.read()]}. When you change the "
+            "`language` setting, respond in the new language from then on.\n"
+            "</language>"
+        )
 
 
 class StartTimeSection:

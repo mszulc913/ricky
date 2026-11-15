@@ -1,19 +1,21 @@
 import json
 from itertools import groupby
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, get_args
 from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
 from ricky.config import (
+    LANGUAGE_NAMES,
     ApiConfig,
     Config,
     ConfigError,
     ConfigOption,
     ConfigStore,
     EnvVar,
+    Language,
     LlmConfig,
     ModelVisible,
     OpenRouterTtsConfig,
@@ -500,8 +502,9 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
         {"tts.pause_seconds": "nan"},
         {"stt.recordings.max_megabytes": "inf"},
         {"stt.recordings.max_megabytes": "nan"},
-        {"stt.language": "english"},
-        {"stt.language": "EN"},
+        {"language": "english"},
+        {"language": "EN"},
+        {"language": "it"},
     ],
 )
 def test_an_out_of_range_edit_is_rejected(edits: dict[str, object]) -> None:
@@ -714,11 +717,11 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
 
     assert paths == [
         "timezone",
+        "language",
         "llm.model",
         "llm.max_iterations",
         "llm.reasoning_effort",
         "stt.model",
-        "stt.language",
         "tts.provider",
         "tts.piper.voice",
         "tts.piper.threads",
@@ -746,6 +749,7 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
 
     assert paths == [
         "timezone",
+        "language",
         "llm.reasoning_effort",
         "tts.volume_boost",
         "tts.speed",
@@ -755,6 +759,30 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
         "conversation.max_ticks",
         "conversation.max_turn_duration",
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "provider", "editable"),
+    [
+        pytest.param("language", "openrouter", True, id="language-with-openrouter"),
+        pytest.param("language", "piper", False, id="language-with-piper"),
+        pytest.param("tts.speed", "piper", True, id="unlocked-with-piper"),
+        pytest.param("llm.model", "openrouter", False, id="visible-only"),
+    ],
+)
+def test_an_option_is_editable_only_while_its_lock_does_not_hold(
+    path: str, provider: Literal["piper", "openrouter"], editable: bool
+) -> None:
+    config = build_config(tts=TtsConfig(provider=provider))
+    by_path = {option.path: option for option in config_options()}
+
+    result = by_path[path].is_editable(config)
+
+    assert result is editable
+
+
+def test_every_language_has_a_name() -> None:
+    assert set(LANGUAGE_NAMES) == set(get_args(Language))
 
 
 def test_an_environment_variable_is_named_on_the_option() -> None:

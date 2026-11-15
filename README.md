@@ -46,6 +46,8 @@ Configuration settings live in `settings.json` under your config directory:
 `$XDG_CONFIG_HOME/ricky/settings.json` (typically `~/.config/ricky/settings.json`).
 Run `ricky config` for the full list of settings with descriptions, defaults and current values.
 `ricky default-config` prints a JSON with default values.
+When you ask, ricky changes some settings itself, such as `language` ("speak Polish"),
+and saves them to `settings.json`.
 
 The following settings can be supplied through environment variables (they take
 precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`,
@@ -72,6 +74,8 @@ model. A model score at or above `wake.trusted_threshold` wakes ricky at once. F
 ricky sends the 2 s of audio that the model fired on to the speech-to-text model, and wakes only if
 one of `wake.phrases` is in that transcript. On first start it downloads two
 openWakeWord feature models into `~/.cache/ricky`.
+The speech-to-text model hears in `language`, so with `pl` it can write "hey ricky" as
+"hej riki". Add that form to `wake.phrases`.
 
 For another phrase, train an [openWakeWord](https://github.com/dscripka/openWakeWord) model
 and set `wake.model`; `ricky deploy --copy-settings` offers the file for the robot:
