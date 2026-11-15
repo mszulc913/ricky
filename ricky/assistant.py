@@ -27,8 +27,8 @@ from ricky.llm.prompt import (
     SYSTEM_PROMPT,
     EmotionTagsSection,
     FileSection,
+    StartTimeSection,
     StaticSection,
-    TodaySection,
 )
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
@@ -123,12 +123,12 @@ def build_assistant(
         StaticSection(SYSTEM_PROMPT),
         EmotionTagsSection(emotion_tags),
         FileSection(config.persona.path),
-        TodaySection(config_store.timezone, now),
         StaticSection(MEMORY_GUIDE),
         memory,
         notes,
         topics,
         SessionHistory(store, config_store.timezone),
+        StartTimeSection(config_store.timezone, now),
     ]
 
     def agent_tools(urls: UrlAllowlist) -> list[Tool]:

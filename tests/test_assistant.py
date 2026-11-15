@@ -97,17 +97,21 @@ line breaks: keep your whole answer on one line, however many sentences it has.
 </emotion>"""
 
 
-def today_line() -> str:
-    return "Today is 2026-11-03, Tuesday."
+def start_time_line(clock: str = "13:00") -> str:
+    return (
+        f"This conversation started on 2026-11-03, Tuesday, at {clock}. Time passes while you "
+        "talk, so do not take this as the time now. When the exact time matters, call "
+        "`current_time`."
+    )
 
 
-def system_message() -> Message:
+def system_message(clock: str = "13:00") -> Message:
     return Message(
         role="system",
         content=[
             Text(
-                content=f"{SYSTEM_PROMPT}\n\n{today_line()}\n\n{MEMORY_GUIDE}\n\n"
-                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}"
+                content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
+                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}\n\n{start_time_line(clock)}"
             )
         ],
     )
@@ -143,7 +147,9 @@ def build(
     motion = FakeMotionDevice()
     stt = FakeSpeechToText(transcripts)
     fake_tts = FakeTextToSpeech()
-    config_store = build_config_store(tts=tts if tts is not None else TtsConfig(emotion_tags=()))
+    config_store = build_config_store(
+        tts=tts if tts is not None else TtsConfig(emotion_tags=()), timezone=TIMEZONE.read()
+    )
     assistant = build_assistant(
         config_store=config_store,
         completion=completion,
@@ -182,7 +188,8 @@ def build_typed(
     motion = FakeMotionDevice()
     assistant = build_assistant(
         config_store=build_config_store(
-            tts=tts if tts is not None else TtsConfig(emotion_tags=()), timezone=timezone
+            tts=tts if tts is not None else TtsConfig(emotion_tags=()),
+            timezone=timezone if timezone is not None else TIMEZONE.read(),
         ),
         completion=completion,
         fetch=fetch or FakePageFetcher(),
@@ -424,8 +431,9 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}\n\n{today_line()}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}"
+                        content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}\n\n{MEMORY_GUIDE}\n\n"
+                        f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}\n\n"
+                        f"{start_time_line()}"
                     )
                 ],
             ),
@@ -524,8 +532,8 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
                 content=[
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.\n\n"
-                        f"{today_line()}\n\n{MEMORY_GUIDE}\n\n"
-                        f"{expected_memory}\n\n{expected_notes}\n\n{expected_topics}"
+                        f"{MEMORY_GUIDE}\n\n{expected_memory}\n\n{expected_notes}\n\n"
+                        f"{expected_topics}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -534,7 +542,7 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
     ]
 
 
-async def test_the_history_closes_the_system_prompt(tmp_path: Path) -> None:
+async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
     sessions = tmp_path / "ricky" / "sessions"
     await write_summarized_session(
         JsonlSessionStore(sessions), sessions, 21, "Rain", ("It rained.",)
@@ -542,7 +550,6 @@ async def test_the_history_closes_the_system_prompt(tmp_path: Path) -> None:
     harness = build_typed(
         [[TextDelta(content="hi there.")]],
         lines=["how are you\n"],
-        timezone=ZoneInfo("Europe/Warsaw"),
     )
 
     await run(harness.assistant)
@@ -561,9 +568,9 @@ async def test_the_history_closes_the_system_prompt(tmp_path: Path) -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{today_line()}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n"
-                        f"{EMPTY_TOPICS}\n\n{expected_history}"
+                        content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
+                        f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}\n\n"
+                        f"{expected_history}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -643,7 +650,7 @@ async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
     await run(harness.assistant)
 
     user_message = Message(role="user", content=[Text(content="I'm ill this week")])
-    utc_message = system_message()
+    utc_message = system_message("12:00")
     assert [request.messages for request in agent_requests(harness.completion)] == [
         (utc_message, user_message),
         (
@@ -742,8 +749,8 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
         role="system",
         content=[
             Text(
-                content=f"{SYSTEM_PROMPT}\n\n{today_line()}\n\n{MEMORY_GUIDE}\n\n"
-                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{expected_topics}"
+                content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
+                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{expected_topics}\n\n{start_time_line()}"
             )
         ],
     )
