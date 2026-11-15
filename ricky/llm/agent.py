@@ -54,7 +54,6 @@ class Agent:
     async def turn(
         self, drain: Callable[[], IncomingMessage | None], progress: TurnProgress
     ) -> AsyncGenerator[TurnEvent]:
-        ran_tools = False
         for remaining in reversed(range(self._config.read().max_iterations)):
             incoming = drain()
             if incoming is not None:
@@ -74,8 +73,8 @@ class Agent:
                 # CancelledError when this generator was the one awaiting
                 # GeneratorExit when it was parked on a yield and the consumer closed it.
                 except (asyncio.CancelledError, GeneratorExit):
-                    if progress.delivered or ran_tools:
-                        await self._record_interruption(stream.message, stream.usage)
+                    if progress.committed:
+                        await self._record_partial(stream.message, stream.usage)
                     raise
 
             await self._context.add_message(stream.message, stream.usage)
@@ -85,7 +84,7 @@ class Agent:
                 return
 
             effects = await self._call_tools(tool_calls)
-            ran_tools = True
+            progress.ran_tools = True
             for effect in effects:
                 yield effect
             if any(isinstance(effect, EndSession) for effect in effects):
@@ -95,14 +94,16 @@ class Agent:
             if len(quiet) == len(tool_calls):
                 return
 
-    async def _record_interruption(self, message: Message, usage: Usage | None) -> None:
+    async def note_interruption(self) -> None:
+        await self._context.add_message(
+            Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
+        )
+
+    async def _record_partial(self, message: Message, usage: Usage | None) -> None:
         await self._context.add_message(message, usage)
         for block in message.content:
             if isinstance(block, ToolCall):
                 await self._context.add_message(_tool_message(block, _INTERRUPTED_TOOL_RESULT))
-        await self._context.add_message(
-            Message(role="user", content=[Text(content=_INTERRUPTED_NOTE)])
-        )
 
     async def _call_tools(self, tool_calls: Sequence[ToolCall]) -> list[Effect]:
         effects = []

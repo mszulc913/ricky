@@ -293,9 +293,15 @@ class Conversation:
                     Turn(self._agent.turn(lambda: self._take(span), progress)) as turn,
                 ):
                     await self._renderer.render(TurnOutput(turn, progress))
+            except asyncio.CancelledError:
+                if progress.committed:
+                    await self._agent.note_interruption()
+                raise
             except Exception as error:
                 fail_span(span, error)
                 if deadline.expired():
+                    if progress.committed:
+                        await self._agent.note_interruption()
                     logger.error("turn timed out", seconds=limit)
                     self._failures.report(TurnTimedOut(limit))
                 else:

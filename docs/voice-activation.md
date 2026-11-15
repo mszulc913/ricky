@@ -91,9 +91,8 @@ utterance holds `stt.barge_in_seconds` (default 0.3) of speech; a pause shorter 
 which cancels the response and returns to `LISTENING`. The recording keeps the whole
 utterance, including its preroll, and is submitted as a fresh turn. If no audio played and
 no tool ran, the transcript keeps no part of the cancelled response, so the new utterance
-follows the previous one. Otherwise, the transcript keeps the partial answer. If the cut
-comes while the model streams its answer, the transcript also gets a note that the user
-interrupted it.
+follows the previous one. Otherwise, the transcript keeps the answer as far as the model
+streamed it, and a note that the user interrupted it.
 
 Ricky does not cancel the speaker echo itself. On the robot, the Reachy SDK enables
 WebRTC echo cancellation in its capture pipeline. The host audio device has none.

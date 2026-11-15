@@ -166,6 +166,19 @@ class StallingRenderer(Renderer):
             await asyncio.Event().wait()
 
 
+# Reads the whole answer and keeps speaking it, as speech does after the model is done.
+class DrainedRenderer(Renderer):
+    def __init__(self) -> None:
+        self.drained = asyncio.Event()
+
+    @override
+    async def render(self, turn: TurnOutput) -> None:
+        async for _event in turn:
+            turn.progress.delivered = True
+        self.drained.set()
+        await asyncio.Event().wait()
+
+
 # Holds the first message before it is recorded, as a slow session store would.
 class SlowRecordingContext(AgentContext):
     def __init__(self) -> None:
@@ -935,6 +948,36 @@ async def test_an_utterance_cutting_off_a_turn_keeps_it_only_if_it_was_delivered
     assert completion.requests[1].messages == (
         Message(role="user", content=[Text(content="it is a model router")]),
         *cut_off,
+        Message(role="user", content=[Text(content="what should I do tonight?")]),
+    )
+
+    await conversation.aclose()
+
+
+async def test_an_utterance_cutting_off_a_finished_answer_still_being_spoken_notes_it() -> None:
+    context = AgentContext(sections=(), urls=UrlAllowlist())
+    completion = FakeCompletion([[TextDelta(content="Sounds good")], [TextDelta(content="Rest")]])
+    renderer = DrainedRenderer()
+    conversation = Conversation(
+        Agent(completion, context, llm_config()),
+        context,
+        renderer,
+        FakeMotionDevice(),
+        config=build_config_store().conversation,
+        summarizer=RecordingSummarizer(),
+        inbox=Inbox(TIMEZONE),
+        failures=FakeFailures(),
+    )
+
+    conversation.submit("it is a model router")
+    await renderer.drained.wait()
+    conversation.submit("what should I do tonight?")
+    await until(lambda: len(completion.requests) == 2)
+
+    assert completion.requests[1].messages == (
+        Message(role="user", content=[Text(content="it is a model router")]),
+        Message(role="assistant", content=[Text(content="Sounds good")]),
+        INTERRUPTED_MESSAGE,
         Message(role="user", content=[Text(content="what should I do tonight?")]),
     )
 

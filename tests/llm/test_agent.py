@@ -315,7 +315,6 @@ async def test_an_interrupted_answer_is_stored_with_its_model(tmp_path: Path) ->
             Message(role="assistant", content=[Text(content="hi ")]),
             replace(USAGE, model="fake/model"),
         ),
-        (INTERRUPTED_MESSAGE, None),
     ]
 
 
@@ -633,7 +632,6 @@ async def test_closing_the_turn_mid_answer_records_what_was_already_said() -> No
     assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[Text(content="hi ")]),
-        INTERRUPTED_MESSAGE,
     )
 
 
@@ -652,7 +650,6 @@ async def test_closing_the_turn_mid_tool_calls_answers_the_calls_already_made() 
         Message(
             role="tool", content=[Text(content="Interrupted by the user.")], tool_call_id="call-1"
         ),
-        INTERRUPTED_MESSAGE,
     )
 
 
@@ -701,6 +698,40 @@ async def test_closing_an_undelivered_turn_after_a_tool_ran_records_the_partial_
         Message(role="assistant", content=[nod]),
         Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
         Message(role="assistant", content=[Text(content="nodded ")]),
+    )
+
+
+@pytest.mark.parametrize(
+    ("turns", "ran_tools"),
+    [
+        pytest.param([[TextDelta(content="hi")]], False, id="answer"),
+        pytest.param(
+            [[ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')], []],
+            True,
+            id="tool",
+        ),
+    ],
+)
+async def test_a_turn_reports_whether_it_ran_tools(
+    turns: list[list[Event]], ran_tools: bool
+) -> None:
+    harness = build(turns)
+    progress = TurnProgress()
+
+    _events = await collect(harness.agent.turn(Pending("hello"), progress))
+
+    assert progress == TurnProgress(ran_tools=ran_tools)
+
+
+async def test_noting_an_interruption_follows_the_finished_answer() -> None:
+    harness = build([[TextDelta(content="hi")]])
+    _events = await collect(harness.agent.turn(Pending("hello"), TurnProgress()))
+
+    await harness.agent.note_interruption()
+
+    assert harness.context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[Text(content="hi")]),
         INTERRUPTED_MESSAGE,
     )
 
