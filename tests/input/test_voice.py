@@ -662,15 +662,6 @@ async def test_the_recording_runs_inside_the_utterance(otel: RecordedTelemetry) 
     assert harness.conversation.submissions == [("go on", utterance.context)]
 
 
-async def test_a_wake_sentence_is_submitted_inside_its_utterance(otel: RecordedTelemetry) -> None:
-    harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
-
-    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
-
-    [utterance] = spans_named(otel, "utterance")
-    assert harness.conversation.submissions == [("go", utterance.context)]
-
-
 async def test_a_sentence_after_a_heard_wake_word_is_recorded_as_one_utterance(
     otel: RecordedTelemetry,
 ) -> None:

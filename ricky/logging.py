@@ -32,7 +32,6 @@ def setup_logging(level: int | str = logging.INFO, *, service: str | None = None
         ],
         logger_factory=structlog.stdlib.LoggerFactory(),
         wrapper_class=structlog.stdlib.BoundLogger,
-        cache_logger_on_first_use=True,
     )
 
     root = logging.getLogger()

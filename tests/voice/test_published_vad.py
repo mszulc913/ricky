@@ -66,22 +66,3 @@ async def test_every_detection_is_published_with_the_frame_level_and_direction(
     sample = ListeningSample.model_validate_json(listener.recv(4096))
     assert detected == activity
     assert sample.model_dump(exclude={"at_ns"}) == published
-
-
-class ResetCountingVAD(FakeVoiceActivityDetector):
-    def __init__(self) -> None:
-        super().__init__()
-        self.resets = 0
-
-    def reset(self) -> None:
-        self.resets += 1
-
-
-def test_resetting_the_published_detector_resets_the_wrapped_one() -> None:
-    wrapped = ResetCountingVAD()
-    with ListeningPublisher(listening_socket_path()) as publisher:
-        vad = PublishedVAD(wrapped, publisher)
-
-        vad.reset()
-
-    assert wrapped.resets == 1

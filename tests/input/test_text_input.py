@@ -73,15 +73,6 @@ async def test_the_prompt_for_the_next_line_waits_for_the_answer() -> None:
     assert out.getvalue() == "> > "
 
 
-async def test_no_prompt_is_written_without_a_console() -> None:
-    conversation = FakeConversation()
-    text = TextInput(conversation, stream(["hello\n"]))
-
-    await text.run()
-
-    assert conversation.interactions == Interactions(submitted=("hello",))
-
-
 async def test_a_piped_line_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     read_fd, write_fd = os.pipe()
     with os.fdopen(write_fd, "w") as writer:

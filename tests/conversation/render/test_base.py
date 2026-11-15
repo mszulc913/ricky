@@ -66,7 +66,7 @@ class HalfHeartedRenderer(Renderer):
             return
 
 
-async def test_every_renderer_sees_every_event() -> None:
+async def test_every_renderer_sees_every_event_and_is_closed() -> None:
     first, second = RecordingRenderer(), RecordingRenderer()
 
     with capture_logs() as logs:
@@ -76,17 +76,8 @@ async def test_every_renderer_sees_every_event() -> None:
 
     assert first.seen == DELTAS
     assert second.seen == DELTAS
+    assert [first.closed, second.closed] == [True, True]
     assert logged_errors(logs) == []
-
-
-async def test_the_stream_ending_closes_every_renderer() -> None:
-    renderer = RecordingRenderer()
-
-    await BroadcastRenderer([renderer], FakeFailures()).render(
-        TurnOutput(stream(DELTAS), TurnProgress())
-    )
-
-    assert renderer.closed
 
 
 async def test_a_slow_renderer_does_not_hold_up_a_fast_one() -> None:

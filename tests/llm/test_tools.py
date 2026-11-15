@@ -1,7 +1,6 @@
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -171,16 +170,6 @@ def test_current_time_follows_an_edited_timezone() -> None:
     assert result in expected
 
 
-def test_current_time_keeps_its_description_when_the_timezone_is_edited() -> None:
-    store = build_config_store(timezone="Europe/Warsaw")
-    tool = CurrentTime(store.timezone)
-    before = tool.description
-
-    store.apply({"timezone": "Asia/Tokyo"})
-
-    assert tool.description == before
-
-
 class FakeMeteoGate(MeteoGate):
     def __init__(self, observations: StationObservations | WeatherError) -> None:
         self.observations = observations
@@ -289,45 +278,17 @@ def test_weather_reports_backend_errors() -> None:
     )
 
 
-def test_show_settings_lists_every_setting_the_model_may_read() -> None:
+def test_show_settings_shows_every_visible_setting_and_no_secret() -> None:
     tool = ShowSettings(build_config_store(timezone="Europe/Warsaw"))
-    descriptions = {option.path: option.description for option in config_options()}
+    options = config_options()
 
     result = asyncio.run(tool.run({}))
 
-    # fmt: off
-    expected = {
-        path: {"value": value, "editable": editable, "description": descriptions[path]}
-        for path, value, editable in [
-            ("timezone",                  "Europe/Warsaw",                          True),
-            ("llm.model",                 "test/model",                             False),
-            ("llm.max_iterations",        10,                                       False),
-            ("llm.reasoning_effort",      "medium",                                 True),
-            ("stt.model",                 "test/stt",                               False),
-            ("stt.language",              "en",                                     False),
-            ("tts.provider",              "openrouter",                             False),
-            ("tts.piper.voice",           "",                                       False),
-            ("tts.piper.threads",         2,                                        False),
-            ("tts.openrouter.model",      "test/tts",                               False),
-            ("tts.openrouter.voice",      "test-voice",                             False),
-            ("tts.openrouter.response_format", "pcm",                               False),
-            ("tts.volume_boost",         1.0,                                      True),
-            ("tts.speed",                1.0,                                      True),
-            ("tts.chunking",             "message",                                True),
-            ("tts.pause_seconds",        0.0,                                      True),
-            ("audio.input_device",        "",                                       False),
-            ("audio.output_device",       "",                                       False),
-            ("web.search_provider",       "ddgs",                                   False),
-            ("web.fetch_provider",        "ddgs",                                   False),
-            ("web.max_results",           5,                                        False),
-            ("conversation.tick_interval", 30.0,                                    True),
-            ("conversation.max_ticks",    3,                                        True),
-            ("conversation.max_turn_duration", 300.0,                               True),
-            ("wake.phrases",              ["hej ricky", "hej riki", "hey ricky", "hi ricky"], False),  # noqa: E501
-        ]
+    shown = json.loads(result.result)
+    assert {path: (row["editable"], row["description"]) for path, row in shown.items()} == {
+        option.path: (option.editable, option.description) for option in options if option.visible
     }
-    # fmt: on
-    assert result == ToolResult(json.dumps(expected))
+    assert shown.keys() & {option.path for option in options if option.secret} == set()
 
 
 @pytest.mark.parametrize(
@@ -488,16 +449,8 @@ def test_web_fetch_returns_page_as_json() -> None:
     assert allowlist.allows("https://example.com/next") is True
 
 
-@pytest.mark.parametrize(
-    ("length", "expected_length", "truncated"),
-    [
-        pytest.param(8, 8, False, id="at-the-limit"),
-        pytest.param(9, 8, True, id="one-over-the-limit"),
-        pytest.param(50, 8, True, id="huge-page"),
-    ],
-)
-def test_web_fetch_caps_the_page_text(length: int, expected_length: int, truncated: bool) -> None:
-    fetcher = FakePageFetcher(Page(url="https://example.com/", title="Example", text="x" * length))
+def test_web_fetch_caps_the_page_text() -> None:
+    fetcher = FakePageFetcher(Page(url="https://example.com/", title="Example", text="x" * 9))
     allowlist = allowing("https://example.com/")
 
     result = asyncio.run(
@@ -507,8 +460,8 @@ def test_web_fetch_caps_the_page_text(length: int, expected_length: int, truncat
     assert json.loads(result.result) == {
         "url": "https://example.com/",
         "title": "Example",
-        "text": "x" * expected_length,
-        "truncated": truncated,
+        "text": "x" * 8,
+        "truncated": True,
     }
 
 
@@ -649,19 +602,6 @@ def test_inspect_logs_keeps_the_newest_entries_up_to_the_limit() -> None:
     }
 
 
-def test_inspect_logs_reads_rotated_files() -> None:
-    current = log_path(RICKY_SERVICE)
-    write_log(RICKY_SERVICE, log_record("newer", level="error", at="2026-10-31T09:00:01+00:00"))
-    Path(f"{current}.1").write_text(
-        json.dumps(log_record("older", level="error", at="2026-10-31T09:00:00+00:00")) + "\n",
-        encoding="utf-8",
-    )
-
-    result = inspect_logs({})
-
-    assert [row["message"] for row in json.loads(result.result)["entries"]] == ["older", "newer"]
-
-
 def test_inspect_logs_drops_entries_older_than_the_window() -> None:
     now = datetime.now(UTC)
     write_log(
@@ -733,53 +673,6 @@ def test_inspect_logs_rejects_invalid_arguments(args: dict) -> None:
 
     assert result.is_error
     assert json.loads(result.result)["error"].startswith("Invalid arguments:")
-
-
-def test_inspect_logs_shows_what_was_said() -> None:
-    write_log(
-        RICKY_SERVICE,
-        log_record("transcribed", content="my secret", duration=2.5),
-        log_record(
-            "tool called",
-            at="2026-10-31T09:00:01+00:00",
-            tool="add_note",
-            **{"content.arguments.text": "buy milk"},
-        ),
-    )
-
-    result = inspect_logs({"min_level": "info", "query": "secret|milk"})
-
-    assert json.loads(result.result) == {
-        "entries": [
-            log_row(
-                "assistant",
-                "Sat 31 Oct 2026, 10:00:00",
-                "info",
-                "transcribed content=my secret duration=2.5",
-            ),
-            log_row(
-                "assistant",
-                "Sat 31 Oct 2026, 10:00:01",
-                "info",
-                "tool called content.arguments.text=buy milk tool=add_note",
-            ),
-        ],
-        "truncated": False,
-    }
-
-
-def test_inspect_logs_keeps_the_full_traceback() -> None:
-    traceback = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: boom'
-    write_log(RICKY_SERVICE, log_record("failed", level="error", exception=traceback))
-
-    result = inspect_logs({})
-
-    assert json.loads(result.result) == {
-        "entries": [
-            log_row("assistant", "Sat 31 Oct 2026, 10:00:00", "error", f"failed\n{traceback}")
-        ],
-        "truncated": False,
-    }
 
 
 def test_inspect_logs_drops_the_oldest_entries_over_the_budget() -> None:

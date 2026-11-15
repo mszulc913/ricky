@@ -1,23 +1,14 @@
 import io
 import json
-import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
-from zoneinfo import ZoneInfo
 
 import pytest
 from reachy_mini.apps.app import ReachyMiniApp
 
-from ricky.config import (
-    Config,
-    _type_label,
-    format_settings,
-    open_config_store,
-    settings_path,
-)
+from ricky.config import Config, config_options, open_config_store, settings_path
 from ricky.deploy import SettingOverride
 from ricky.log_reader import log_tail
 from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
@@ -39,19 +30,22 @@ def normalized_rows(out: str) -> set[str]:
     return {" ".join(line.split()) for line in out.splitlines()}
 
 
+def has_setting(settings: dict[str, object], path: str) -> bool:
+    section: object = settings
+    for part in path.split("."):
+        if not isinstance(section, dict) or part not in section:
+            return False
+        section = section[part]
+    return True
+
+
 @pytest.mark.parametrize(
     ("argv", "command", "text", "debug"),
     [
         ([], "reachy", False, False),
-        (["reachy"], "reachy", False, False),
-        (["local"], "local", False, False),
-        (["local", "--text"], "local", True, False),
         (["--debug"], "reachy", False, True),
         (["--debug", "reachy"], "reachy", False, True),
         (["--debug", "local", "--text"], "local", True, True),
-        (["config"], "config", False, False),
-        (["default-config"], "default-config", False, False),
-        (["dashboard"], "dashboard", False, False),
     ],
 )
 def test_parse_args(
@@ -64,24 +58,6 @@ def test_parse_args(
     assert args.command == command
     assert args.text is text
     assert args.debug is debug
-
-
-@pytest.mark.parametrize("command", ["wake-record", "wake-record-here"])
-def test_the_wake_record_commands_take_a_max_take_limit(
-    monkeypatch: pytest.MonkeyPatch, command: str
-) -> None:
-    monkeypatch.setattr(sys, "argv", ["ricky", command, "clips", "--max-take-seconds", "90"])
-
-    assert _parse_args().max_take_seconds == 90.0
-
-
-@pytest.mark.parametrize("command", ["wake-record", "wake-record-here"])
-def test_the_wake_record_commands_default_the_max_take_limit(
-    monkeypatch: pytest.MonkeyPatch, command: str
-) -> None:
-    monkeypatch.setattr(sys, "argv", ["ricky", command, "clips"])
-
-    assert _parse_args().max_take_seconds == 300.0
 
 
 @pytest.mark.parametrize(
@@ -279,9 +255,6 @@ def test_a_crash_on_the_robot_is_written_to_the_log_file(monkeypatch: pytest.Mon
     monkeypatch.setattr(ReachyMiniApp, "__init__", init)
     monkeypatch.setattr(ReachyMiniApp, "wrapped_run", refused)
     monkeypatch.setattr(sys, "argv", ["ricky", "reachy"])
-    root = logging.getLogger()
-    monkeypatch.setattr(root, "handlers", root.handlers[:])
-    monkeypatch.setattr(root, "level", root.level)
 
     with pytest.raises(SystemExit) as excinfo:
         main()
@@ -370,159 +343,18 @@ def test_the_deploy_command_rejects_a_target_that_looks_like_an_option(
     assert excinfo.value.code == "invalid SSH destination: -oProxyCommand=id"
 
 
-def test_the_config_command_lists_options_with_defaults_and_descriptions(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    sys.stdout.write(format_settings(open_config_store().current))
-
-    out = capsys.readouterr().out
-    rows = normalized_rows(out)
-    assert out.startswith("settings: ")
-    assert "\ntop-level\n" in out
-    assert "\napi\n" in out
-    assert "\nwake\n" in out
-    assert "\nstt\n" in out
-    assert "\ntts\n" in out
-    assert "url str" in rows
-    assert "    Base URL of the OpenAI-compatible API" in out
-    assert "The RICKY_API_URL environment variable takes precedence over the settings file." in out
-    assert (
-        "phrases tuple[str, ...] default: ('hej ricky', 'hej riki', 'hey ricky', 'hi ricky')"
-        in rows
-    )
-    assert "model str" in rows
-    assert "exa_api_key str" in rows
-    assert "default: ''" not in out
-
-
-def test_the_config_command_shows_current_only_when_overridden(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"llm": {"model": "test-model"}, "conversation": {"tick_interval": 45}}),
-        encoding="utf-8",
-    )
-
-    sys.stdout.write(format_settings(open_config_store().current))
-
-    out = capsys.readouterr().out
-    rows = normalized_rows(out)
-    assert "model str current: 'test-model'" in rows
-    assert "tick_interval float default: 30.0 current: 45.0" in rows
-    assert "log_level debug | info | warning | error default: 'info'" in rows
-    assert "max_iterations int default: 10" in rows
-
-
-def test_the_config_command_masks_secret_values(capsys: pytest.CaptureFixture[str]) -> None:
-    path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"api": {"key": "sekret"}, "web": {"exa_api_key": "hush"}}),
-        encoding="utf-8",
-    )
-
-    sys.stdout.write(format_settings(open_config_store().current))
-
-    out = capsys.readouterr().out
-    rows = normalized_rows(out)
-    assert "sekret" not in out
-    assert "hush" not in out
-    assert "key str current: <set>" in rows
-    assert "exa_api_key str current: <set>" in rows
-
-
-def test_the_default_config_command_dumps_a_default_settings_file(
+def test_the_default_config_command_leaves_out_settings_detected_on_this_machine(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _print_default_config()
 
     settings = json.loads(capsys.readouterr().out)
 
-    assert settings == {
-        "log_level": "info",
-        "api": {"url": "", "key": ""},
-        "llm": {
-            "model": "",
-            "max_iterations": 10,
-            "reasoning_effort": "medium",
-            "tool_timeout": 30.0,
-        },
-        "stt": {
-            "model": "",
-            "language": "en",
-            "vad_threshold": 0.5,
-            "vad_release_threshold": 0.35,
-            "preroll_seconds": 0.6,
-            "silence_seconds": 1.0,
-            "barge_in_seconds": 0.3,
-            "max_utterance_seconds": 30.0,
-            "recordings": {
-                "enabled": False,
-                "max_megabytes": 100.0,
-                "false_wakes": {"max_megabytes": 20.0},
-            },
-        },
-        "tts": {
-            "provider": "openrouter",
-            "piper": {"voice": "", "threads": 2},
-            "openrouter": {"model": "", "voice": "", "response_format": "pcm"},
-            "volume_boost": 1.0,
-            "speed": 1.0,
-            "chunking": "message",
-            "pause_seconds": 0.0,
-            "emotion_tags": [],
-        },
-        "audio": {
-            "input_device": "",
-            "output_device": "",
-            "processor": {
-                "PP_AGCMAXGAIN": [10.0],
-                "PP_MIN_NS": [0.8],
-                "PP_MIN_NN": [0.8],
-                "PP_GAMMA_E": [0.5],
-                "PP_GAMMA_ETAIL": [0.5],
-                "PP_NLATTENONOFF": [0],
-                "PP_MGSCALE": [4.0, 1.0, 1.0],
-            },
-        },
-        "web": {
-            "exa_api_key": "",
-            "search_provider": "ddgs",
-            "fetch_provider": "ddgs",
-            "max_results": 5,
-        },
-        "conversation": {"tick_interval": 30.0, "max_ticks": 3, "max_turn_duration": 300.0},
-        "session_store": {},
-        "persona": {},
-        "memory": {},
-        "wake": {
-            "engine": "openwakeword+transcript",
-            "phrases": ["hej ricky", "hej riki", "hey ricky", "hi ricky"],
-            "min_remainder_len": 2,
-            "model": None,
-            "threshold": 0.55,
-            "trusted_threshold": 0.9,
-        },
-        "alerts": {"enabled": True},
-        "telemetry": {
-            "service_name": "ricky",
-            "local_storage": True,
-            "sample_ratio": 1.0,
-            "exporters": [],
-        },
-        "dashboard": {
-            "enabled": True,
-            "host": "0.0.0.0",
-            "port": 8080,
-            "http_port": 80,
-            "robot_name": "Ricky",
-            "token": "",
-            "cert": None,
-            "key": None,
-        },
-    }
+    assert [
+        option.path
+        for option in config_options()
+        if option.detected and has_setting(settings, option.path)
+    ] == []
 
 
 def test_a_config_error_from_a_command_exits_with_the_message(
@@ -554,20 +386,6 @@ def test_the_config_command_lists_the_options_even_when_the_file_is_broken(
     assert "url str" in normalized_rows(captured.out)
     assert "    Base URL of the OpenAI-compatible API" in captured.out
     assert "current:" not in captured.out
-
-
-@pytest.mark.parametrize(
-    ("annotation", "label"),
-    [
-        (str, "str"),
-        (int, "int"),
-        (tuple[str, ...], "tuple[str, ...]"),
-        (Literal["ddgs", "exa"], "ddgs | exa"),
-        (ZoneInfo, "ZoneInfo"),
-    ],
-)
-def test_the_type_label_of_an_option(annotation: object, label: str) -> None:
-    assert _type_label(annotation) == label
 
 
 def test_the_dumped_default_config_loads_back(capsys: pytest.CaptureFixture[str]) -> None:

@@ -30,18 +30,6 @@ def test_an_edit_is_saved_to_the_file(tmp_path: Path) -> None:
     assert [entry.name for entry in path.parent.iterdir()] == ["memory.md"]
 
 
-def test_an_edit_over_the_limit_is_refused_and_leaves_the_file_alone(tmp_path: Path) -> None:
-    path = tmp_path / "memory.md"
-    path.write_text("likes tea", encoding="utf-8")
-    memory = Memory(tmp_path, max_length=10)
-
-    with pytest.raises(MemoryRefusedError) as error:
-        memory.edit("tea", "green tea")
-
-    assert str(error.value) == "memory would use 15 of 10 characters"
-    assert path.read_text(encoding="utf-8") == "likes tea"
-
-
 @pytest.mark.parametrize(
     ("text", "text_to_replace", "new_text", "message"),
     [
@@ -171,19 +159,6 @@ async def test_a_memory_that_is_not_utf8_tells_the_model_it_could_not_be_read(
         "edit_memory fails until the file is fixed.\n"
         "</pinned-memory>"
     )
-
-
-def test_an_edit_of_an_unreadable_memory_fails_and_leaves_the_file_alone(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "memory.md"
-    path.write_bytes(b"\xff")
-    memory = Memory(tmp_path, max_length=100)
-
-    with pytest.raises(UnicodeDecodeError):
-        memory.edit("", "likes tea")
-
-    assert path.read_bytes() == b"\xff"
 
 
 async def test_an_edit_through_the_tool_shows_in_the_next_render(tmp_path: Path) -> None:

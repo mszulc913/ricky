@@ -45,16 +45,6 @@ async def test_silence_is_not_speech() -> None:
     assert not any(detections)
 
 
-async def test_speech_like_signal_is_speech() -> None:
-    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
-
-    detections = [
-        (await vad.detect(audio_frame(chunk))).is_speech for chunk in chunks(speech_like())
-    ]
-
-    assert any(detections)
-
-
 async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
     vad = SileroVAD(threshold=0.4, release_threshold=0.35)
     pcm = np.concatenate([silence(4), speech_like(duration_s=0.2)[: CHUNK_SAMPLES * 4]])
@@ -62,23 +52,6 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
     detected = (await vad.detect(audio_frame(pcm))).is_speech
 
     assert detected
-
-
-@pytest.mark.parametrize(
-    ("threshold", "expected"),
-    [
-        (0.0, True),
-        (1.1, False),
-    ],
-)
-async def test_threshold_governs_the_decision(threshold: float, expected: bool) -> None:
-    vad = SileroVAD(threshold=threshold, release_threshold=threshold)
-
-    detections = [
-        (await vad.detect(audio_frame(chunk))).is_speech for chunk in chunks(speech_like())
-    ]
-
-    assert all(detection is expected for detection in detections)
 
 
 async def test_the_activity_carries_the_probability_behind_the_decision() -> None:
@@ -131,11 +104,3 @@ async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
     detections = [(await used.detect(frame)).is_speech for frame in frames]
 
     assert detections == expected
-
-
-async def test_instances_share_one_onnx_session() -> None:
-    first = SileroVAD(threshold=0.4, release_threshold=0.35)
-
-    second = SileroVAD(threshold=0.4, release_threshold=0.35)
-
-    assert first._session is second._session

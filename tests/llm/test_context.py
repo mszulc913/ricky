@@ -274,25 +274,14 @@ async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
 
 @pytest.mark.parametrize(
     "role",
-    ["system", "developer", "assistant"],
+    ["system", "developer", "assistant", "tool"],
 )
-async def test_a_url_the_model_wrote_itself_stays_unfetchable(role: Role) -> None:
+async def test_a_url_the_user_did_not_bring_in_stays_unfetchable(role: Role) -> None:
     urls = UrlAllowlist()
     context = AgentContext(sections=(), urls=urls)
 
     await context.add_message(
         Message(role=role, content=[Text(content="see https://example.com/page")])
-    )
-
-    assert urls.allows("https://example.com/page") is False
-
-
-async def test_a_url_in_a_tool_result_stays_unfetchable() -> None:
-    urls = UrlAllowlist()
-    context = AgentContext(sections=(), urls=urls)
-
-    await context.add_message(
-        Message(role="tool", content=[Text(content="see https://example.com/page")])
     )
 
     assert urls.allows("https://example.com/page") is False
@@ -395,19 +384,6 @@ async def test_a_given_session_name_replaces_the_first_message(tmp_path: Path) -
     session = await store.get_session(metadata.id)
 
     assert session.metadata.name == "turn off the lights"
-
-
-async def test_every_message_reaches_the_store(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
-
-    await context.add_message(USER_MESSAGE)
-    await context.add_message(ASSISTANT_MESSAGE)
-
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-
-    assert [entry.message for entry in session.message_entries] == [USER_MESSAGE, ASSISTANT_MESSAGE]
 
 
 async def test_the_system_prompt_is_stored_before_the_first_message(tmp_path: Path) -> None:

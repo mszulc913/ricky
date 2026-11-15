@@ -3,10 +3,11 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from ricky.llm.tools import ToolResult
 from ricky.memory import MemoryRefusedError, Notes
-from ricky.memory.notes import Note
+from ricky.memory.notes import Note, NotesFile
 from tests.helpers import TIMEZONE
 
 LATE_EVENING_UTC = datetime(2026, 11, 3, 23, 30, tzinfo=UTC)
@@ -147,17 +148,26 @@ def test_an_expired_note_is_removed_by_a_completion(tmp_path: Path) -> None:
     assert stored == {"next_id": 3, "notes": []}
 
 
-@pytest.mark.parametrize("tool_name", ["add_note", "complete_note"])
+@pytest.mark.parametrize(
+    ("tool_name", "args"),
+    [
+        ("add_note", {"text": "first"}),
+        ("complete_note", {"id": 1}),
+    ],
+)
 async def test_a_corrupt_notes_file_is_reported_to_the_model(
-    tmp_path: Path, tool_name: str
+    tmp_path: Path, tool_name: str, args: dict[str, object]
 ) -> None:
-    (tmp_path / "notes.json").write_text("{", encoding="utf-8")
+    path = tmp_path / "notes.json"
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(ValidationError) as corrupt:
+        NotesFile.read(path)
     [tool] = [tool for tool in build_notes(tmp_path).tools if tool.name == tool_name]
 
-    result = await tool.run({"text": "first"} if tool_name == "add_note" else {"id": 1})
+    result = await tool.run(args)
 
-    assert result.is_error
-    assert json.loads(result.result)["error"]
+    assert result == ToolResult(json.dumps({"error": str(corrupt.value)}), is_error=True)
+    assert path.read_text(encoding="utf-8") == "{"
 
 
 def test_a_new_note_over_the_count_limit_is_refused(tmp_path: Path) -> None:

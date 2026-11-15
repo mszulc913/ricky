@@ -44,12 +44,9 @@ def speech_frame(doa: Doa | None = None) -> AudioFrame:
 
 
 class FakeAudioDevice(AudioDevice):
-    def __init__(
-        self, frames: Sequence[AudioFrame] = (), *, captured: Sequence[AudioFrame] = ()
-    ) -> None:
+    def __init__(self, frames: Sequence[AudioFrame] = ()) -> None:
         super().__init__(playback_rate=SAMPLE_RATE)
         self._frames = deque(frames)
-        self._captured = deque(captured)
         self.played: list[PCM] = []
         self.served = 0
         self.stops = 0
@@ -62,13 +59,11 @@ class FakeAudioDevice(AudioDevice):
     async def read_frame(self) -> AudioFrame:
         await asyncio.sleep(0)
         self.served += 1
-        if self._captured:
-            return self._captured.popleft()
         # A real microphone never runs dry; it keeps delivering silence.
         return self._frames.popleft() if self._frames else silence_frame()
 
     async def discard_backlog(self) -> None:
-        self._captured.clear()
+        pass
 
     def _play(self, audio: Audio) -> int:
         self.played.append(audio.pcm)

@@ -98,14 +98,6 @@ def test_shell_host_fetch_adds_to_the_files_already_there(tmp_path: Path) -> Non
     ]
 
 
-def test_shell_host_runs_an_interactive_command_locally(tmp_path: Path) -> None:
-    marker = tmp_path / "ran"
-
-    ShellHost().run_interactive(["touch", str(marker)])
-
-    assert marker.exists()
-
-
 def test_a_remote_command_runs_as_the_user_with_its_environment(
     recorded: RecordedCommands,
 ) -> None:

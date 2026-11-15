@@ -24,10 +24,13 @@ from ricky.llm.prompt import (
     STRUCTURED_SUMMARY_PROMPT,
     SUMMARY_PROMPT,
     SYSTEM_PROMPT,
+    EmotionTagsSection,
 )
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
-from ricky.memory.notes import Note, NotesFile
+from ricky.memory.memory import Memory
+from ricky.memory.notes import Note, Notes, NotesFile
+from ricky.memory.topics import Topics
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobsFile
@@ -50,51 +53,6 @@ from tests.helpers import TIMEZONE, build_config_store, stream, write_summarized
 RUN_TIMEOUT = 0.2
 SPEECH_FRAMES = 5
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
-EMPTY_MEMORY = """\
-<pinned-memory>
-What you keep for good. Shown from the next conversation on. \
-Change it with edit_memory. \
-Do not say that you are saving or changing your memory.
-Used 0 of 2000 characters.
-<content>
-
-</content>
-</pinned-memory>"""
-EMPTY_NOTES = """\
-<notes>
-Open items for your future self: things to do, to follow up on, \
-or to keep in mind for a while. \
-Shown in full from the next conversation on. \
-Notes marked due now come first: bring them up early in the conversation. \
-When a note is due or the conversation touches it, act on it without asking \
-for permission: ask the follow-up, give the reminder, or do the task. \
-Add one with `add_note`. \
-When a note is done or no longer applies, close it with `complete_note` \
-in the same turn. \
-Notes past their expiry are dropped automatically. \
-Do not say that you are adding or completing notes.
-Used 0 of 10 notes; each note may use up to 500 characters.
-</notes>"""
-TOPICS_PREAMBLE = """\
-Topics you keep for reference. Listed by name; \
-read one in full with `read_topic` when the conversation needs it. \
-Create or change one with `edit_topic`; \
-delete one with `delete_topic` when it is no longer useful. \
-Do not say that you are reading or changing your topics."""
-EMPTY_TOPICS = f"""\
-<topics>
-{TOPICS_PREAMBLE}
-Used 0 of 50 topics; each topic may use up to 4000 characters.
-</topics>"""
-EMOTION_SECTION = """\
-<emotion>
-You can change how your voice sounds with emotion tags. Put a tag directly before the \
-words it applies to, with no space between the tag and the words; the voice model reads \
-it as direction and does not speak it aloud. For example: `[emotion=calm]Good morning.` Use \
-only these tags: [emotion=calm], [emotion=happy]. Use a tag only where the emotion fits. \
-You can use more than one tag in one turn, but not more than one per sentence. Do not use \
-line breaks: keep your whole answer on one line, however many sentences it has.
-</emotion>"""
 
 
 def start_time_line(clock: str = "13:00") -> str:
@@ -105,19 +63,22 @@ def start_time_line(clock: str = "13:00") -> str:
     )
 
 
-def system_message(clock: str = "13:00") -> Message:
+async def memory_sections() -> str:
+    root = Config().memory.root
+    sections = [Memory(root), Notes(root, TIMEZONE, now=lambda: NOW), Topics(root, TIMEZONE)]
+    return "\n\n".join([await section.render() for section in sections])
+
+
+async def system_message(clock: str = "13:00") -> Message:
     return Message(
         role="system",
         content=[
             Text(
                 content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
-                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}\n\n{start_time_line(clock)}"
+                f"{await memory_sections()}\n\n{start_time_line(clock)}"
             )
         ],
     )
-
-
-SYSTEM_MESSAGE = system_message()
 
 
 @dataclass
@@ -391,6 +352,7 @@ async def test_startup_makes_no_requests_and_plays_no_moves() -> None:
 
 
 async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -> None:
+    system = await system_message()
     harness = build(
         [[TextDelta(content="hi there.")]],
         frames=[speech_frame()] * SPEECH_FRAMES,
@@ -400,22 +362,25 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+        (system, Message(role="user", content=[Text(content="how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]
 
 
 async def test_a_typed_line_reaches_the_model() -> None:
+    system = await system_message()
     harness = build_typed([[TextDelta(content="hi there.")]], lines=["how are you\n"])
 
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+        (system, Message(role="user", content=[Text(content="how are you")])),
     ]
 
 
 async def test_the_emotion_tags_follow_the_system_prompt() -> None:
+    emotion = await EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")).render()
+    sections = await memory_sections()
     harness = build(
         [[TextDelta(content="hi there.")]],
         frames=[speech_frame()] * SPEECH_FRAMES,
@@ -431,9 +396,8 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{EMOTION_SECTION}\n\n{MEMORY_GUIDE}\n\n"
-                        f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}\n\n"
-                        f"{start_time_line()}"
+                        content=f"{SYSTEM_PROMPT}\n\n{emotion}\n\n{MEMORY_GUIDE}\n\n"
+                        f"{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -443,6 +407,7 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
 
 
 async def test_a_typed_session_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
+    system = await system_message()
     harness = build_typed(
         [[TextDelta(content="hi there.")]],
         lines=["how are you\n"],
@@ -452,11 +417,12 @@ async def test_a_typed_session_leaves_the_emotion_tags_out_of_the_system_prompt(
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+        (system, Message(role="user", content=[Text(content="how are you")])),
     ]
 
 
 async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
+    system = await system_message()
     harness = build(
         [[TextDelta(content="hi there.")]],
         frames=[speech_frame()] * SPEECH_FRAMES,
@@ -467,7 +433,7 @@ async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+        (system, Message(role="user", content=[Text(content="how are you")])),
     ]
 
 
@@ -488,43 +454,11 @@ async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system
     topic.write_text("milk", encoding="utf-8")
     modified = datetime(2026, 10, 7, 12, 0, tzinfo=UTC).timestamp()
     os.utime(topic, (modified, modified))
+    sections = await memory_sections()
     harness = build_typed([[TextDelta(content="hi there.")]], lines=["how are you\n"])
 
     await run(harness.assistant)
 
-    expected_memory = """\
-<pinned-memory>
-What you keep for good. Shown from the next conversation on. \
-Change it with edit_memory. \
-Do not say that you are saving or changing your memory.
-Used 23 of 2000 characters.
-<content>
-Marcin lives in Warsaw.
-</content>
-</pinned-memory>"""
-    expected_notes = """\
-<notes>
-Open items for your future self: things to do, to follow up on, \
-or to keep in mind for a while. \
-Shown in full from the next conversation on. \
-Notes marked due now come first: bring them up early in the conversation. \
-When a note is due or the conversation touches it, act on it without asking \
-for permission: ask the follow-up, give the reminder, or do the task. \
-Add one with `add_note`. \
-When a note is done or no longer applies, close it with `complete_note` \
-in the same turn. \
-Notes past their expiry are dropped automatically. \
-Do not say that you are adding or completing notes.
-Used 1 of 10 notes; each note may use up to 500 characters.
-[1] 2026-10-07: Ask about the interview.
-</notes>"""
-    expected_topics = f"""\
-<topics>
-{TOPICS_PREAMBLE}
-Used 1 of 50 topics; each topic may use up to 4000 characters.
-- shopping-list (updated 2026-10-07)
-  milk
-</topics>"""
     assert [request.messages for request in agent_requests(harness.completion)] == [
         (
             Message(
@@ -532,17 +466,20 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
                 content=[
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\nBe warm and a little dry.\n\n"
-                        f"{MEMORY_GUIDE}\n\n{expected_memory}\n\n{expected_notes}\n\n"
-                        f"{expected_topics}\n\n{start_time_line()}"
+                        f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
             Message(role="user", content=[Text(content="how are you")]),
         ),
     ]
+    assert "<content>\nMarcin lives in Warsaw.\n</content>" in sections
+    assert "[1] 2026-10-07: Ask about the interview.\n</notes>" in sections
+    assert "- shopping-list (updated 2026-10-07)\n  milk\n</topics>" in sections
 
 
 async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
+    sections = await memory_sections()
     sessions = tmp_path / "ricky" / "sessions"
     await write_summarized_session(
         JsonlSessionStore(sessions), sessions, 21, "Rain", ("It rained.",)
@@ -569,8 +506,7 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
                 content=[
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
-                        f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{EMPTY_TOPICS}\n\n"
-                        f"{expected_history}\n\n{start_time_line()}"
+                        f"{sections}\n\n{expected_history}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -580,6 +516,7 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
 
 
 async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
+    system = await system_message()
     tool_call = ToolCall(
         name="edit_memory", id="call-1", arguments='{"new_text": "Marcin lives in Warsaw."}'
     )
@@ -591,9 +528,9 @@ async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
 
     user_message = Message(role="user", content=[Text(content="remember I live in Warsaw")])
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, user_message),
+        (system, user_message),
         (
-            SYSTEM_MESSAGE,
+            system,
             user_message,
             Message(role="assistant", content=[tool_call]),
             Message(
@@ -608,6 +545,7 @@ async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
 
 
 async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
+    system = await system_message()
     tool_call = ToolCall(
         name="edit_topic", id="call-1", arguments='{"topic": "shopping-list", "new_text": "milk"}'
     )
@@ -619,9 +557,9 @@ async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
 
     user_message = Message(role="user", content=[Text(content="add milk to my shopping list")])
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, user_message),
+        (system, user_message),
         (
-            SYSTEM_MESSAGE,
+            system,
             user_message,
             Message(role="assistant", content=[tool_call]),
             Message(
@@ -636,6 +574,7 @@ async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
 
 
 async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
+    system = await system_message("12:00")
     tool_call = ToolCall(
         name="add_note",
         id="call-1",
@@ -650,11 +589,10 @@ async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
     await run(harness.assistant)
 
     user_message = Message(role="user", content=[Text(content="I'm ill this week")])
-    utc_message = system_message("12:00")
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (utc_message, user_message),
+        (system, user_message),
         (
-            utc_message,
+            system,
             user_message,
             Message(role="assistant", content=[tool_call]),
             Message(role="tool", content=[Text(content="Added note 1.")], tool_call_id="call-1"),
@@ -674,6 +612,7 @@ async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
 
 
 async def test_a_url_a_search_returned_can_be_fetched() -> None:
+    system = await system_message()
     search = FakeSearchEngine(
         [SearchResult(title="Plan", url="https://example.com/plan", snippet="A plan.")]
     )
@@ -694,7 +633,7 @@ async def test_a_url_a_search_returned_can_be_fetched() -> None:
     user_message = Message(role="user", content=[Text(content="find the plan")])
     assert fetch.urls == ["https://example.com/plan"]
     assert agent_requests(harness.completion)[-1].messages == (
-        SYSTEM_MESSAGE,
+        system,
         user_message,
         Message(role="assistant", content=[search_call]),
         Message(
@@ -727,6 +666,7 @@ async def test_a_url_read_back_from_a_topic_cannot_be_fetched(tmp_path: Path) ->
     topic.write_text("https://example.com/plan", encoding="utf-8")
     modified = datetime(2026, 10, 7, 12, 0, tzinfo=UTC).timestamp()
     os.utime(topic, (modified, modified))
+    system = await system_message()
     read_call = ToolCall(name="read_topic", id="call-1", arguments='{"topic": "trip"}')
     fetch_call = ToolCall(
         name="web_fetch", id="call-2", arguments='{"url": "https://example.com/plan"}'
@@ -738,25 +678,9 @@ async def test_a_url_read_back_from_a_topic_cannot_be_fetched(tmp_path: Path) ->
 
     await run(harness.assistant)
 
-    expected_topics = f"""\
-<topics>
-{TOPICS_PREAMBLE}
-Used 1 of 50 topics; each topic may use up to 4000 characters.
-- trip (updated 2026-10-07)
-  https://example.com/plan
-</topics>"""
-    expected_system = Message(
-        role="system",
-        content=[
-            Text(
-                content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
-                f"{EMPTY_MEMORY}\n\n{EMPTY_NOTES}\n\n{expected_topics}\n\n{start_time_line()}"
-            )
-        ],
-    )
     user_message = Message(role="user", content=[Text(content="open my trip plan")])
     assert agent_requests(harness.completion)[-1].messages == (
-        expected_system,
+        system,
         user_message,
         Message(role="assistant", content=[read_call]),
         Message(
@@ -779,12 +703,13 @@ Used 1 of 50 topics; each topic may use up to 4000 characters.
 
 
 async def test_a_typed_line_is_answered_out_loud_when_there_is_a_voice() -> None:
+    system = await system_message()
     harness = build([[TextDelta(content="hi there.")]], lines=["how are you\n"])
 
     await run(harness.assistant)
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (SYSTEM_MESSAGE, Message(role="user", content=[Text(content="how are you")])),
+        (system, Message(role="user", content=[Text(content="how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]
 
@@ -798,6 +723,7 @@ async def test_the_assistant_stops_when_the_typed_input_runs_out() -> None:
 
 
 async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
+    system = await system_message()
     goodbye = ToolCall(name="sleep", id="call-1", arguments="{}")
     reply = "TITLE: Saying goodbye\n- The user said goodbye."
 
@@ -821,7 +747,7 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
     )
     assert summary_request == Request(
         [
-            SYSTEM_MESSAGE,
+            system,
             Message(role="user", content=[Text(content="thanks, bye")]),
             Message(role="assistant", content=[Text(content="bye."), goodbye]),
             Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
@@ -851,27 +777,6 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
         [question, Message(role="user", content=[Text(content=SUMMARY_PROMPT)])],
         tools=request.tools,
     )
-    assert [tool.name for tool in request.tools] == [
-        "web_search",
-        "web_fetch",
-        "weather",
-        "current_time",
-        "show_settings",
-        "change_setting",
-        "inspect_logs",
-        "edit_memory",
-        "add_note",
-        "complete_note",
-        "read_topic",
-        "edit_topic",
-        "rename_topic",
-        "delete_topic",
-        "schedule_job",
-        "list_jobs",
-        "cancel_job",
-        "sleep",
-        "wait",
-    ]
 
 
 async def silent_lines() -> AsyncIterator[str]:

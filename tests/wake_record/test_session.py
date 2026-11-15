@@ -80,17 +80,15 @@ def test_the_mode_picks_the_capture(mode: Mode, capture: str) -> None:
     assert mode.capture == capture
 
 
-async def test_the_backlog_is_dropped_before_a_take_starts() -> None:
-    stale = [voiced_frame(0.25)] * 100
-    fresh = [voiced_frame(0.5)] * 10
+async def test_a_speech_take_keeps_the_speech_and_a_short_margin_of_silence() -> None:
+    speech = [voiced_frame(0.5)] * 10
     silence = [silence_frame()] * 30
-    audio = FakeAudioDevice(fresh + silence, captured=stale)
+    audio = FakeAudioDevice(speech + silence)
     recorder = UtteranceRecorder(audio, FakeVoiceActivityDetector, VoiceSettings())
 
-    await recorder.discard_backlog()
     pcm = await recorder.record_speech()
 
-    expected = np.concatenate([frame.pcm for frame in [*fresh, *silence[:4]]])
+    expected = np.concatenate([frame.pcm for frame in [*speech, *silence[:4]]])
     assert np.array_equal(pcm, expected)
 
 

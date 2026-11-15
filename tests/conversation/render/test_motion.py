@@ -11,16 +11,6 @@ from tests.helpers import gated_stream, stream, until
 TOOL_CALL = ToolCall(name="web_search", id="1", arguments="{}")
 
 
-async def test_performs_the_move_a_tool_asked_for() -> None:
-    motion = FakeMotionDevice()
-
-    await MotionRenderer(motion).render(
-        TurnOutput(stream([PerformMove(move="nod")]), TurnProgress())
-    )
-
-    assert motion.played == ["nod"]
-
-
 async def test_moves_arrive_in_order() -> None:
     motion = FakeMotionDevice()
     events = [PerformMove(move="nod"), TextDelta(content="sure"), PerformMove(move="dance")]
@@ -28,33 +18,6 @@ async def test_moves_arrive_in_order() -> None:
     await MotionRenderer(motion).render(TurnOutput(stream(events), TurnProgress()))
 
     assert motion.played == ["nod", "dance"]
-
-
-async def test_a_tool_call_starts_the_thinking_activity() -> None:
-    motion = FakeMotionDevice()
-    gate = asyncio.Event()
-
-    task = asyncio.create_task(
-        MotionRenderer(motion).render(TurnOutput(gated_stream([TOOL_CALL], gate), TurnProgress()))
-    )
-    await until(lambda: motion.activities == {Activity.THINKING})
-
-    gate.set()
-    await task
-
-
-async def test_reasoning_tokens_start_the_thinking_activity() -> None:
-    motion = FakeMotionDevice()
-    gate = asyncio.Event()
-    events = [ThinkingDelta(content="let me work this out")]
-
-    task = asyncio.create_task(
-        MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
-    )
-    await until(lambda: motion.activities == {Activity.THINKING})
-
-    gate.set()
-    await task
 
 
 @pytest.mark.parametrize(

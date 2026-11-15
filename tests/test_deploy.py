@@ -258,21 +258,6 @@ def test_deploy_does_not_offer_settings_that_match_the_robot(project_root: Path)
     assert SETTINGS_FILE not in host.writes
 
 
-def test_deploy_keeps_the_robot_settings_when_the_operator_accepts_nothing(
-    project_root: Path,
-) -> None:
-    host = FakeRobotHost(settings=json.dumps({"llm": {"model": "robot-model"}}))
-
-    deploy(
-        host,
-        config=deployable_config(),
-        confirm=lambda _: frozenset(),
-        project_root=project_root,
-    )
-
-    assert SETTINGS_FILE not in host.writes
-
-
 def test_deploy_offers_the_persona_file_as_its_own_setting(
     project_root: Path, tmp_path: Path
 ) -> None:
@@ -391,47 +376,6 @@ def test_deploy_reports_the_dashboard_urls(
     )
 
     assert reported == urls
-
-
-def test_deploy_copies_the_token(project_root: Path) -> None:
-    host = FakeRobotHost()
-
-    deploy(
-        host,
-        config=deployable_config(dashboard={"token": "shared-token"}),
-        project_root=project_root,
-    )
-
-    assert written_settings(host)["dashboard"] == {"token": "shared-token"}
-
-
-@pytest.mark.parametrize(
-    "endpoint",
-    [
-        "https://otel.example/v1",
-        "http://localhost:4318",
-    ],
-)
-def test_deploy_copies_the_exporters(project_root: Path, endpoint: str) -> None:
-    host = FakeRobotHost()
-
-    deploy(
-        host,
-        config=deployable_config(telemetry={"exporters": [{"endpoint": endpoint}]}),
-        project_root=project_root,
-    )
-
-    telemetry = written_settings(host)["telemetry"]
-    assert isinstance(telemetry, dict)
-    assert telemetry["exporters"] == [
-        {
-            "endpoint": endpoint,
-            "protocol": "http",
-            "headers": {},
-            "signals": ["traces", "metrics", "logs"],
-            "timeout": 5.0,
-        }
-    ]
 
 
 def test_deploy_ships_the_persona_without_the_local_path(

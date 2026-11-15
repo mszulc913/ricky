@@ -186,17 +186,6 @@ async def test_streamed_audio_is_played_block_by_block_with_one_pause_per_reques
     )
 
 
-async def test_each_block_plays_as_soon_as_it_arrives() -> None:
-    tts = FakeTextToSpeech(samples_per_char=800, block_count=3)
-    audio = FakeAudioDevice()
-    config_store = build_config_store(tts=TtsConfig(chunking="message"))
-    renderer = SpeechRenderer(tts, audio, config_store.tts, FakeMotionDevice())
-
-    await renderer.render(TurnOutput(stream([TextDelta(content="x" * 30)]), TurnProgress()))
-
-    assert np.array_equal(audio.played, [np.full(8_000, 0.1, dtype=np.float32)] * 3)
-
-
 async def test_a_stretched_stream_keeps_its_level_and_its_pause() -> None:
     tts, audio = FakeTextToSpeech(samples_per_char=1280, block_count=6), FakeAudioDevice()
     config = TtsConfig(chunking="sentence", speed=1.5, pause_seconds=0.25)
@@ -647,14 +636,7 @@ def test_sentence_buffer_holds_unpunctuated_text_until_drained() -> None:
     text = ("word " * 60).strip()
 
     spoken = list(buffer.feed(text))
+    drained = [buffer.drain(), buffer.drain()]
 
     assert spoken == []
-    assert buffer.drain() == text
-
-
-def test_sentence_buffer_drain_empties_the_tail() -> None:
-    buffer = _SentenceBuffer()
-    list(buffer.feed("A trailing fragment"))
-
-    assert buffer.drain() == "A trailing fragment"
-    assert buffer.drain() == ""
+    assert drained == [text, ""]

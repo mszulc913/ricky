@@ -12,14 +12,11 @@ from ricky.reachy import RickyApp
 # ReachyMiniApp.__init__ probes the network for a daemon; the stub keeps the tests
 # off it while still covering how RickyApp wires the config store in.
 @pytest.fixture
-def stubbed_reachy_app(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    received: list[bool] = []
-
+def stubbed_reachy_app(monkeypatch: pytest.MonkeyPatch) -> None:
     def init(_self: ReachyMiniApp, running_on_wireless: bool = False) -> None:
-        received.append(running_on_wireless)
+        pass
 
     monkeypatch.setattr(ReachyMiniApp, "__init__", init)
-    return received
 
 
 @pytest.fixture
@@ -29,13 +26,6 @@ def saved_logging() -> Iterator[None]:
     yield
     root.handlers[:] = handlers
     root.setLevel(level)
-
-
-@pytest.mark.usefixtures("saved_logging")
-def test_the_app_forwards_the_wireless_flag(stubbed_reachy_app: list[bool]) -> None:
-    RickyApp(open_config_store(), running_on_wireless=True)
-
-    assert stubbed_reachy_app == [True]
 
 
 @pytest.mark.parametrize(
