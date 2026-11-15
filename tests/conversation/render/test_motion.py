@@ -3,10 +3,10 @@ import asyncio
 import pytest
 
 from ricky.conversation.render import MotionRenderer, TurnOutput
-from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall, TurnProgress
+from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall
 from ricky.robot import Activity
 from tests.fakes import FakeMotionDevice
-from tests.helpers import gated_stream, stream, until
+from tests.helpers import gated_stream, ignore_delivery, stream, until
 
 TOOL_CALL = ToolCall(name="web_search", id="1", arguments="{}")
 
@@ -15,7 +15,7 @@ async def test_moves_arrive_in_order() -> None:
     motion = FakeMotionDevice()
     events = [PerformMove(move="nod"), TextDelta(content="sure"), PerformMove(move="dance")]
 
-    await MotionRenderer(motion).render(TurnOutput(stream(events), TurnProgress()))
+    await MotionRenderer(motion).render(TurnOutput(stream(events), ignore_delivery))
 
     assert motion.played == ["nod", "dance"]
 
@@ -35,7 +35,7 @@ async def test_text_stops_the_thinking_activity_while_the_turn_runs(
     events = [thinking, TextDelta(content="Here you go")]
 
     task = asyncio.create_task(
-        MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(
         lambda: (
@@ -59,7 +59,7 @@ async def test_a_tool_call_after_text_starts_thinking_again() -> None:
     events = [TOOL_CALL, TextDelta(content="let me check"), TOOL_CALL]
 
     task = asyncio.create_task(
-        MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), TurnProgress()))
+        MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
     )
     await until(lambda: len(motion.activity_changes) == 3)
 
@@ -78,7 +78,7 @@ async def test_cancellation_stops_the_thinking_activity() -> None:
     gate = asyncio.Event()
 
     task = asyncio.create_task(
-        MotionRenderer(motion).render(TurnOutput(gated_stream([TOOL_CALL], gate), TurnProgress()))
+        MotionRenderer(motion).render(TurnOutput(gated_stream([TOOL_CALL], gate), ignore_delivery))
     )
     await until(lambda: motion.activities == {Activity.THINKING})
     task.cancel()

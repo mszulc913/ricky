@@ -149,6 +149,10 @@ async def write_summarized_session(
     return session_id
 
 
+def ignore_delivery(_chars: int) -> None:
+    pass
+
+
 async def stream[T](items: Sequence[T]) -> AsyncIterator[T]:
     for item in items:
         yield item

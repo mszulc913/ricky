@@ -228,19 +228,16 @@ async def test_an_edit_shows_in_the_next_session_and_not_the_current_one(tmp_pat
     memory = Memory(tmp_path, max_length=100)
     [tool] = memory.tools
     context = AgentContext(sections=[memory], urls=UrlAllowlist())
-    hello = Message(role="user", content=[Text(content="hello")])
     empty_prompt = await memory.render()
-    await context.add_message(hello)
+    await context.open_session()
 
     await tool.run({"new_text": "likes tea"})
+    await context.open_session()
     current_session = context.messages()
     await context.close_session()
-    await context.add_message(hello)
+    await context.open_session()
 
     edited_prompt = await memory.render()
-    assert current_session == (Message(role="system", content=[Text(content=empty_prompt)]), hello)
-    assert context.messages() == (
-        Message(role="system", content=[Text(content=edited_prompt)]),
-        hello,
-    )
+    assert current_session == (Message(role="system", content=[Text(content=empty_prompt)]),)
+    assert context.messages() == (Message(role="system", content=[Text(content=edited_prompt)]),)
     assert edited_prompt != empty_prompt

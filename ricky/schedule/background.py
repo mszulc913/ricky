@@ -1,4 +1,5 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import aclosing
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -8,8 +9,9 @@ from ricky.config import ConfigView, LlmConfig
 from ricky.conversation.inbox import Delivery, Inbox
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
-from ricky.llm.context import AgentContext
+from ricky.llm.context import AgentContext, Draft
 from ricky.llm.prompt import system_notice
+from ricky.llm.tools import Tool
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.logging import get_logger
 from ricky.schedule.jobs import DueJob
@@ -56,7 +58,8 @@ class BackgroundJobRunner:
             Message(role="user", content=[Text(content=notice)]), session_name=text
         )
         try:
-            reply = await Agent(self._completion, context, self._llm).run(incoming)
+            await context.open_session()
+            answer = await self._run_turn(context.begin_turn(incoming), context.tools)
         except Exception as error:
             logger.exception("background job failed", job_id=job.id)
             self._inbox.add_notice(
@@ -67,13 +70,25 @@ class BackgroundJobRunner:
             return
         finally:
             await context.close_session()
-        answer = reply.text.strip()
         if answer:
             self._inbox.add_notice(
                 f"Background job {job.id} finished: {answer}",
                 get_current_span().get_span_context(),
                 delivery=Delivery.ANY_SESSION,
             )
+
+    async def _run_turn(self, draft: Draft, tools: Sequence[Tool]) -> str:
+        agent = Agent(self._completion, tools, self._llm)
+        try:
+            async with aclosing(agent.turn(draft)) as events:
+                async for _event in events:
+                    pass
+        finally:
+            await draft.finish()
+        reply = next(
+            message for message in reversed(draft.messages()) if message.role == "assistant"
+        )
+        return reply.text.strip()
 
     async def _run_once(self, due_job: DueJob) -> None:
         try:

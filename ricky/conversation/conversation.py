@@ -11,19 +11,20 @@ from opentelemetry.trace import Span, SpanKind
 from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.inbox import Delivery, Inbox
 from ricky.conversation.render import Renderer, TurnOutput
+from ricky.conversation.silence import SilenceClock
 from ricky.failures import (
     Failures,
     ResponseFailed,
     ResponseTeardownFailed,
     SessionCloseFailed,
+    TurnSaveFailed,
     TurnTimedOut,
 )
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
-from ricky.llm.context import AgentContext
-from ricky.llm.prompt import silence_tick
+from ricky.llm.context import AgentContext, Draft
 from ricky.llm.summary import SessionSummarizer
-from ricky.llm.types import EndSession, IncomingMessage, StayQuiet, TurnEvent, TurnProgress
+from ricky.llm.types import EndSession, StayQuiet, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
 from ricky.tracing import (
@@ -50,6 +51,30 @@ class ConversationState(StrEnum):
 class TurnOutcome:
     ended_session: bool = False
     quiet_for: float | None = None
+
+
+@dataclass(frozen=True)
+class Completed:
+    outcome: TurnOutcome
+
+
+@dataclass(frozen=True)
+class Interrupted:
+    pass
+
+
+@dataclass(frozen=True)
+class TimedOut:
+    seconds: float
+
+
+@dataclass(frozen=True)
+class Failed:
+    error: BaseException
+    during_teardown: bool = False
+
+
+type TurnEnd = Completed | Interrupted | TimedOut | Failed
 
 
 class Turn:
@@ -98,11 +123,9 @@ class Conversation:
         self._state = ConversationState.IDLE
         self._turn: asyncio.Task[TurnOutcome] | None = None
         self._jobs = asyncio.Queue[_Job]()
+        self._queued_turns = 0
         self._worker: asyncio.Task[None] | None = None
-        self._silence_ticks = 0
-        self._silent_since = 0.0
-        self._tick_due: float | None = None
-        self._tick_timer: asyncio.TimerHandle | None = None
+        self._silence = SilenceClock(config, on_tick=self.notify, on_limit=self._end_session)
         self._responded = asyncio.Event()
         self._responded.set()
 
@@ -111,7 +134,6 @@ class Conversation:
         return self._state
 
     def submit(self, text: str) -> None:
-        self.interrupt()
         with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
             self._inbox.add_user_input(text, span.get_span_context())
         self.wake()
@@ -131,11 +153,11 @@ class Conversation:
 
     def wake(self) -> None:
         self._open_session()
-        self._hear_human()
+        self._silence.restart()
 
     def keep_alive(self) -> None:
         if self._state is not ConversationState.IDLE:
-            self._hear_human()
+            self._silence.restart()
 
     async def sleep(self) -> None:
         done = asyncio.get_running_loop().create_future()
@@ -162,22 +184,14 @@ class Conversation:
     def _open_session(self) -> None:
         if self._state is not ConversationState.IDLE:
             return
-        self._reset_silence()
+        self._silence.restart()
         self._motion.wake()
         self._become(ConversationState.LISTENING)
-
-    def _hear_human(self) -> None:
-        self._reset_silence()
-        self._reset_tick_timer()
-
-    def _reset_silence(self) -> None:
-        self._silence_ticks = 0
-        self._silent_since = asyncio.get_running_loop().time()
-        self._tick_due = None
 
     def _start_turn(self) -> None:
         self._open_session()
         self._become(ConversationState.RESPONDING)
+        self._queued_turns += 1
         self._enqueue(_RunTurn())
 
     def _become(self, state: ConversationState) -> None:
@@ -186,36 +200,10 @@ class Conversation:
             self._responded.clear()
         else:
             self._responded.set()
-        self._reset_tick_timer()
-
-    def _reset_tick_timer(self) -> None:
-        if self._tick_timer is not None:
-            self._tick_timer.cancel()
-            self._tick_timer = None
-        if self._state is not ConversationState.LISTENING:
-            return
-        loop = asyncio.get_running_loop()
-        due = self._tick_due
-        if due is None:
-            due = loop.time() + self._config.read().tick_interval
-        self._tick_timer = loop.call_at(due, self._tick, context=untraced_context())
-
-    def _tick(self) -> None:
-        self._tick_timer = None
-        self._tick_due = None
-        limit = self._config.read().max_ticks
-        if self._silence_ticks >= limit:
-            self._end_session()
-            return
-        self._silence_ticks += 1
-        silent_for = asyncio.get_running_loop().time() - self._silent_since
-        with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
-            self._inbox.add_notice(
-                silence_tick(self._silence_ticks, limit, silent_for),
-                span.get_span_context(),
-                delivery=Delivery.WAKE,
-            )
-        self._start_turn()
+        if state is ConversationState.LISTENING:
+            self._silence.arm()
+        else:
+            self._silence.disarm()
 
     def _end_session(self, done: asyncio.Future[None] | None = None) -> None:
         self.interrupt()
@@ -234,38 +222,92 @@ class Conversation:
         while True:
             match await self._jobs.get():
                 case _RunTurn():
+                    self._queued_turns -= 1
                     await self._supervise_turn()
+                    if self._state is ConversationState.RESPONDING and not self._queued_turns:
+                        self._become(ConversationState.LISTENING)
                 case _CloseSession(done):
                     await self._close_session(done)
 
     async def _supervise_turn(self) -> None:
         if self._state is not ConversationState.RESPONDING or not self._inbox.has_turn_trigger:
             return
-        turn = asyncio.create_task(self._run_turn())
+        with (
+            self._motion.switch(Activity.ACKNOWLEDGING, on=True),
+            tracer.start_as_current_span(TURN, kind=SpanKind.CONSUMER) as span,
+        ):
+            end = await self._run_turn(span)
+            self._conclude(end, span)
+
+    async def _run_turn(self, span: Span) -> TurnEnd:
+        try:
+            await self._context.open_session()
+        except Exception as error:
+            return Failed(error)
+        # interrupt() or sleep() came during the prompt build
+        if self._state is not ConversationState.RESPONDING:
+            return Interrupted()
+        taken = self._inbox.take()
+        if taken is None:
+            return Interrupted()
+        for source in taken.sources:
+            if source.context.is_valid:
+                span.add_link(source.context, {INPUT_KIND: source.kind})
+        span.set_attribute(TURN_REQUEST, taken.incoming.message.text)
+
+        draft = self._context.begin_turn(taken.incoming)
+        turn = asyncio.create_task(self._respond(draft, span))
         self._turn = turn
+        limit = self._config.read().max_turn_duration
         # wait(), not await: awaiting a turn that was cancelled would raise here
-        await asyncio.wait({turn})
+        done, _ = await asyncio.wait({turn}, timeout=limit)
+        if not done:
+            turn.cancel()
+            await asyncio.wait({turn})
         self._turn = None
-        self._inbox.put_back_inputs_missing_from_history(self._context.messages())
-        if turn.cancelled():
-            return
-        error = turn.exception()
-        if error is not None:
-            # A turn cancelled while a renderer failed ends with a mixed group, not as cancelled.
-            logger.error("response teardown failed", exc_info=error)
-            self._failures.report(ResponseTeardownFailed())
-            return
-        if self._state is ConversationState.IDLE:
-            return
-        outcome = turn.result()
-        if outcome.ended_session:
-            self._end_session()
-            return
-        if outcome.quiet_for is not None:
-            self._tick_due = asyncio.get_running_loop().time() + outcome.quiet_for
-        # An input that came after the turn finished keeps RESPONDING for its own turn.
-        if not self._inbox.has_turn_trigger:
-            self._become(ConversationState.LISTENING)
+
+        try:
+            await draft.finish()
+        except Exception:
+            logger.exception("saving the turn failed")
+            self._failures.report(TurnSaveFailed())
+        session_id = self._context.session_id
+        if session_id is not None:
+            span.set_attribute(CONVERSATION_ID, str(session_id))
+        return _turn_end(turn, limit, timed_out=not done)
+
+    async def _respond(self, draft: Draft, span: Span) -> TurnOutcome:
+        async with Turn(self._agent.turn(draft)) as turn:
+            await self._renderer.render(TurnOutput(turn, draft.mark_delivered))
+        span.set_attribute("ricky.turn.ended_session", turn.outcome.ended_session)
+        return turn.outcome
+
+    def _conclude(self, end: TurnEnd, span: Span) -> None:
+        match end:
+            case Completed() if self._state is ConversationState.IDLE:
+                pass
+            case Completed(TurnOutcome(ended_session=True)):
+                self._end_session()
+            case Completed(TurnOutcome(quiet_for=seconds)) if seconds is not None:
+                self._silence.delay(seconds)
+            case TimedOut(seconds):
+                fail_span(span, TimeoutError(f"the turn took longer than {seconds:g} seconds"))
+                logger.error("turn timed out", seconds=seconds)
+                self._failures.report(TurnTimedOut(seconds))
+            case Failed(error, during_teardown=True):
+                fail_span(span, error)
+                logger.error("response teardown failed", exc_info=error)
+                self._failures.report(ResponseTeardownFailed())
+            case Failed(error):
+                fail_span(span, error)
+                refusal = _refusal(error)
+                if refusal is None:
+                    logger.error("response failed", exc_info=error)
+                else:
+                    logger.error("response failed", error=refusal)
+                self._failures.report(ResponseFailed(refusal))
+            case Completed() | Interrupted():
+                pass
 
     async def _close_session(self, done: asyncio.Future[None] | None) -> None:
         try:
@@ -279,60 +321,6 @@ class Conversation:
             if done is not None and not done.done():
                 done.set_result(None)
 
-    async def _run_turn(self) -> TurnOutcome:
-        with (
-            self._motion.switch(Activity.ACKNOWLEDGING, on=True),
-            tracer.start_as_current_span(TURN, kind=SpanKind.CONSUMER) as span,
-        ):
-            progress = TurnProgress()
-            limit = self._config.read().max_turn_duration
-            deadline = asyncio.timeout(limit)
-            try:
-                async with (
-                    deadline,
-                    Turn(self._agent.turn(lambda: self._take(span), progress)) as turn,
-                ):
-                    await self._renderer.render(TurnOutput(turn, progress))
-            except asyncio.CancelledError:
-                if progress.committed:
-                    await self._agent.note_interruption()
-                raise
-            except Exception as error:
-                fail_span(span, error)
-                if deadline.expired():
-                    if progress.committed:
-                        await self._agent.note_interruption()
-                    logger.error("turn timed out", seconds=limit)
-                    self._failures.report(TurnTimedOut(limit))
-                else:
-                    self._report_failure(error)
-                return TurnOutcome()
-            finally:
-                span.set_attribute(TURN_REQUEST, self._inbox.taken_text)
-
-            span.set_attribute("ricky.turn.ended_session", turn.outcome.ended_session)
-            session_id = self._context.session_id
-            if session_id is not None:
-                span.set_attribute(CONVERSATION_ID, str(session_id))
-            return turn.outcome
-
-    def _report_failure(self, error: Exception) -> None:
-        refusal = _refusal(error)
-        if refusal is None:
-            logger.error("response failed", exc_info=error)
-        else:
-            logger.error("response failed", error=refusal)
-        self._failures.report(ResponseFailed(refusal))
-
-    def _take(self, span: Span) -> IncomingMessage | None:
-        taken = self._inbox.take()
-        if taken is None:
-            return None
-        for source in taken.sources:
-            if source.context.is_valid:
-                span.add_link(source.context, {INPUT_KIND: source.kind})
-        return taken.incoming
-
 
 class _RunTurn:
     pass
@@ -344,6 +332,16 @@ class _CloseSession:
 
 
 type _Job = _RunTurn | _CloseSession
+
+
+def _turn_end(turn: asyncio.Task[TurnOutcome], limit: float, *, timed_out: bool) -> TurnEnd:
+    if turn.cancelled():
+        return TimedOut(limit) if timed_out else Interrupted()
+    error = turn.exception()
+    if error is None:
+        return Completed(turn.result())
+    # A turn cancelled while a renderer failed ends with a mixed group, not as cancelled.
+    return Failed(error, during_teardown=turn.cancelling() > 0)
 
 
 # A refusal says everything in its message, so it needs no traceback; anything else is a bug.
