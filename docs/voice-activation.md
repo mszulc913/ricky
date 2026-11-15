@@ -42,8 +42,8 @@ stateDiagram-v2
 `wake()` moves `IDLE` to `LISTENING`. `submit()` queues a turn and moves to `RESPONDING`.
 It does not stop a running turn: a sentence that comes during a turn waits for the next
 turn. One worker task runs the turns and closes the sessions in order. So a new turn starts
-only after the turn before it has stopped. The `sleep` tool ends
-the turn with `EndSession`, which closes the session and returns to `IDLE`.
+only after the turn before it has stopped. The `sleep` tool takes the goodbye as an argument.
+`SpeechRenderer` speaks it, and then `EndSession` closes the session and returns to `IDLE`.
 
 Failures and background jobs leave notices for the model in the `Inbox`. A notice waits
 for the next sentence. The end of a session drops failure notices but keeps the results
@@ -101,9 +101,9 @@ WebRTC echo cancellation in its capture pipeline. The host audio device has none
 
 The session closes after a silence. After each `conversation.tick_interval` of silence in
 `LISTENING`, ricky gets a silence tick: a notice that starts a turn. The notice tells the model
-how long the human has not spoken and how many ticks are left. The model can ask whether the
-human is still there, call `sleep`, or call `wait` to stay quiet. `wait` with a number of
-seconds delays the next tick, for example when the human asks for five minutes. A reminder turn
+how long the human has not spoken, how many ticks are left, and how to answer. The model can
+ask whether the human is still there, call `sleep`, or call `wait` to stay quiet. `wait` with a
+number of seconds delays the next tick, for example when the human asks for five minutes. A reminder turn
 during the wait does not move that tick. After `conversation.max_ticks` ticks, the next tick
 closes the session without a turn. Each tick costs one LLM request. With the default settings,
 ricky gets three ticks 30 s apart and sleeps after about two minutes of silence. `wake()`,

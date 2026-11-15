@@ -302,9 +302,8 @@ async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -
                     "name": "move",
                     "description": "Perform one of the available movements: nod",
                     "parameters": {
-                        "properties": {"move": {"title": "Move", "type": "string"}},
+                        "properties": {"move": {"type": "string"}},
                         "required": ["move"],
-                        "title": "MoveArgs",
                         "type": "object",
                     },
                 },

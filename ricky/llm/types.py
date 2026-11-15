@@ -83,7 +83,8 @@ class PerformMove:
 
 
 @dataclass(frozen=True)
-class EndSession: ...
+class EndSession:
+    goodbye: str = ""
 
 
 @dataclass(frozen=True)

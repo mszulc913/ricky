@@ -19,8 +19,11 @@ from ricky.integrations.web.fetch import Page
 from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
 from ricky.llm.prompt import (
+    BACKGROUND_JOB_RULES,
+    DEFAULT_PERSONA,
     HISTORY_PREAMBLE,
     MEMORY_GUIDE,
+    REMINDER_RULES,
     STRUCTURED_SUMMARY_PROMPT,
     SUMMARY_PROMPT,
     SYSTEM_PROMPT,
@@ -33,7 +36,7 @@ from ricky.memory.notes import Note, Notes, NotesFile
 from ricky.memory.topics import Topics
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
-from ricky.schedule import Job, JobKind, JobsFile
+from ricky.schedule import Job, JobKind, Jobs, JobsFile
 from ricky.tasks import BackgroundTasks
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
@@ -65,7 +68,12 @@ def start_time_line(clock: str = "13:00") -> str:
 
 async def memory_sections() -> str:
     root = Config().memory.root
-    sections = [Memory(root), Notes(root, TIMEZONE, now=lambda: NOW), Topics(root, TIMEZONE)]
+    sections = [
+        Memory(root),
+        Notes(root, TIMEZONE, now=lambda: NOW),
+        Topics(root, TIMEZONE),
+        Jobs(root, TIMEZONE, now=lambda: NOW),
+    ]
     return "\n\n".join([await section.render() for section in sections])
 
 
@@ -74,7 +82,7 @@ async def system_message(clock: str = "13:00") -> Message:
         role="system",
         content=[
             Text(
-                content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
+                content=f"{SYSTEM_PROMPT}\n\n{DEFAULT_PERSONA}\n\n{MEMORY_GUIDE}\n\n"
                 f"{await memory_sections()}\n\n{start_time_line(clock)}"
             )
         ],
@@ -396,8 +404,8 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{emotion}\n\n{MEMORY_GUIDE}\n\n"
-                        f"{sections}\n\n{start_time_line()}"
+                        content=f"{SYSTEM_PROMPT}\n\n{emotion}\n\n{DEFAULT_PERSONA}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -505,7 +513,7 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{MEMORY_GUIDE}\n\n"
+                        content=f"{SYSTEM_PROMPT}\n\n{DEFAULT_PERSONA}\n\n{MEMORY_GUIDE}\n\n"
                         f"{sections}\n\n{expected_history}\n\n{start_time_line()}"
                     )
                 ],
@@ -714,6 +722,19 @@ async def test_a_typed_line_is_answered_out_loud_when_there_is_a_voice() -> None
     assert harness.tts.synthesized == ["hi there."]
 
 
+async def test_the_goodbye_given_to_sleep_is_spoken_before_ricky_sleeps() -> None:
+    goodbye = ToolCall(name="sleep", id="call-1", arguments='{"goodbye": "See you at dinner."}')
+    harness = build(
+        [[goodbye], [TextDelta(content="TITLE: Goodbye\n- The human left.")]],
+        lines=["thanks, bye\n"],
+    )
+
+    await run(harness.assistant)
+
+    assert harness.tts.synthesized == ["See you at dinner."]
+    assert not harness.motion.awake
+
+
 async def test_the_assistant_stops_when_the_typed_input_runs_out() -> None:
     harness = build([[TextDelta(content="hi there.")]], lines=["how are you\n"])
 
@@ -724,12 +745,12 @@ async def test_the_assistant_stops_when_the_typed_input_runs_out() -> None:
 
 async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
     system = await system_message()
-    goodbye = ToolCall(name="sleep", id="call-1", arguments="{}")
+    goodbye = ToolCall(name="sleep", id="call-1", arguments='{"goodbye": "Bye."}')
     reply = "TITLE: Saying goodbye\n- The user said goodbye."
 
     async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
         harness = build_typed(
-            [[TextDelta(content="bye."), goodbye], [TextDelta(content=reply)]],
+            [[goodbye], [TextDelta(content=reply)]],
             lines=["thanks, bye\n"],
             tasks=tasks,
         )
@@ -749,7 +770,7 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
         [
             system,
             Message(role="user", content=[Text(content="thanks, bye")]),
-            Message(role="assistant", content=[Text(content="bye."), goodbye]),
+            Message(role="assistant", content=[goodbye]),
             Message(role="tool", content=[Text(content="Going to sleep.")], tool_call_id="call-1"),
             Message(role="user", content=[Text(content=SUMMARY_PROMPT)]),
         ],
@@ -826,7 +847,8 @@ async def test_a_due_reminder_wakes_the_assistant_and_reaches_the_model(tmp_path
             content=[
                 Text(
                     content='<system-notice at="2026-11-03 13:00">'
-                    "Reminder job 1 was due at 2026-11-03 13:00: Check the oven.</system-notice>"
+                    "Reminder job 1 was due at 2026-11-03 13:00: Check the oven.\n"
+                    f"{REMINDER_RULES}</system-notice>"
                 )
             ],
         ),
@@ -851,7 +873,8 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
             content=[
                 Text(
                     content='<system-notice at="2026-11-03 13:00">'
-                    "Background job 1 was due at 2026-11-03 13:00: Check the oven.</system-notice>"
+                    "Background job 1 was due at 2026-11-03 13:00: Check the oven.\n"
+                    f"{BACKGROUND_JOB_RULES}</system-notice>"
                 )
             ],
         ),

@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from ricky.conversation.render import MotionRenderer, TurnOutput
-from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall
+from ricky.llm.types import EndSession, PerformMove, TextDelta, ThinkingDelta, ToolCall
 from ricky.robot import Activity
 from tests.fakes import FakeMotionDevice
 from tests.helpers import gated_stream, ignore_delivery, stream, until
@@ -33,6 +33,30 @@ async def test_text_stops_the_thinking_activity_while_the_turn_runs(
     motion = FakeMotionDevice()
     gate = asyncio.Event()
     events = [thinking, TextDelta(content="Here you go")]
+
+    task = asyncio.create_task(
+        MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), ignore_delivery))
+    )
+    await until(
+        lambda: (
+            motion.activity_changes
+            == [
+                ("start", Activity.THINKING),
+                ("stop", Activity.THINKING),
+            ]
+        )
+    )
+
+    assert not task.done()
+
+    gate.set()
+    await task
+
+
+async def test_a_goodbye_stops_the_thinking_activity_while_the_turn_runs() -> None:
+    motion = FakeMotionDevice()
+    gate = asyncio.Event()
+    events = [TOOL_CALL, EndSession("See you at dinner.")]
 
     task = asyncio.create_task(
         MotionRenderer(motion).render(TurnOutput(gated_stream(events, gate), ignore_delivery))

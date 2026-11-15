@@ -13,21 +13,6 @@ from tests.helpers import TIMEZONE
 LATE_EVENING_UTC = datetime(2026, 11, 3, 23, 30, tzinfo=UTC)
 WARSAW_TODAY = date(2026, 11, 4)
 
-NOTES_PREAMBLE = (
-    "<notes>\n"
-    "Open items for your future self: things to do, to follow up on, "
-    "or to keep in mind for a while. "
-    "Shown in full from the next conversation on. "
-    "Notes marked due now come first: bring them up early in the conversation. "
-    "When a note is due or the conversation touches it, act on it without asking "
-    "for permission: ask the follow-up, give the reminder, or do the task. "
-    "Add one with `add_note`. "
-    "When a note is done or no longer applies, close it with `complete_note` "
-    "in the same turn. "
-    "Notes past their expiry are dropped automatically. "
-    "Do not say that you are adding or completing notes.\n"
-)
-
 
 def build_notes(root: Path, now: datetime = LATE_EVENING_UTC, **limits: int) -> Notes:
     return Notes(root, TIMEZONE, now=lambda: now, **limits)
@@ -240,13 +225,13 @@ def test_a_note_at_the_length_limit_is_accepted(tmp_path: Path) -> None:
     assert notes.notes() == [note]
 
 
-async def test_an_empty_block_still_tells_the_model_about_notes(tmp_path: Path) -> None:
+async def test_an_empty_block_still_shows_the_budget(tmp_path: Path) -> None:
     notes = build_notes(tmp_path, max_notes=10)
 
     prompt = await notes.render()
 
     assert prompt == (
-        f"{NOTES_PREAMBLE}Used 0 of 10 notes; each note may use up to 500 characters.\n</notes>"
+        "<notes>\nUsed 0 of 10 notes; each note may use up to 500 characters.\n</notes>"
     )
 
 
@@ -258,7 +243,7 @@ async def test_the_block_shows_every_note_in_full_oldest_first(tmp_path: Path) -
     prompt = await notes.render()
 
     assert prompt == (
-        f"{NOTES_PREAMBLE}"
+        "<notes>\n"
         "Used 2 of 10 notes; each note may use up to 500 characters.\n"
         "[1] 2026-11-04: Marcin has a job interview on Thursday; ask how it went.\n"
         "[2] 2026-11-04, until 2026-11-08: Marcin is ill this week.\n"
@@ -276,7 +261,7 @@ async def test_due_notes_come_first_and_are_marked_due_now(tmp_path: Path) -> No
     prompt = await two_days_later.render()
 
     assert prompt == (
-        f"{NOTES_PREAMBLE}"
+        "<notes>\n"
         "Used 4 of 10 notes; each note may use up to 500 characters.\n"
         "[2] 2026-11-04, due now (2026-11-06): Ask how the interview went.\n"
         "[3] 2026-11-04, due now (2026-11-05): Remind Marcin to water the plants.\n"

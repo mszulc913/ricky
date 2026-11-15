@@ -26,6 +26,7 @@ from ricky.failures import (
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext, ClosedSession, Draft
+from ricky.llm.prompt import silence_tick
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import (
@@ -716,13 +717,7 @@ async def test_silence_sends_counted_ticks_and_closes_the_session_after_the_last
     harness.conversation.wake()
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
-    assert harness.agent.texts == [
-        notice("The human has not spoken for 0 seconds. Silence tick 1 of 2."),
-        notice(
-            "The human has not spoken for 0 seconds. Silence tick 2 of 2. "
-            "The session closes at the next tick."
-        ),
-    ]
+    assert harness.agent.texts == [notice(silence_tick(1, 2, 0)), notice(silence_tick(2, 2, 0))]
     assert not harness.motion.awake
 
     await harness.conversation.aclose()
@@ -736,10 +731,7 @@ async def test_speech_restarts_the_tick_count() -> None:
     harness.conversation.keep_alive()
     await until(lambda: len(harness.agent.texts) == 2)
 
-    assert harness.agent.texts == [
-        notice("The human has not spoken for 0 seconds. Silence tick 1 of 2."),
-        notice("The human has not spoken for 0 seconds. Silence tick 1 of 2."),
-    ]
+    assert harness.agent.texts == [notice(silence_tick(1, 2, 0)), notice(silence_tick(1, 2, 0))]
 
     await harness.conversation.aclose()
 

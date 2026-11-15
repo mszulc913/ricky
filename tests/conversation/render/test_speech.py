@@ -16,7 +16,7 @@ from ricky.conversation.render.speech import (
     _Chunk,
     _SentenceBuffer,
 )
-from ricky.llm.types import TextDelta, ToolCall
+from ricky.llm.types import EndSession, TextDelta, ToolCall
 from ricky.robot import PCM, Activity, Audio
 from tests.fakes import SAMPLE_RATE, FakeAudioDevice, FakeMotionDevice, FakeTextToSpeech
 from tests.helpers import (
@@ -404,6 +404,26 @@ async def test_a_barge_in_counts_the_speech_delivered_across_a_tool_call() -> No
     assert marks == [len(FIRST) + 4]
 
 
+async def test_a_barge_in_during_the_goodbye_marks_only_the_answer_delivered() -> None:
+    tts, audio = FakeTextToSpeech(samples_per_char=1600), QueuedAudioDevice()
+    audio.backlog = 1.0
+    renderer = renderer_stopped_at(tts, audio, 3.15, TtsConfig(chunking="message"))
+    marks: list[int] = []
+    events = [
+        TextDelta(content=FIRST),
+        ToolCall(name="sleep", id="1", arguments='{"goodbye": "See you at dinner."}'),
+        EndSession("See you at dinner."),
+    ]
+
+    task = asyncio.create_task(renderer.render(TurnOutput(stream(events), marks.append)))
+    await until(lambda: len(audio.played) == 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert marks == [len(FIRST)]
+
+
 @pytest.mark.parametrize(
     ("tts", "delivered"),
     [
@@ -557,6 +577,34 @@ async def test_the_answer_before_a_tool_call_is_spoken_while_the_tool_runs() -> 
 
     gate.set()
     await task
+
+
+async def test_the_goodbye_of_the_session_end_is_spoken_after_the_answer() -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    marks: list[int] = []
+    events = [
+        TextDelta(content=FIRST),
+        ToolCall(name="sleep", id="1", arguments='{"goodbye": " See you at dinner. "}'),
+        EndSession(" See you at dinner. "),
+    ]
+
+    await speech_renderer(tts, audio).render(TurnOutput(stream(events), marks.append))
+
+    assert tts.synthesized == [FIRST, "See you at dinner."]
+    assert marks == [len(FIRST)]
+
+
+@pytest.mark.parametrize("goodbye", ["", "  "])
+async def test_a_session_end_without_a_goodbye_says_nothing(goodbye: str) -> None:
+    tts, audio = FakeTextToSpeech(), FakeAudioDevice()
+    marks: list[int] = []
+    events = [ToolCall(name="sleep", id="1", arguments="{}"), EndSession(goodbye)]
+
+    await speech_renderer(tts, audio).render(TurnOutput(stream(events), marks.append))
+
+    assert tts.synthesized == []
+    assert audio.played == []
+    assert marks == [0]
 
 
 async def test_non_text_events_are_ignored() -> None:
@@ -747,7 +795,7 @@ def test_sentence_buffer_looks_past_a_whitespace_only_boundary() -> None:
 
     spoken = list(buffer.feed(f"{' ' * 12}\nHello there. Next one is here. "))
 
-    assert spoken == [_Chunk("Hello there.", 13), _Chunk("Next one is here.", 26)]
+    assert spoken == [_Chunk("Hello there.", 13, 25), _Chunk("Next one is here.", 26, 43)]
 
 
 def test_sentence_buffer_holds_unpunctuated_text_until_drained() -> None:
@@ -758,4 +806,4 @@ def test_sentence_buffer_holds_unpunctuated_text_until_drained() -> None:
     drained = [buffer.drain(), buffer.drain()]
 
     assert spoken == []
-    assert drained == [_Chunk(text, 0), None]
+    assert drained == [_Chunk(text, 0, len(text)), None]

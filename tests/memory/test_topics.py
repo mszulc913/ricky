@@ -148,74 +148,6 @@ def test_a_topic_at_the_length_limit_is_accepted(tmp_path: Path) -> None:
     assert topics.topics() == ["a" * 60]
 
 
-def test_a_rename_moves_the_topic(tmp_path: Path) -> None:
-    topics = Topics(tmp_path, TIMEZONE, max_length=100)
-    topics.edit("shopping", "", "milk")
-
-    topics.rename("shopping", "shopping-list")
-
-    assert topics.topics() == ["shopping-list"]
-    assert topics.read("shopping-list") == "milk"
-
-
-def test_a_rename_onto_an_existing_topic_is_refused(tmp_path: Path) -> None:
-    topics = Topics(tmp_path, TIMEZONE, max_length=100)
-    topics.edit("shopping", "", "milk")
-    topics.edit("shopping-list", "", "bread")
-
-    with pytest.raises(MemoryRefusedError) as error:
-        topics.rename("shopping", "shopping-list")
-
-    assert str(error.value) == "topic shopping-list already exists"
-    assert topics.read("shopping") == "milk"
-    assert topics.read("shopping-list") == "bread"
-
-
-def test_a_rename_onto_the_same_topic_is_refused(tmp_path: Path) -> None:
-    topics = Topics(tmp_path, TIMEZONE, max_length=100)
-    topics.edit("shopping-list", "", "milk")
-
-    with pytest.raises(MemoryRefusedError) as error:
-        topics.rename("shopping-list", "shopping-list")
-
-    assert str(error.value) == "topic and new_topic are the same"
-    assert topics.read("shopping-list") == "milk"
-
-
-@pytest.mark.parametrize(
-    ("new_topic", "message"),
-    [
-        pytest.param(
-            "../other",
-            "new_topic '../other' is not lowercase words joined by hyphens",
-            id="traversal",
-        ),
-        pytest.param(
-            "Shopping",
-            "new_topic 'Shopping' is not lowercase words joined by hyphens",
-            id="uppercase",
-        ),
-        pytest.param(
-            "a" * 61,
-            f"new_topic {'a' * 61!r} is 61 characters; the limit is 60",
-            id="too-long",
-        ),
-    ],
-)
-def test_a_rename_to_a_topic_that_is_not_a_slug_is_refused(
-    tmp_path: Path, new_topic: str, message: str
-) -> None:
-    topics = Topics(tmp_path, TIMEZONE, max_length=100)
-    topics.edit("shopping-list", "", "milk")
-
-    with pytest.raises(MemoryRefusedError) as error:
-        topics.rename("shopping-list", new_topic)
-
-    assert str(error.value) == message
-    assert sorted(path.name for path in tmp_path.rglob("*")) == ["shopping-list.md", "topics"]
-    assert topics.read("shopping-list") == "milk"
-
-
 def test_a_delete_removes_the_topic(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE)
     topics.edit("shopping-list", "", "milk")
@@ -225,20 +157,13 @@ def test_a_delete_removes_the_topic(tmp_path: Path) -> None:
     assert list((tmp_path / "topics").iterdir()) == []
 
 
-async def test_an_empty_index_still_tells_the_model_about_topics(tmp_path: Path) -> None:
+async def test_an_empty_index_still_shows_the_budget(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE, max_topics=50)
 
     prompt = await topics.render()
 
     assert prompt == (
-        "<topics>\n"
-        "Topics you keep for reference. Listed by name; "
-        "read one in full with `read_topic` when the conversation needs it. "
-        "Create or change one with `edit_topic`; "
-        "delete one with `delete_topic` when it is no longer useful. "
-        "Do not say that you are reading or changing your topics.\n"
-        "Used 0 of 50 topics; each topic may use up to 4000 characters.\n"
-        "</topics>"
+        "<topics>\nUsed 0 of 50 topics; each topic may use up to 4000 characters.\n</topics>"
     )
 
 
@@ -263,11 +188,6 @@ async def test_the_index_lists_the_topics_with_their_local_date_and_summary(
 
     assert prompt == (
         "<topics>\n"
-        "Topics you keep for reference. Listed by name; "
-        "read one in full with `read_topic` when the conversation needs it. "
-        "Create or change one with `edit_topic`; "
-        "delete one with `delete_topic` when it is no longer useful. "
-        "Do not say that you are reading or changing your topics.\n"
         "Used 2 of 50 topics; each topic may use up to 4000 characters.\n"
         "- shopping-list (updated 2026-10-08)\n"
         "  Groceries to buy.\n"
@@ -295,11 +215,6 @@ async def test_the_index_shows_the_first_non_blank_line_cut_to_the_limit(
 
     assert prompt == (
         "<topics>\n"
-        "Topics you keep for reference. Listed by name; "
-        "read one in full with `read_topic` when the conversation needs it. "
-        "Create or change one with `edit_topic`; "
-        "delete one with `delete_topic` when it is no longer useful. "
-        "Do not say that you are reading or changing your topics.\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
         "- shopping-list (updated 2026-10-07)\n"
         f"  {summary}\n"
@@ -316,11 +231,6 @@ async def test_the_index_shows_only_the_name_of_a_blank_topic(tmp_path: Path, te
 
     assert prompt == (
         "<topics>\n"
-        "Topics you keep for reference. Listed by name; "
-        "read one in full with `read_topic` when the conversation needs it. "
-        "Create or change one with `edit_topic`; "
-        "delete one with `delete_topic` when it is no longer useful. "
-        "Do not say that you are reading or changing your topics.\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
         "- shopping-list (updated 2026-10-07)\n"
         "</topics>"
@@ -337,11 +247,6 @@ async def test_the_index_skips_files_that_are_not_topics(tmp_path: Path) -> None
 
     assert prompt == (
         "<topics>\n"
-        "Topics you keep for reference. Listed by name; "
-        "read one in full with `read_topic` when the conversation needs it. "
-        "Create or change one with `edit_topic`; "
-        "delete one with `delete_topic` when it is no longer useful. "
-        "Do not say that you are reading or changing your topics.\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
         "- shopping-list (updated 2026-10-07)\n"
         "  milk\n"
@@ -361,11 +266,6 @@ async def test_a_topic_that_is_not_utf8_is_listed_as_unreadable(tmp_path: Path) 
 
     assert prompt == (
         "<topics>\n"
-        "Topics you keep for reference. Listed by name; "
-        "read one in full with `read_topic` when the conversation needs it. "
-        "Create or change one with `edit_topic`; "
-        "delete one with `delete_topic` when it is no longer useful. "
-        "Do not say that you are reading or changing your topics.\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
         "- shopping-list (could not be read: 'utf-8' codec can't decode byte 0xff "
         "in position 0: invalid start byte)\n"
@@ -373,17 +273,15 @@ async def test_a_topic_that_is_not_utf8_is_listed_as_unreadable(tmp_path: Path) 
     )
 
 
-async def test_the_tools_create_rename_read_and_delete_a_topic(tmp_path: Path) -> None:
+async def test_the_tools_create_read_and_delete_a_topic(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE, max_length=100)
-    read_topic, edit_topic, rename_topic, delete_topic = topics.tools
+    read_topic, edit_topic, delete_topic = topics.tools
 
-    edited = await edit_topic.run({"topic": "shopping", "new_text": "milk"})
-    renamed = await rename_topic.run({"topic": "shopping", "new_topic": "shopping-list"})
+    edited = await edit_topic.run({"topic": "shopping-list", "new_text": "milk"})
     read = await read_topic.run({"topic": "shopping-list"})
     deleted = await delete_topic.run({"topic": "shopping-list"})
 
     assert edited == ToolResult("Used 4 of 100 characters.")
-    assert renamed == ToolResult("Renamed shopping to shopping-list.")
     assert read == ToolResult("Used 4 of 100 characters.\nmilk")
     assert deleted == ToolResult("Deleted shopping-list.")
     assert topics.topics() == []
@@ -409,12 +307,6 @@ async def test_the_tools_create_rename_read_and_delete_a_topic(tmp_path: Path) -
             {"topic": "holidays", "text_to_replace": "eggs", "new_text": "oat milk"},
             "topic holidays does not exist; leave text_to_replace empty to create it",
             id="edit-missing-topic",
-        ),
-        pytest.param(
-            "rename_topic",
-            {"topic": "holidays", "new_topic": "trips"},
-            "topic holidays does not exist",
-            id="rename",
         ),
         pytest.param(
             "delete_topic",

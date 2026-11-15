@@ -1,7 +1,7 @@
 from typing import override
 
 from ricky.conversation.render.base import Renderer, TurnOutput
-from ricky.llm.types import PerformMove, TextDelta, ThinkingDelta, ToolCall
+from ricky.llm.types import EndSession, PerformMove, TextDelta, ThinkingDelta, ToolCall
 from ricky.robot import Activity, MotionDevice
 
 
@@ -21,4 +21,6 @@ class MotionRenderer(Renderer):
                     case ThinkingDelta() | ToolCall():
                         thinking.on()
                     case TextDelta():
+                        thinking.off()
+                    case EndSession(goodbye=goodbye) if goodbye.strip():
                         thinking.off()

@@ -12,7 +12,7 @@ from opentelemetry.trace import Span
 
 from ricky.config import ConfigView, TtsConfig
 from ricky.conversation.render.base import Renderer, TurnOutput
-from ricky.llm.types import TextDelta, ToolCall, TurnEvent
+from ricky.llm.types import EndSession, TextDelta, ToolCall, TurnEvent
 from ricky.robot import PCM, Activity, ActivitySwitch, Audio, AudioDevice, MotionDevice
 from ricky.tracing import SPEAK, SPEECH_DURATION, SPEECH_STARTED_NS
 from ricky.voice.effects import TimeStretch, amplify
@@ -83,6 +83,7 @@ class SpeechRenderer(Renderer):
 class _Chunk:
     text: str
     start: int
+    end: int
 
 
 class _Speech:
@@ -105,7 +106,7 @@ class _Speech:
             chars = playback.heard(now_ns)
             if not chars:
                 break
-            mark = playback.chunk.start + chars
+            mark = min(playback.chunk.start + chars, playback.chunk.end)
             if chars < len(playback.chunk.text):
                 break
         return mark
@@ -196,7 +197,7 @@ class _MessageBuffer:
         self._offset += len(self._buffer) - len(rest)
         self._buffer = rest
         text = raw.strip()
-        return _Chunk(text, start) if text else None
+        return _Chunk(text, start, start + len(text)) if text else None
 
 
 class _SentenceBuffer(_MessageBuffer):
@@ -234,6 +235,8 @@ async def _chunks(
                 tail = buffer.drain()
                 if tail is not None:
                     yield tail
+            case EndSession(goodbye=goodbye) if goodbye.strip():
+                yield _Chunk(goodbye.strip(), buffer.received, buffer.received)
     tail = buffer.drain()
     if tail is not None:
         yield tail

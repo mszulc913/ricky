@@ -55,8 +55,10 @@ precedence over the settings file): `RICKY_API_URL`, `RICKY_API_KEY`,
 You can personalize ricky's system prompt with the `RICKY.md` file
 (`$XDG_CONFIG_HOME/ricky/RICKY.md`, typically `~/.config/ricky/RICKY.md`).
 `ricky` reads it at the start of each conversation and injects it into the system
-prompt. Use it to set ricky's personality, record facts about your household, or
-direct how ricky behaves. A missing file is ignored.
+prompt. Use it to set ricky's character, record facts about your household, or direct how ricky
+behaves. Without the file, ricky uses the default persona in
+[`ricky/llm/RICKY.md`](ricky/llm/RICKY.md). Your file replaces the default completely, so
+start from a copy of it. An empty file gives ricky no persona.
 
 `ricky deploy` keeps the robot's settings. Pass `--copy-settings` to select each
 setting and the persona file to copy to the robot.

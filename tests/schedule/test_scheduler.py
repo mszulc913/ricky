@@ -9,7 +9,7 @@ from structlog.testing import capture_logs
 
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.llm.context import AgentContext
-from ricky.llm.prompt import StaticSection
+from ricky.llm.prompt import BACKGROUND_RESULT_RULES, REMINDER_RULES, StaticSection
 from ricky.llm.types import IncomingMessage, Message, Text, TextDelta
 from ricky.llm.urls import UrlAllowlist
 from ricky.schedule import BackgroundJobRunner, JobKind, Jobs, Scheduler
@@ -30,8 +30,10 @@ class Clock:
         return self.now
 
 
-def noticed(text: str) -> TakenInputs:
-    content = f'<system-notice at="2026-11-04 07:30">{text}</system-notice>'
+def noticed(result: str) -> TakenInputs:
+    content = (
+        f'<system-notice at="2026-11-04 07:30">{result}\n{BACKGROUND_RESULT_RULES}</system-notice>'
+    )
     return TakenInputs(
         IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
         [InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE)],
@@ -66,7 +68,9 @@ async def test_due_jobs_reach_the_conversation_by_their_kind(tmp_path: Path) -> 
 
         scheduler.tick()
 
-    assert notified == ["Reminder job 1 was due at 2026-11-04 07:31: Wake the human up."]
+    assert notified == [
+        f"Reminder job 1 was due at 2026-11-04 07:31: Wake the human up.\n{REMINDER_RULES}"
+    ]
     assert inbox.take() == noticed("Background job 2 finished: No rain today.")
     assert len(completion.requests) == 1
     assert jobs.jobs() == []
@@ -112,8 +116,8 @@ async def test_overdue_jobs_all_fire_in_one_tick_and_tell_when_they_were_due(
         sleep_for = scheduler.tick()
 
     assert notified == [
-        "Reminder job 1 was due at 2026-11-04 07:40: first",
-        "Reminder job 2 was due at 2026-11-04 08:00: second",
+        f"Reminder job 1 was due at 2026-11-04 07:40: first\n{REMINDER_RULES}",
+        f"Reminder job 2 was due at 2026-11-04 08:00: second\n{REMINDER_RULES}",
     ]
     assert sleep_for == 60.0
 
@@ -138,7 +142,9 @@ async def test_a_job_added_while_the_scheduler_sleeps_fires_without_waiting_out_
         with suppress(asyncio.CancelledError):
             await running
 
-    assert notified == ["Reminder job 1 was due at 2026-11-04 07:31: Turn off the oven."]
+    assert notified == [
+        f"Reminder job 1 was due at 2026-11-04 07:31: Turn off the oven.\n{REMINDER_RULES}"
+    ]
 
 
 async def test_an_unreadable_jobs_file_is_logged_and_retried_later(tmp_path: Path) -> None:

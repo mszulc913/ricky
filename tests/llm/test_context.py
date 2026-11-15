@@ -11,9 +11,10 @@ from opentelemetry import trace
 from ricky.llm.completion import CompletionStream, Request
 from ricky.llm.context import AgentContext, ClosedSession, Draft
 from ricky.llm.prompt import (
+    DEFAULT_PERSONA,
     SYSTEM_PROMPT,
     EmotionTagsSection,
-    FileSection,
+    PersonaSection,
     StartTimeSection,
     StaticSection,
 )
@@ -44,6 +45,9 @@ USAGE = Usage(
 USER_MESSAGE = Message(role="user", content=[Text(content="hello")])
 ASSISTANT_MESSAGE = Message(role="assistant", content=[Text(content="hi")])
 SYSTEM_MESSAGE = Message(role="system", content=[Text(content=SYSTEM_PROMPT)])
+DEFAULT_PERSONA_MESSAGE = Message(
+    role="system", content=[Text(content=f"{SYSTEM_PROMPT}\n\n{DEFAULT_PERSONA}")]
+)
 CUT_OFF_NOTE = Message(
     role="user",
     content=[
@@ -56,16 +60,15 @@ EMOTION_SECTION = """\
 You can change how your voice sounds with emotion tags. Put a tag directly before the \
 words it applies to, with no space between the tag and the words; the voice model reads \
 it as direction and does not speak it aloud. For example: `[emotion=calm]Good morning.` Use \
-only these tags: [emotion=calm], [emotion=happy]. Use a tag only where the emotion fits. \
-You can use more than one tag in one turn, but not more than one per sentence. Do not use \
-line breaks: keep your whole answer on one line, however many sentences it has.
+only these tags: [emotion=calm], [emotion=happy]. Most replies need no tag: use one only \
+where the feeling changes, and never more than one per sentence.
 </emotion>"""
 
 
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     persona_path.write_text(persona, encoding="utf-8")
     return AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)], urls=UrlAllowlist()
     )
 
 
@@ -171,15 +174,15 @@ async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
     assert context.messages() == (SYSTEM_MESSAGE,)
 
 
-async def test_a_missing_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
+async def test_a_missing_persona_file_gives_the_default_persona(tmp_path: Path) -> None:
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), FileSection(tmp_path / "RICKY.md")],
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(tmp_path / "RICKY.md")],
         urls=UrlAllowlist(),
     )
 
     await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE,)
+    assert context.messages() == (DEFAULT_PERSONA_MESSAGE,)
 
 
 async def test_an_empty_persona_file_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
@@ -190,36 +193,36 @@ async def test_an_empty_persona_file_leaves_the_system_prompt_alone(tmp_path: Pa
     assert context.messages() == (SYSTEM_MESSAGE,)
 
 
-async def test_a_persona_path_that_is_a_directory_leaves_the_system_prompt_alone(
+async def test_a_persona_path_that_is_a_directory_gives_the_default_persona(
     tmp_path: Path,
 ) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.mkdir()
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)], urls=UrlAllowlist()
     )
 
     await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE,)
+    assert context.messages() == (DEFAULT_PERSONA_MESSAGE,)
 
 
-async def test_a_persona_that_is_not_utf8_leaves_the_system_prompt_alone(tmp_path: Path) -> None:
+async def test_a_persona_that_is_not_utf8_gives_the_default_persona(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_bytes(b"\xff")
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), FileSection(persona_path)], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)], urls=UrlAllowlist()
     )
 
     await context.open_session()
 
-    assert context.messages() == (SYSTEM_MESSAGE,)
+    assert context.messages() == (DEFAULT_PERSONA_MESSAGE,)
 
 
 async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
-    context = AgentContext(sections=[FileSection(persona_path)], urls=UrlAllowlist())
+    context = AgentContext(sections=[PersonaSection(persona_path)], urls=UrlAllowlist())
 
     await context.open_session()
 

@@ -493,9 +493,10 @@ class PersonaConfig(_Model):
     path: Annotated[Path, Detected()] = Field(
         default_factory=_persona_path,
         description=(
-            "File whose contents are appended to the system prompt at the start of "
+            "Persona file whose contents are appended to the system prompt at the start of "
             "each conversation. Defaults to $XDG_CONFIG_HOME/ricky/RICKY.md, or "
-            "~/.config/ricky/RICKY.md when unset. A missing file is ignored."
+            "~/.config/ricky/RICKY.md when unset. A missing or unreadable file gives the "
+            "default persona, and an empty file gives no persona."
         ),
     )
 

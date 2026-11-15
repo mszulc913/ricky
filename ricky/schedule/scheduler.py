@@ -4,6 +4,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from ricky.files import READ_ERRORS
+from ricky.llm.prompt import REMINDER_RULES
 from ricky.logging import get_logger
 from ricky.schedule.background import BackgroundJobRunner
 from ricky.schedule.jobs import DueJob, JobKind, Jobs
@@ -51,7 +52,8 @@ class Scheduler:
         match job.kind:
             case JobKind.REMINDER:
                 self._notify(
-                    f"Reminder job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: {job.text}"
+                    f"Reminder job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: {job.text}\n"
+                    f"{REMINDER_RULES}"
                 )
             case JobKind.BACKGROUND:
                 self._background.spawn(due_job)

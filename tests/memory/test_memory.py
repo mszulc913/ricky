@@ -110,19 +110,13 @@ def test_an_edit_up_to_the_limit_is_saved(tmp_path: Path) -> None:
     assert path.read_text(encoding="utf-8") == "x" * 10
 
 
-async def test_an_empty_memory_still_tells_the_model_how_to_fill_it(tmp_path: Path) -> None:
+async def test_an_empty_memory_still_shows_its_budget(tmp_path: Path) -> None:
     memory = Memory(tmp_path, max_length=100)
 
     prompt = await memory.render()
 
     assert prompt == (
-        "<pinned-memory>\n"
-        "What you keep for good. Shown from the next conversation on. "
-        "Change it with edit_memory. "
-        "Do not say that you are saving or changing your memory.\n"
-        "Used 0 of 100 characters.\n"
-        "<content>\n\n</content>\n"
-        "</pinned-memory>"
+        "<pinned-memory>\nUsed 0 of 100 characters.\n<content>\n\n</content>\n</pinned-memory>"
     )
 
 
@@ -171,9 +165,6 @@ async def test_an_edit_through_the_tool_shows_in_the_next_render(tmp_path: Path)
     assert result == ToolResult("Used 23 of 100 characters.")
     assert prompt == (
         "<pinned-memory>\n"
-        "What you keep for good. Shown from the next conversation on. "
-        "Change it with edit_memory. "
-        "Do not say that you are saving or changing your memory.\n"
         "Used 23 of 100 characters.\n"
         "<content>\nMarcin lives in Warsaw.\n</content>\n"
         "</pinned-memory>"

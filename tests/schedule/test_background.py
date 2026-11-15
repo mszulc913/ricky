@@ -7,7 +7,7 @@ from structlog.testing import capture_logs
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext
-from ricky.llm.prompt import StaticSection
+from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, StaticSection
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.tools import CurrentTime
 from ricky.llm.types import IncomingMessage, Message, Text, TextDelta, ToolCall
@@ -31,14 +31,16 @@ NOTICE = Message(
         Text(
             content='<system-notice at="2026-11-04 07:30">'
             "Background job 4 was due at 2026-11-04 07:00: "
-            "Check if it rains today.</system-notice>"
+            f"Check if it rains today.\n{BACKGROUND_JOB_RULES}</system-notice>"
         )
     ],
 )
 
 
-def noticed(text: str) -> TakenInputs:
-    content = f'<system-notice at="2026-11-04 07:30">{text}</system-notice>'
+def noticed(result: str) -> TakenInputs:
+    content = (
+        f'<system-notice at="2026-11-04 07:30">{result}\n{BACKGROUND_RESULT_RULES}</system-notice>'
+    )
     return TakenInputs(
         IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
         [InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE)],
