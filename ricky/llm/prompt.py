@@ -5,7 +5,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from ricky.config import ConfigView
-from ricky.llm.tools import Sleep, Wait
+from ricky.llm.tools import CurrentTime, Sleep, Wait
 from ricky.logging import get_logger
 from ricky.memory.topics import ReadTopic
 
@@ -152,7 +152,7 @@ class StaticSection:
         return self._text
 
 
-class TodaySection:
+class StartTimeSection:
     def __init__(
         self,
         timezone: ConfigView[ZoneInfo],
@@ -162,8 +162,12 @@ class TodaySection:
         self._now = now
 
     async def render(self) -> str:
-        today = self._now().astimezone(self._timezone.read())
-        return f"Today is {today.strftime('%Y-%m-%d, %A')}."
+        start = self._now().astimezone(self._timezone.read())
+        return (
+            f"This conversation started on {start:%Y-%m-%d, %A, at %H:%M}. Time passes while you "
+            "talk, so do not take this as the time now. When the exact time matters, call "
+            f"`{CurrentTime.name}`."
+        )
 
 
 class EmotionTagsSection:

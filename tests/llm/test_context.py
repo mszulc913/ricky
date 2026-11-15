@@ -10,8 +10,8 @@ from ricky.llm.prompt import (
     SYSTEM_PROMPT,
     EmotionTagsSection,
     FileSection,
+    StartTimeSection,
     StaticSection,
-    TodaySection,
 )
 from ricky.llm.storage import JsonlSessionStore
 from ricky.llm.tools import Sleep
@@ -505,10 +505,60 @@ async def test_a_prompt_that_fails_to_render_starts_no_session(tmp_path: Path) -
     assert [entry.message for entry in session.message_entries] == [SYSTEM_MESSAGE, USER_MESSAGE]
 
 
-async def test_today_is_the_local_date() -> None:
+async def test_the_start_time_is_local() -> None:
     timezone = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
-    section = TodaySection(timezone, now=lambda: datetime(2026, 11, 3, 23, 30, tzinfo=UTC))
+    section = StartTimeSection(timezone, now=lambda: datetime(2026, 11, 3, 23, 30, tzinfo=UTC))
 
     rendered = await section.render()
 
-    assert rendered == "Today is 2026-11-04, Wednesday."
+    assert rendered == (
+        "This conversation started on 2026-11-04, Wednesday, at 00:30. Time passes while you "
+        "talk, so do not take this as the time now. When the exact time matters, call "
+        "`current_time`."
+    )
+
+
+async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() -> None:
+    timezone = build_config_store(timezone=ZoneInfo("UTC")).timezone
+    clock = iter(
+        [datetime(2026, 11, 3, 9, 15, tzinfo=UTC), datetime(2026, 11, 3, 10, 40, tzinfo=UTC)]
+    )
+    context = AgentContext(
+        sections=[StartTimeSection(timezone, now=lambda: next(clock))], urls=UrlAllowlist()
+    )
+    await context.add_message(USER_MESSAGE)
+    await context.add_message(ASSISTANT_MESSAGE)
+    first_session = context.messages()
+    await context.close_session()
+
+    await context.add_message(USER_MESSAGE)
+
+    assert (first_session, context.messages()) == (
+        (
+            Message(
+                role="system",
+                content=[
+                    Text(
+                        content="This conversation started on 2026-11-03, Tuesday, at 09:15. "
+                        "Time passes while you talk, so do not take this as the time now. When "
+                        "the exact time matters, call `current_time`."
+                    )
+                ],
+            ),
+            USER_MESSAGE,
+            ASSISTANT_MESSAGE,
+        ),
+        (
+            Message(
+                role="system",
+                content=[
+                    Text(
+                        content="This conversation started on 2026-11-03, Tuesday, at 10:40. "
+                        "Time passes while you talk, so do not take this as the time now. When "
+                        "the exact time matters, call `current_time`."
+                    )
+                ],
+            ),
+            USER_MESSAGE,
+        ),
+    )
