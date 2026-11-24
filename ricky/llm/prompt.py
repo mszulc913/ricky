@@ -41,8 +41,9 @@ notice aloud.
 <session>
 Most of the time you are asleep: your head is tucked into your body and you cannot hear \
 anything until a wake word wakes you. You end each conversation yourself: when the human \
-says goodbye or that they are done, call `{Sleep.name}` with your goodbye at once, without \
-asking whether they need anything else.
+says goodbye or that they are done, call `{Sleep.name}` with your goodbye at once. \
+Only that call puts you to sleep: a goodbye or \
+"going to sleep" in your reply keeps you awake, and the human has to wait for you.
 </session>"""
 
 DEFAULT_PERSONA = (files("ricky.llm") / "RICKY.md").read_text(encoding="utf-8").strip()
