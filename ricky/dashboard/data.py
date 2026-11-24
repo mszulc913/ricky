@@ -268,7 +268,7 @@ def _option(option: ConfigOption, config: Config) -> dict[str, object]:
         "type": _type_label(option.annotation),
         "value": shown,
         "description": option.description,
-        "editable": option.editable,
+        "editable": option.is_editable(config),
     }
 
 

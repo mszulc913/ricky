@@ -56,6 +56,7 @@ class EnvVar:
 @dataclass(frozen=True)
 class ModelVisible:
     editable: bool = False
+    locked_when: tuple[str, str] | None = None
 
 
 def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
@@ -123,6 +124,15 @@ def _autodetect(raw: object) -> object:
 PhraseList = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
 TagList = Annotated[tuple[str, ...], BeforeValidator(_split_tags)]
 Timezone = Annotated[ZoneInfo, BeforeValidator(_autodetect)]
+Language = Literal["en", "pl", "de", "fr", "es"]
+
+LANGUAGE_NAMES: Mapping[Language, str] = {
+    "en": "English",
+    "pl": "Polish",
+    "de": "German",
+    "fr": "French",
+    "es": "Spanish",
+}
 
 
 class _Model(BaseModel):
@@ -228,14 +238,6 @@ class SttConfig(_Model):
     model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
         default="",
         description="Speech-to-text model identifier.",
-    )
-    language: Annotated[str, ModelVisible()] = Field(
-        default="en",
-        pattern=r"^([a-z]{2})?$",
-        description=(
-            "ISO-639-1 code of the language spoken, for example en; "
-            "empty lets the speech-to-text model guess it."
-        ),
     )
     vad_threshold: float = Field(
         default=0.5,
@@ -689,6 +691,17 @@ class Config(_Model):
             "/etc/localtime or /etc/timezone and falls back to UTC."
         ),
     )
+    language: Annotated[
+        Language, ModelVisible(editable=True, locked_when=("tts.provider", "piper"))
+    ] = Field(
+        default="en",
+        description=(
+            "Language the assistant hears and speaks: en, pl, de, fr or es. The speech-to-text "
+            "model gets it as a hint, and the system prompt tells the chat model to answer in it. "
+            "A Piper voice speaks one language, so with tts.provider piper choose a "
+            "tts.piper.voice in this language; the chat model cannot change the language then."
+        ),
+    )
     api: ApiConfig = Field(default_factory=ApiConfig, description="API connection settings.")
     llm: LlmConfig = Field(default_factory=LlmConfig, description="Chat model settings.")
     stt: SttConfig = Field(
@@ -736,12 +749,19 @@ class ConfigOption(NamedTuple):
     detected: bool
     visible: bool
     editable: bool
+    locked_when: tuple[str, str] | None
 
     def read(self, config: Config) -> object:
-        value: object = config
-        for part in self.section.split(".") if self.section else ():
-            value = getattr(value, part)
-        return getattr(value, self.name)
+        return _attribute_at(config, self.path)
+
+    def is_editable(self, config: Config) -> bool:
+        return self.editable and self.held_lock(config) is None
+
+    def held_lock(self, config: Config) -> tuple[str, str] | None:
+        if self.locked_when is None:
+            return None
+        path, value = self.locked_when
+        return self.locked_when if _attribute_at(config, path) == value else None
 
 
 def walk(model: type[BaseModel], prefix: str = "") -> Iterator[tuple[str, FieldInfo]]:
@@ -895,6 +915,10 @@ class ConfigStore:
     @property
     def timezone(self) -> ConfigView[ZoneInfo]:
         return _View(lambda: self._current.timezone)
+
+    @property
+    def language(self) -> ConfigView[Language]:
+        return _View(lambda: self._current.language)
 
     @property
     def api(self) -> ConfigView[ApiConfig]:
@@ -1093,7 +1117,15 @@ def _option(path: str, field: FieldInfo) -> ConfigOption:
         detected=_marker_of(field, Detected) is not None,
         visible=visibility is not None,
         editable=visibility is not None and visibility.editable,
+        locked_when=visibility.locked_when if visibility else None,
     )
+
+
+def _attribute_at(config: Config, path: str) -> object:
+    value: object = config
+    for part in path.split("."):
+        value = getattr(value, part)
+    return value
 
 
 def _marker_of[M](field: FieldInfo, marker: type[M]) -> M | None:

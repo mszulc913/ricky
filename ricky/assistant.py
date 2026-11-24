@@ -26,6 +26,7 @@ from ricky.llm.prompt import (
     MEMORY_GUIDE,
     SYSTEM_PROMPT,
     EmotionTagsSection,
+    LanguageSection,
     PersonaSection,
     StartTimeSection,
     StaticSection,
@@ -120,6 +121,7 @@ def build_assistant(
     store = JsonlSessionStore(config.session_store.root)
     sections = [
         StaticSection(SYSTEM_PROMPT),
+        LanguageSection(config_store.language),
         EmotionTagsSection(emotion_tags),
         PersonaSection(config.persona.path),
         StaticSection(MEMORY_GUIDE),

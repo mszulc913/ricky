@@ -341,12 +341,29 @@ def test_settings_without_a_key_lists_every_visible_setting_and_no_secret() -> N
     assert shown.keys() & {option.path for option in options if option.secret} == set()
 
 
+@pytest.mark.parametrize(("provider", "editable"), [("openrouter", True), ("piper", False)])
+def test_settings_lists_the_language_editable_unless_tts_is_piper(
+    provider: str, editable: bool
+) -> None:
+    tool = Settings(ConfigStore({"tts": {"provider": provider}}))
+    [option] = [option for option in config_options() if option.path == "language"]
+
+    result = asyncio.run(tool.run({}))
+
+    assert json.loads(result.result)["language"] == {
+        "value": "en",
+        "editable": editable,
+        "description": option.description,
+    }
+
+
 @pytest.mark.parametrize(
     ("key", "value", "applied", "settings"),
     [
         ("tts.speed", "1.5", 1.5, {"tts": {"speed": 1.5}}),
         ("conversation.tick_interval", 60, 60.0, {"conversation": {"tick_interval": 60.0}}),
         ("timezone", "Asia/Tokyo", "Asia/Tokyo", {"timezone": "Asia/Tokyo"}),
+        ("language", "pl", "pl", {"language": "pl"}),
     ],
 )
 def test_settings_applies_and_saves_the_validated_value(
@@ -379,6 +396,20 @@ def test_settings_rejects_settings_that_are_not_editable(key: str) -> None:
 
     assert result == ToolResult(
         json.dumps({"error": f"'{key}' is not an editable setting"}), is_error=True
+    )
+    assert store.current == before
+    assert not settings_path().exists()
+
+
+def test_settings_tells_that_piper_locks_the_language() -> None:
+    store = ConfigStore({"tts": {"provider": "piper"}})
+    before = store.current
+    tool = Settings(store)
+
+    result = asyncio.run(tool.run({"key": "language", "value": "pl"}))
+
+    assert result == ToolResult(
+        json.dumps({"error": "'language' is locked while tts.provider is piper"}), is_error=True
     )
     assert store.current == before
     assert not settings_path().exists()

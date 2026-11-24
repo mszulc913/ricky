@@ -14,7 +14,7 @@ from ricky.robot import AudioFrame
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.wav import wav_bytes
-from tests.helpers import RecordedTelemetry, spans_named
+from tests.helpers import RecordedTelemetry, build_config_store, spans_named
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -74,27 +74,22 @@ class Harness:
             body({"text": "hello", "usage": {"cost": 0.0004, "seconds": 1.5}})
         ]
         self.requests: list[Recorded] = []
+        self.config_store = build_config_store()
         self._server = server
 
-    async def transcribe(
-        self,
-        frames: Sequence[AudioFrame],
-        *,
-        language: str = "",
-        max_retries: int = 0,
-    ) -> str:
-        stt = OpenRouterSpeechToText(
+    def stt(self, *, max_retries: int = 0) -> OpenRouterSpeechToText:
+        return OpenRouterSpeechToText(
             "test-key",
             "test-model",
-            language=language,
+            language=self.config_store.language,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
             backoff=0.0,
         )
-        try:
+
+    async def transcribe(self, frames: Sequence[AudioFrame], *, max_retries: int = 0) -> str:
+        async with self.stt(max_retries=max_retries) as stt:
             return await stt.transcribe(frames)
-        finally:
-            await stt.aclose()
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         self.requests.append(Recorded(await request.json(), dict(request.headers)))
@@ -147,20 +142,26 @@ async def test_the_audio_is_sent_as_a_base64_wav(harness: Harness) -> None:
     assert recorded.headers["Authorization"] == "Bearer test-key"
 
 
-@pytest.mark.parametrize(
-    ("language", "expected"),
-    [
-        pytest.param("en", {"language": "en"}, id="hint-is-sent"),
-        pytest.param("", {}, id="empty-lets-the-model-guess"),
-    ],
-)
-async def test_the_language_hint_is_sent_only_when_set(
-    harness: Harness, language: str, expected: dict[str, str]
-) -> None:
-    await harness.transcribe([frame(0.0, 0.5)], language=language)
+@pytest.mark.parametrize("language", ["en", "pl"])
+async def test_the_language_setting_is_sent_as_a_hint(harness: Harness, language: str) -> None:
+    harness.config_store = build_config_store(language=language)
+
+    await harness.transcribe([frame(0.0, 0.5)])
 
     payload = harness.requests[0].payload
-    assert {key: payload[key] for key in payload.keys() - {"model", "input_audio"}} == expected
+    assert {key: payload[key] for key in payload.keys() - {"model", "input_audio"}} == {
+        "language": language
+    }
+
+
+async def test_a_language_change_applies_to_the_next_transcription(harness: Harness) -> None:
+    async with harness.stt() as stt:
+        await stt.transcribe([frame(0.5)])
+
+        harness.config_store.apply({"language": "pl"})
+        await stt.transcribe([frame(0.5)])
+
+    assert [recorded.payload["language"] for recorded in harness.requests] == ["en", "pl"]
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,7 @@
 import pytest
 
-from ricky.llm.prompt import silence_tick
+from ricky.config import ConfigStore, Language
+from ricky.llm.prompt import LanguageSection, silence_tick
 
 TICK_RULES = (
     "Follow up in one short sentence: ask if the human is still there, or pick up the open "
@@ -32,3 +33,40 @@ def test_a_silence_tick_tells_the_silence_the_ticks_left_and_what_to_do(
     text = silence_tick(count, limit, silent_for)
 
     assert text == f"{expected}\n{TICK_RULES}"
+
+
+@pytest.mark.parametrize(
+    ("language", "name"),
+    [
+        ("en", "English"),
+        ("pl", "Polish"),
+    ],
+)
+async def test_the_language_section_names_the_language_to_respond_in(
+    language: Language, name: str
+) -> None:
+    section = LanguageSection(ConfigStore({"language": language}).language)
+
+    text = await section.render()
+
+    assert text == (
+        "<language>\n"
+        f"Respond in {name}. When you change the `language` setting, respond in the new "
+        "language from then on.\n"
+        "</language>"
+    )
+
+
+async def test_the_language_section_follows_a_language_change() -> None:
+    store = ConfigStore({})
+    section = LanguageSection(store.language)
+
+    store.apply({"language": "de"})
+    text = await section.render()
+
+    assert text == (
+        "<language>\n"
+        "Respond in German. When you change the `language` setting, respond in the new "
+        "language from then on.\n"
+        "</language>"
+    )

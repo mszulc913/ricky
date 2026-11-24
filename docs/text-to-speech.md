@@ -28,6 +28,10 @@ automatically. Without it, Ricky stops at start and tells you to install it.
 `en_US-lessac-low`. To use your own voice, set it to the path of a `.onnx` file. Put
 the voice config next to it, with the same name and `.json` added.
 
+A Piper voice speaks one language. Choose a voice in the language of the `language` setting,
+such as `pl_PL-gosia-medium` for `pl`. With Piper, ricky does not change `language` when you
+ask. Change it in `settings.json` and restart ricky.
+
 ```json
 {
   "tts": {

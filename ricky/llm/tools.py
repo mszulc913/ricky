@@ -306,7 +306,7 @@ class Settings(Tool[SettingsArgs]):
         settings = {
             option.path: {
                 "value": option.read(config),
-                "editable": option.editable,
+                "editable": option.is_editable(config),
                 "description": option.description,
             }
             for option in config_options()
@@ -318,6 +318,10 @@ class Settings(Tool[SettingsArgs]):
         option = _editable_options().get(key)
         if option is None:
             return ToolResult.error(f"'{key}' is not an editable setting")
+        lock = option.held_lock(self._store.current)
+        if lock is not None:
+            lock_path, lock_value = lock
+            return ToolResult.error(f"'{key}' is locked while {lock_path} is {lock_value}")
         try:
             self._store.apply({key: value})
         except ConfigError as e:
