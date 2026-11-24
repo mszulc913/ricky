@@ -6,7 +6,6 @@ A home buddy living on a [Reachy Mini](https://pollen-robotics.com/reachy-mini/)
 
 > Work in progress.
 
-
 ## Setup
 
 Install the dependencies:
@@ -21,7 +20,7 @@ Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/
 {
   "api": {"url": "https://openrouter.ai/api/v1", "key": "sk-or-..."},
   "llm": {"model": "openai/gpt-5.6-luna"},
-  "stt": {"model": "<speech-to-text model>"},
+  "stt": {"model": "mistralai/voxtral-mini-transcribe-3-0"},
   "tts": {"openrouter": {"model": "mistralai/voxtral-mini-tts-3-0", "voice": "en_paul_neutral"}}
 }
 ```
@@ -40,6 +39,12 @@ uv run ricky deploy --copy-settings
 
 The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `--target`. ricky then starts with the robot. With `--copy-settings`, you choose which of your settings and files to copy. Without it, a deploy keeps the robot's settings.
 
+## Dashboard
+
+`ricky deploy` also installs a dashboard on the robot. Use it to see how fast ricky answers, your conversations, recordings, memory, and the health of the robot. [Open the dashboard](docs/dashboard.md) from any device on your network.
+
+![The Vitals page of the ricky dashboard](docs/images/dashboard.png)
+
 ## Persona
 
 To personalize ricky, put a `RICKY.md` file next to `settings.json`. Write ricky's character, facts about your household, or how ricky must behave. ricky adds the file to the system prompt at the start of each conversation.
@@ -51,7 +56,6 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 - [Conversation](docs/conversation.md): wake ricky, interrupt it, and put it to sleep.
 - [Wake word](docs/wake-word.md): choose how ricky hears "hey ricky", or train another phrase.
 - [Text to speech](docs/text-to-speech.md): choose a provider and a voice.
-- [Dashboard](docs/dashboard.md): see conversations, recordings and the health of the robot.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
 
 ## What ricky keeps and sends
