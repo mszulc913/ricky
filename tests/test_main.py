@@ -1,11 +1,13 @@
 import io
 import json
+import re
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from pyrage import x25519
 from reachy_mini.apps.app import ReachyMiniApp
 
 from ricky.config import Config, config_options, open_config_store, settings_path
@@ -24,6 +26,29 @@ DEPLOYABLE_SETTINGS = {
     "timezone": "Europe/Warsaw",
     "dashboard": {"token": "test-token"},
 }
+
+
+IDENTITY = x25519.Identity.generate()
+
+
+def write_backup_setup(destination: Path) -> None:
+    memory = Config().memory.root
+    memory.mkdir(parents=True, exist_ok=True)
+    (memory / "MEMORY.md").write_text("The human likes tea.\n", encoding="utf-8")
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    settings = {
+        "backup": {
+            "recipients": [str(IDENTITY.to_public())],
+            "destinations": [str(destination)],
+        }
+    }
+    path.write_text(json.dumps(settings), encoding="utf-8")
+
+
+def write_identity(path: Path) -> Path:
+    path.write_text(f"{IDENTITY}\n", encoding="utf-8")
+    return path
 
 
 def normalized_rows(out: str) -> set[str]:
@@ -69,6 +94,16 @@ def test_parse_args(
             {
                 "host": ShellHost("pollen@reachy-mini.local"),
                 "project_root": Path(),
+                "back_up": True,
+            },
+        ),
+        (
+            ["ricky", "deploy", "--skip-backup"],
+            False,
+            {
+                "host": ShellHost("pollen@reachy-mini.local"),
+                "project_root": Path(),
+                "back_up": False,
             },
         ),
         (
@@ -77,6 +112,7 @@ def test_parse_args(
             {
                 "host": ShellHost(),
                 "project_root": Path(),
+                "back_up": True,
             },
         ),
         (
@@ -93,6 +129,7 @@ def test_parse_args(
             {
                 "host": ShellHost("pollen@reachy.local"),
                 "project_root": Path("/src/ricky"),
+                "back_up": True,
             },
         ),
         (
@@ -109,6 +146,7 @@ def test_parse_args(
             {
                 "host": ShellHost("pollen@reachy.local"),
                 "project_root": Path("/src/ricky"),
+                "back_up": True,
             },
         ),
     ],
@@ -136,6 +174,7 @@ def test_the_deploy_command_passes_its_flags_through(
         "config": Config.model_validate(DEPLOYABLE_SETTINGS) if copy_settings else None,
         "overridden": frozenset({"timezone"}) if copy_settings else frozenset(),
         **({"confirm": _confirm_overrides} if copy_settings else {"confirm": None}),
+        "unpacked_backup": None,
     }
 
 
@@ -160,6 +199,8 @@ def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
         "overridden": frozenset(),
         "confirm": None,
         "project_root": Path(),
+        "back_up": True,
+        "unpacked_backup": None,
     }
 
 
@@ -187,6 +228,8 @@ def test_the_deploy_command_creates_and_ships_a_missing_dashboard_token(
         "overridden": frozenset({"timezone"}),
         "confirm": _confirm_overrides,
         "project_root": Path(),
+        "back_up": True,
+        "unpacked_backup": None,
     }
 
 
@@ -445,3 +488,148 @@ def test_a_negative_take_with_silero_off_needs_no_voice_detector(
     main()
 
     assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["negative", "positive"]
+
+
+def test_the_backup_command_uploads_a_backup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write_backup_setup(tmp_path / "nas")
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+
+    main()
+
+    [backup] = (tmp_path / "nas").iterdir()
+    assert re.fullmatch(r"ricky-\d{8}T\d{6}Z\.tar\.gz\.age", backup.name)
+
+
+def test_the_backup_command_does_nothing_when_backups_are_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+
+    main()
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == []
+
+
+def test_the_backup_command_exits_with_the_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    write_backup_setup(Path("nowhere:ricky"))
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert str(excinfo.value).startswith("nowhere:ricky: rclone copyto failed: ")
+
+
+def test_the_backup_command_tells_a_partial_backup_by_its_exit_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_backup_setup(tmp_path / "nas")
+    settings = json.loads(settings_path().read_text(encoding="utf-8"))
+    settings["backup"]["destinations"].append("nowhere:ricky")
+    settings_path().write_text(json.dumps(settings), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == 3
+    assert (
+        capsys.readouterr().err.splitlines()[-1].startswith("nowhere:ricky: rclone copyto failed: ")
+    )
+    assert len(list((tmp_path / "nas").iterdir())) == 1
+
+
+def test_the_restore_command_restores_a_backup_on_the_robot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write_backup_setup(tmp_path / "nas")
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+    main()
+    restored: list[tuple[ShellHost, list[str]]] = []
+    # The real restore runs ssh, sudo and systemctl against a robot.
+    monkeypatch.setattr(
+        "ricky.main.restore",
+        lambda host, unpacked: restored.append(
+            (host, sorted(path.name for path in unpacked.iterdir()))
+        ),
+    )
+    identity = write_identity(tmp_path / "key.txt")
+    monkeypatch.setattr(sys, "argv", ["ricky", "restore", "--identity", str(identity)])
+
+    main()
+
+    assert restored == [(ShellHost("pollen@reachy-mini.local"), ["memory", "settings.json"])]
+
+
+def test_the_restore_command_asks_for_the_key_without_an_identity_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write_backup_setup(tmp_path / "nas")
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+    main()
+    restored: list[list[str]] = []
+    prompts: list[str] = []
+    # The real restore runs ssh, sudo and systemctl against a robot.
+    monkeypatch.setattr(
+        "ricky.main.restore",
+        lambda _host, unpacked: restored.append(sorted(path.name for path in unpacked.iterdir())),
+    )
+    # getpass reads from the terminal, which a test does not have.
+    monkeypatch.setattr(
+        "ricky.main.getpass", lambda prompt: prompts.append(prompt) or str(IDENTITY)
+    )
+    monkeypatch.setattr(sys, "argv", ["ricky", "restore", "--local"])
+
+    main()
+
+    assert prompts == ["age private key of the backup: "]
+    assert restored == [["memory", "settings.json"]]
+
+
+def test_the_restore_command_refuses_a_wrong_typed_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    # getpass reads from the terminal, which a test does not have.
+    monkeypatch.setattr("ricky.main.getpass", lambda _prompt: "AGE-SECRET-KEY-NOPE")
+    monkeypatch.setattr(sys, "argv", ["ricky", "restore", "--local"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert str(excinfo.value) == "invalid identity in the typed key: invalid Bech32 encoding"
+
+
+def test_the_deploy_command_restores_a_backup_from_another_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    write_backup_setup(tmp_path / "usb")
+    monkeypatch.setattr(sys, "argv", ["ricky", "backup"])
+    main()
+    settings_path().write_text("{}", encoding="utf-8")
+    restored: list[list[str]] = []
+
+    def fake_deploy(_host: ShellHost, *, unpacked_backup: Path, **_kwargs: object) -> list[str]:
+        restored.append(sorted(path.name for path in unpacked_backup.iterdir()))
+        return []
+
+    # The real deploy runs ssh and sudo against a robot.
+    monkeypatch.setattr("ricky.main.deploy", fake_deploy)
+    identity = write_identity(tmp_path / "key.txt")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ricky",
+            "deploy",
+            "--local",
+            "--restore",
+            "--identity",
+            str(identity),
+            "--from",
+            str(tmp_path / "usb"),
+        ],
+    )
+
+    main()
+
+    assert restored == [["memory", "settings.json"]]

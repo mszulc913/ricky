@@ -16,6 +16,7 @@ from ricky.failures import (
     ResponseFailed,
     ResponseTeardownFailed,
     SessionCloseFailed,
+    SystemJobFailed,
     TranscriptionFailed,
     TurnSaveFailed,
     TurnTimedOut,
@@ -84,6 +85,10 @@ def noticed(failure: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> T
         (
             TurnTimedOut(2.5),
             "Your last response took longer than 2.5 seconds and was stopped.",
+        ),
+        (
+            SystemJobFailed("backup", "dropbox:ricky: rclone copyto failed: no network"),
+            "Your backup system job failed: dropbox:ricky: rclone copyto failed: no network",
         ),
     ],
 )

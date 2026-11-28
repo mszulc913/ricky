@@ -208,9 +208,11 @@ class FakeRobotHost:
         *,
         settings: str | None = None,
         addresses: str | None = "192.168.1.42 ",
+        failing_command: str | None = None,
     ) -> None:
         self.settings = settings
         self.addresses = addresses
+        self.failing_command = failing_command
         self.captures: list[list[str]] = []
         self.runs: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
         self.interactive: list[list[str]] = []
@@ -228,6 +230,8 @@ class FakeRobotHost:
         env: Mapping[str, str] | None = None,
     ) -> None:
         self.runs.append((list(command), user, env))
+        if self.failing_command is not None and self.failing_command in " ".join(command):
+            raise RemoteError(f"command failed (1): {self.failing_command}")
 
     def capture(self, command: Sequence[str]) -> str:
         self.captures.append(list(command))
@@ -244,7 +248,8 @@ class FakeRobotHost:
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
         self.writes[destination] = (content, mode, owner)
 
-    def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None: ...
+    def sync(self, sources: Sequence[Path], destination: Path, *, owner: str) -> None:
+        self.run(["rsync", *(source.name for source in sources), str(destination)], user=owner)
 
     def run_interactive(self, command: Sequence[str]) -> None:
         self.interactive.append(list(command))

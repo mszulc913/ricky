@@ -4,9 +4,22 @@ import json
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
+from datetime import UTC, datetime
 from functools import partial
+from getpass import getpass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from ricky.backup import (
+    LATEST,
+    PARTIAL_BACKUP_EXIT_CODE,
+    BackupError,
+    PartialBackupError,
+    back_up,
+    fetch_backup,
+    parse_identities,
+    read_identity_file,
+)
 from ricky.config import (
     ConfigError,
     ConfigStore,
@@ -17,7 +30,7 @@ from ricky.config import (
 from ricky.dashboard.app import run_dashboard
 from ricky.dashboard.auth import ensure_token, rotate_token
 from ricky.dashboard.errors import DashboardError
-from ricky.deploy import DeployError, SettingOverride, deploy
+from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
 from ricky.reachy import RickyApp
@@ -48,20 +61,25 @@ def main() -> None:
                     asyncio.run(_run_local(_build_config_store(debug=args.debug), text=args.text))
             case "deploy":
                 setup_logging(level="debug" if args.debug else "info")
-                store = open_config_store() if args.copy_settings else None
-                host = ShellHost(None if args.local else args.target)
-                token = None
-                if store is not None:
-                    token = ensure_token(store)
-                urls = deploy(
-                    host,
-                    config=store.current if store else None,
-                    overridden=store.overridden if store else frozenset(),
-                    confirm=_confirm_overrides if store else None,
-                    project_root=args.project_root,
-                )
-                if urls:
-                    logger.info("dashboard ready", urls=urls, token=token)
+                with TemporaryDirectory() as directory:
+                    _deploy(args, Path(directory))
+            case "backup":
+                setup_logging(level="debug" if args.debug else "info")
+                config = open_config_store().current
+                if not config.backup.enabled:
+                    logger.info("backups are off, nothing to back up")
+                    return
+                try:
+                    back_up(config, datetime.now(UTC))
+                except PartialBackupError as e:
+                    sys.stderr.write(f"{e}\n")
+                    raise SystemExit(PARTIAL_BACKUP_EXIT_CODE) from None
+            case "restore":
+                setup_logging(level="debug" if args.debug else "info")
+                with TemporaryDirectory() as directory:
+                    unpacked = _fetch_backup(args, args.backup, Path(directory))
+                    restore(ShellHost(None if args.local else args.target), unpacked)
+                logger.info("restore complete")
             case "config":
                 try:
                     config = _build_config_store(debug=False).current
@@ -98,6 +116,7 @@ def main() -> None:
                         )
                     )
     except (
+        BackupError,
         ConfigError,
         DashboardError,
         DeployError,
@@ -107,6 +126,42 @@ def main() -> None:
         WakeRecordingError,
     ) as e:
         raise SystemExit(str(e)) from None
+
+
+def _deploy(args: argparse.Namespace, directory: Path) -> None:
+    store = open_config_store() if args.copy_settings else None
+    host = ShellHost(None if args.local else args.target)
+    token = None
+    if store is not None:
+        token = ensure_token(store)
+    urls = deploy(
+        host,
+        config=store.current if store else None,
+        overridden=store.overridden if store else frozenset(),
+        confirm=_confirm_overrides if store else None,
+        project_root=args.project_root,
+        back_up=not args.skip_backup,
+        unpacked_backup=(
+            None if args.restore is None else _fetch_backup(args, args.restore, directory)
+        ),
+    )
+    if urls:
+        logger.info("dashboard ready", urls=urls, token=token)
+
+
+def _fetch_backup(args: argparse.Namespace, name: str, directory: Path) -> Path:
+    identities = (
+        parse_identities(getpass("age private key of the backup: "), "the typed key")
+        if args.identity is None
+        else read_identity_file(args.identity)
+    )
+    return fetch_backup(
+        open_config_store().current.backup,
+        source=args.source,
+        name=name,
+        identities=identities,
+        directory=directory,
+    )
 
 
 def _run_on_robot(config_store: ConfigStore) -> None:
@@ -204,12 +259,50 @@ def _parse_args() -> argparse.Namespace:
         default=Path(),
         help="source checkout to deploy from, defaults to the current directory",
     )
-    deploy_parser.add_argument(
+    settings_source = deploy_parser.add_mutually_exclusive_group()
+    settings_source.add_argument(
         "--copy-settings",
         action=argparse.BooleanOptionalAction,
         default=False,
         help="ask which local settings and files to copy to the robot",
     )
+    settings_source.add_argument(
+        "--restore",
+        nargs="?",
+        const=LATEST,
+        metavar="BACKUP",
+        help=f"restore a backup after the install, {LATEST} when no name is given",
+    )
+    deploy_parser.add_argument(
+        "--skip-backup",
+        action="store_true",
+        help="deploy without a backup of the robot first",
+    )
+    _add_backup_fetch_arguments(deploy_parser)
+
+    subparsers.add_parser("backup", help="back up what ricky keeps now")
+
+    restore_parser = subparsers.add_parser(
+        "restore", help="restore a backup on the robot; ricky is stopped while it runs"
+    )
+    restore_parser.add_argument(
+        "backup",
+        nargs="?",
+        default=LATEST,
+        help=f"name of the backup, defaults to {LATEST}",
+    )
+    restore_host = restore_parser.add_mutually_exclusive_group()
+    restore_host.add_argument(
+        "--target",
+        default="pollen@reachy-mini.local",
+        help="SSH destination of the robot",
+    )
+    restore_host.add_argument(
+        "--local",
+        action="store_true",
+        help="restore on this host instead of over SSH",
+    )
+    _add_backup_fetch_arguments(restore_parser)
 
     subparsers.add_parser("default-config", help="print a default settings file to stdout")
 
@@ -267,6 +360,22 @@ def _parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     args.command = args.command or "reachy"
     return args
+
+
+def _add_backup_fetch_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--identity",
+        type=Path,
+        help=(
+            "age identity file with the private key the backup is encrypted to; "
+            "without it, ricky asks for the key"
+        ),
+    )
+    parser.add_argument(
+        "--from",
+        dest="source",
+        help="rclone target to read the backup from, defaults to the first backup.destinations",
+    )
 
 
 if __name__ == "__main__":

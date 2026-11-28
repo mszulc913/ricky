@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Self
 from zoneinfo import ZoneInfo
 
-from croniter import CroniterError, croniter
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field
 
 from ricky.config import ConfigView
+from ricky.cron import CronExpression, is_cron, next_fire
 from ricky.files import READ_ERRORS, write_atomic
 from ricky.llm.tools import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
@@ -19,7 +19,6 @@ logger = get_logger()
 
 _MAX_LENGTH = 500
 _MAX_JOBS = 10
-_CRON_FIELDS = 5
 _TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
@@ -36,22 +35,14 @@ class Job(BaseModel):
     text: str
     kind: JobKind
     created: AwareDatetime
-    cron: str | None = None
+    cron: CronExpression | None = None
     at: AwareDatetime | None = None
     last_fired: AwareDatetime | None = None
-
-    @field_validator("cron")
-    @classmethod
-    def _valid_cron(cls, cron: str | None) -> str | None:
-        if cron is not None and not _is_cron(cron):
-            raise ValueError(f"'{cron}' is not a valid five-field cron expression")
-        return cron
 
     def next_fire(self, timezone: ZoneInfo) -> datetime | None:
         if self.cron is None:
             return self.at
-        start = (self.last_fired or self.created).astimezone(timezone)
-        return croniter(self.cron, start).get_next(datetime)
+        return next_fire(self.cron, self.last_fired or self.created, timezone)
 
 
 @dataclass(frozen=True)
@@ -108,7 +99,7 @@ class Jobs:
             raise JobRefusedError(f"text would use {len(text)} of {self._max_length} characters")
         if (cron is None) == (at is None):
             raise JobRefusedError("set exactly one of cron or at")
-        if cron is not None and not _is_cron(cron):
+        if cron is not None and not is_cron(cron):
             raise JobRefusedError(f"'{cron}' is not a valid five-field cron expression")
         if at is not None and at.tzinfo is None:
             at = at.replace(tzinfo=self._timezone.read())
@@ -255,13 +246,3 @@ def _entry(job: Job, timezone: ZoneInfo) -> str:
     if job.cron is not None:
         when = f'cron "{job.cron}", next {when}'
     return f"[{job.id}] {job.kind}, {when}: {job.text}"
-
-
-def _is_cron(expression: str) -> bool:
-    if len(expression.split()) != _CRON_FIELDS or not croniter.is_valid(expression):
-        return False
-    try:
-        croniter(expression).get_next(datetime)
-    except CroniterError:
-        return False
-    return True

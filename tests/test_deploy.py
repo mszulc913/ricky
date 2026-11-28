@@ -1,16 +1,33 @@
 import json
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from ricky.config import Config, ConfigError, settings_path
-from ricky.deploy import DeployError, SettingOverride, deploy
+from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.remote import RemoteError
 from tests.fakes import FakeRobotHost
 
+NOW = datetime(2026, 11, 28, 11, 0, tzinfo=UTC)
 SETTINGS_DIR = Path("/home/pollen/.config/ricky")
+DATA_DIR = Path("/home/pollen/.local/share/ricky")
+ASIDE = "/home/pollen/.local/share/ricky-before-restore-20261128T110000Z"
+STOP_RICKY = (["systemctl", "stop", "ricky"], "root", None)
+START_RICKY = (
+    [
+        "sh",
+        "-c",
+        (
+            "systemctl start ricky && if [ -e /etc/systemd/system/ricky-dashboard.service ]; "
+            "then systemctl restart ricky-dashboard; fi"
+        ),
+    ],
+    "root",
+    None,
+)
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
 RICKY_UNIT = Path("/etc/systemd/system/ricky.service")
 DASHBOARD_UNIT = Path("/etc/systemd/system/ricky-dashboard.service")
@@ -20,6 +37,11 @@ SETTINGS_DIRECTORIES = (
     "root",
     None,
 )
+UV_SYNC = (
+    ["/opt/uv/uv", "sync", "--frozen", "--no-dev", "--project", "/opt/ricky"],
+    "pollen",
+    {"UV_PROJECT_ENVIRONMENT": "/venvs/ricky_venv"},
+)
 SOURCE_INSTALL = [
     (
         ["install", "-d", "-o", "pollen", "-g", "pollen", "/opt/ricky", "/venvs/ricky_venv"],
@@ -27,10 +49,11 @@ SOURCE_INSTALL = [
         None,
     ),
     (
-        ["/opt/uv/uv", "sync", "--frozen", "--no-dev", "--project", "/opt/ricky"],
+        ["rsync", "pyproject.toml", "uv.lock", ".python-version", "ricky", "/opt/ricky"],
         "pollen",
-        {"UV_PROJECT_ENVIRONMENT": "/venvs/ricky_venv"},
+        None,
     ),
+    UV_SYNC,
 ]
 PIPER_SYNC = (
     [
@@ -45,6 +68,19 @@ PIPER_SYNC = (
     ],
     "pollen",
     {"UV_PROJECT_ENVIRONMENT": "/venvs/ricky_venv"},
+)
+ROBOT_BACKUP = (
+    [
+        "sh",
+        "-c",
+        (
+            "if [ -x /venvs/ricky_venv/bin/ricky ] && "
+            "/venvs/ricky_venv/bin/ricky backup --help >/dev/null 2>&1; "
+            "then /venvs/ricky_venv/bin/ricky backup || [ $? -eq 3 ]; fi"
+        ),
+    ],
+    "pollen",
+    None,
 )
 DASHBOARD_REMOVAL = (
     [
@@ -122,6 +158,25 @@ def written_settings(host: FakeRobotHost) -> dict[str, object]:
     return json.loads(host.writes[SETTINGS_FILE][0])
 
 
+def move_aside(*targets: str) -> tuple[list[str], str, None]:
+    commands = [
+        "set -e",
+        f"mkdir -p {DATA_DIR} {SETTINGS_DIR} {ASIDE}",
+        *(f"if [ -e {target} ]; then mv {target} {ASIDE}/; fi" for target in targets),
+    ]
+    return (["sh", "-c", "; ".join(commands)], "pollen", None)
+
+
+def write_unpacked_backup(directory: Path, *items: str) -> Path:
+    directory.mkdir()
+    for item in items:
+        if "." in item:
+            (directory / item).write_text("{}", encoding="utf-8")
+        else:
+            (directory / item).mkdir()
+    return directory
+
+
 def piper_config(voice: str) -> dict[str, object]:
     return {"provider": "piper", "piper": {"voice": voice}}
 
@@ -180,6 +235,7 @@ def test_deploy_installs_both_services(project_root: Path) -> None:
         "root",
     )
     assert host.runs == [
+        ROBOT_BACKUP,
         (["systemctl", "daemon-reload"], "root", None),
         (["systemctl", "enable", "ricky", "ricky-dashboard"], "root", None),
         SETTINGS_DIRECTORIES,
@@ -201,6 +257,7 @@ def test_deploy_skips_the_dashboard_when_it_is_disabled(project_root: Path) -> N
     assert DASHBOARD_UNIT not in host.writes
     assert SUDOERS not in host.writes
     assert host.runs == [
+        ROBOT_BACKUP,
         DASHBOARD_REMOVAL,
         (["systemctl", "daemon-reload"], "root", None),
         (["systemctl", "enable", "ricky"], "root", None),
@@ -308,7 +365,7 @@ def test_deploy_without_settings_installs_piper_for_the_robot_piper_provider(
     deploy(host, config=None, project_root=project_root)
 
     assert PIPER_SYNC in host.runs
-    assert SOURCE_INSTALL[1] not in host.runs
+    assert UV_SYNC not in host.runs
 
 
 def test_deploy_without_settings_follows_the_robot_dashboard_setting(project_root: Path) -> None:
@@ -319,6 +376,7 @@ def test_deploy_without_settings_follows_the_robot_dashboard_setting(project_roo
 
     assert DASHBOARD_UNIT not in host.writes
     assert host.runs == [
+        ROBOT_BACKUP,
         DASHBOARD_REMOVAL,
         (["systemctl", "daemon-reload"], "root", None),
         (["systemctl", "enable", "ricky"], "root", None),
@@ -519,7 +577,7 @@ def test_deploy_ships_no_piper_voice_for_another_provider(
 
     assert SETTINGS_DIR / "ricky.onnx" not in host.writes
     assert SETTINGS_DIR / "ricky.onnx.json" not in host.writes
-    assert SOURCE_INSTALL[1] in host.runs
+    assert UV_SYNC in host.runs
     assert written_settings(host)["tts"] == tts
 
 
@@ -535,3 +593,167 @@ def test_deploy_rejects_a_piper_voice_without_its_config_before_touching_the_rob
             config=deployable_config(tts=piper_config(str(model))),
             project_root=project_root,
         )
+
+
+def test_deploy_without_a_backup_does_not_run_one(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    deploy(host, config=None, project_root=project_root, back_up=False)
+
+    assert host.runs == [
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky", "ricky-dashboard"], "root", None),
+        *SOURCE_INSTALL,
+        (["systemctl", "restart", "ricky", "ricky-dashboard"], "root", None),
+    ]
+
+
+def test_deploy_stops_before_any_change_when_the_backup_fails(project_root: Path) -> None:
+    host = FakeRobotHost(failing_command="ricky backup")
+
+    with pytest.raises(DeployError) as error:
+        deploy(host, config=None, project_root=project_root)
+
+    assert str(error.value) == (
+        "the backup before the deploy failed: command failed (1): ricky backup; "
+        "pass --skip-backup to deploy anyway"
+    )
+    assert host.runs == [ROBOT_BACKUP]
+    assert host.writes == {}
+
+
+def test_deploy_refuses_to_copy_settings_and_restore_together(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = UntouchableHost()
+
+    with pytest.raises(DeployError) as error:
+        deploy(
+            host,
+            config=deployable_config(),
+            project_root=project_root,
+            unpacked_backup=tmp_path / "unpacked",
+        )
+
+    assert str(error.value) == "a restore brings its own settings: do not copy settings with it"
+
+
+def test_deploy_restores_a_backup_before_it_restarts_the_services(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "memory", "settings.json")
+
+    deploy(host, config=None, project_root=project_root, unpacked_backup=unpacked, now=lambda: NOW)
+
+    assert host.runs == [
+        ROBOT_BACKUP,
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky", "ricky-dashboard"], "root", None),
+        *SOURCE_INSTALL,
+        STOP_RICKY,
+        move_aside(f"{DATA_DIR}/memory", f"{SETTINGS_DIR}/settings.json"),
+        (["rsync", "memory", str(DATA_DIR)], "pollen", None),
+        (["rsync", "settings.json", str(SETTINGS_DIR)], "pollen", None),
+        (["systemctl", "restart", "ricky", "ricky-dashboard"], "root", None),
+    ]
+
+
+def test_deploy_installs_what_the_restored_settings_need(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    unpacked = write_unpacked_backup(tmp_path / "unpacked")
+    (unpacked / "settings.json").write_text(
+        json.dumps({"tts": piper_config("en_US-lessac-low"), "dashboard": {"enabled": False}}),
+        encoding="utf-8",
+    )
+
+    deploy(host, config=None, project_root=project_root, unpacked_backup=unpacked)
+
+    assert PIPER_SYNC in host.runs
+    assert DASHBOARD_REMOVAL in host.runs
+    assert host.runs[-1] == (["systemctl", "restart", "ricky"], "root", None)
+
+
+def test_a_restore_stops_ricky_moves_the_old_files_aside_and_starts_it_again(
+    tmp_path: Path,
+) -> None:
+    host = FakeRobotHost()
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "recordings", "RICKY.md")
+
+    restore(host, unpacked, lambda: NOW)
+
+    assert host.runs == [
+        STOP_RICKY,
+        move_aside(f"{SETTINGS_DIR}/RICKY.md", f"{DATA_DIR}/recordings"),
+        (["rsync", "recordings", str(DATA_DIR)], "pollen", None),
+        (["rsync", "RICKY.md", str(SETTINGS_DIR)], "pollen", None),
+        START_RICKY,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failing_command", "message"),
+    [
+        pytest.param(
+            "mkdir", "restore failed: command failed (1): mkdir; ricky is stopped", id="move"
+        ),
+        pytest.param(
+            "rsync",
+            "restore failed: command failed (1): rsync; ricky is stopped, "
+            f"and the files it had are in {ASIDE}",
+            id="sync",
+        ),
+    ],
+)
+def test_a_failed_restore_leaves_ricky_stopped(
+    tmp_path: Path, failing_command: str, message: str
+) -> None:
+    host = FakeRobotHost(failing_command=failing_command)
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "memory")
+
+    with pytest.raises(DeployError) as error:
+        restore(host, unpacked, lambda: NOW)
+
+    assert str(error.value) == message
+    assert host.runs[0] == STOP_RICKY
+    assert START_RICKY not in host.runs
+
+
+def test_deploy_ships_the_rclone_config_without_the_local_path(
+    project_root: Path, tmp_path: Path
+) -> None:
+    host = FakeRobotHost()
+    rclone_config = tmp_path / "elsewhere" / "rclone.conf"
+    rclone_config.parent.mkdir()
+    rclone_config.write_text("[dropbox]\ntype = dropbox\n", encoding="utf-8")
+    offered: list[SettingOverride] = []
+
+    def confirm(overrides: Sequence[SettingOverride]) -> frozenset[str]:
+        offered.extend(overrides)
+        return frozenset({"backup.rclone_config"})
+
+    deploy(
+        host,
+        config=deployable_config(backup={"rclone_config": rclone_config}),
+        overridden=frozenset({"backup.rclone_config"}),
+        confirm=confirm,
+        project_root=project_root,
+    )
+
+    assert [override for override in offered if override.path == "backup.rclone_config"] == [
+        SettingOverride(
+            "backup.rclone_config",
+            None,
+            str(SETTINGS_DIR / "rclone.conf"),
+            secret=False,
+            source=str(rclone_config),
+        )
+    ]
+    assert host.writes[SETTINGS_DIR / "rclone.conf"] == (
+        b"[dropbox]\ntype = dropbox\n",
+        0o600,
+        "pollen",
+    )
+    assert "backup" not in written_settings(host)

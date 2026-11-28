@@ -5,6 +5,7 @@ from functools import partial
 from reachy_mini import ReachyMini
 from reachy_mini.apps.app import ReachyMiniApp
 
+from ricky.backup import BackupJob
 from ricky.config import ConfigStore
 from ricky.logging import get_logger, setup_logging
 from ricky.robot.reachy import ReachyAudioDevice, ReachyMotionDevice
@@ -43,6 +44,7 @@ async def _serve(
         audio=partial(ReachyAudioDevice, reachy_mini, config_store.current.audio.processor),
         motion=partial(ReachyMotionDevice.for_robot, reachy_mini),
         stopped=partial(_wait_until_stopped, stop_event),
+        system_jobs=[BackupJob(config_store)] if config_store.current.backup.enabled else [],
     )
 
 

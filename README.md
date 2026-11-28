@@ -57,6 +57,7 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 - [Wake word](docs/wake-word.md): choose how ricky hears "hey ricky", or train another phrase.
 - [Text to speech](docs/text-to-speech.md): choose a provider and a voice.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
+- [Backups](docs/backups.md): back up ricky's memory and conversations, encrypted, and restore them.
 
 ## What ricky keeps and sends
 
@@ -69,9 +70,11 @@ ricky keeps these files on the machine that runs it. The paths are the defaults 
 | `~/.local/share/ricky/recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
 | `~/.local/share/ricky/telemetry.db` | Spans for the dashboard | 14 days |
 | `~/.local/state/ricky/logs` | Logs | The last 4 MB |
+| `~/.local/state/ricky/system-jobs.json` | When each backup ran, and its result | Always |
+| `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
 | `~/.cache/ricky` | Voice activity, wake word and Piper models, downloaded at first start | Always |
 
-ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `web.search_provider` and `web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md).
+ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `web.search_provider` and `web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
 
 ## Development
 

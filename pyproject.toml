@@ -21,6 +21,8 @@ dependencies = [
     "soundfile>=0.13",
     "soxr>=1.1.0",
     "croniter>=7.0.0",
+    "pyrage>=1.4.0",
+    "rclone-bin>=1.76.0",
 ]
 keywords = [""]
 
@@ -124,3 +126,6 @@ dev = [
     "ty>=0.0.24",
     "types-croniter>=6.2.4.20261006",
 ]
+
+[tool.ty.environment]
+extra-paths = ["typings"]
