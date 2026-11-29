@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 from ricky.config import (
     LANGUAGE_NAMES,
     ApiConfig,
+    BackupConfig,
     Config,
     ConfigError,
     ConfigOption,
@@ -37,6 +38,8 @@ from ricky.config import (
     walk,
 )
 from tests.helpers import build_config
+
+RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
 
 
 def normalized_rows(out: str) -> list[str]:
@@ -741,6 +744,11 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "conversation.max_ticks",
         "conversation.max_turn_duration",
         "wake.phrases",
+        "backup.recipients",
+        "backup.destinations",
+        "backup.schedule",
+        "backup.keep",
+        "backup.recordings",
     ]
 
 
@@ -758,6 +766,7 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
         "conversation.tick_interval",
         "conversation.max_ticks",
         "conversation.max_turn_duration",
+        "backup.schedule",
     ]
 
 
@@ -837,6 +846,8 @@ def test_the_options_resolved_from_this_machine_are_marked_detected() -> None:
         "session_store.root",
         "persona.path",
         "memory.root",
+        "backup.destinations",
+        "backup.rclone_config",
     ]
 
 
@@ -965,3 +976,51 @@ def test_telemetry_header_keys_are_normalized_to_lowercase() -> None:
             headers={"authorization": "Bearer test", "x-scope-orgid": "tenant"},
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("backup", "message"),
+    [
+        pytest.param({"schedule": "every noon"}, "'every noon' is not a valid", id="schedule"),
+        pytest.param({"schedule": "0 12 * * * *"}, "five-field", id="six-fields"),
+        pytest.param({"recipients": ["ssh-rsa AAAA"]}, "is not an age public key", id="key"),
+        pytest.param({"keep": 0}, "greater than or equal to 1", id="keep-zero"),
+    ],
+)
+def test_invalid_backup_settings_are_rejected(backup: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        BackupConfig.model_validate(backup)
+
+
+@pytest.mark.parametrize(
+    ("recipients", "destinations", "enabled"),
+    [
+        pytest.param((RECIPIENT,), ("dropbox:ricky",), True, id="both"),
+        pytest.param((), ("dropbox:ricky",), False, id="no-recipients"),
+        pytest.param((RECIPIENT,), (), False, id="no-destinations"),
+    ],
+)
+def test_backups_are_on_only_with_recipients_and_destinations(
+    recipients: tuple[str, ...], destinations: tuple[str, ...], enabled: bool
+) -> None:
+    config = BackupConfig(recipients=recipients, destinations=destinations)
+
+    assert config.enabled is enabled
+
+
+def test_backups_go_to_a_directory_on_this_machine_by_default(tmp_path: Path) -> None:
+    config = BackupConfig(recipients=(RECIPIENT,))
+
+    assert config.destinations == (str(tmp_path / "ricky" / "backups"),)
+    assert config.enabled is True
+
+
+def test_the_model_can_change_the_backup_schedule() -> None:
+    config_store = open_config_store()
+
+    config_store.apply({"backup.schedule": "30 7 * * 1-5"})
+
+    assert config_store.current.backup.schedule == "30 7 * * 1-5"
+    assert json.loads(settings_path().read_text(encoding="utf-8")) == {
+        "backup": {"schedule": "30 7 * * 1-5"}
+    }

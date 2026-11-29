@@ -1,6 +1,6 @@
 import asyncio
 import signal
-from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterable, Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, contextmanager, suppress
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
@@ -18,6 +18,7 @@ from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.recordings import Recorder
 from ricky.robot import AudioDevice, MotionDevice
+from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
 from ricky.tasks import BackgroundTasks
@@ -43,6 +44,7 @@ async def serve(
     motion: Callable[[Failures], MotionDevice],
     lines: Callable[[], AsyncIterable[str]] | None = None,
     stopped: Callable[[], Awaitable[None]] | None = None,
+    system_jobs: Sequence[SystemJob] = (),
 ) -> None:
     check_config(config_store.current, voice=audio is not None)
     async with AsyncExitStack() as stack:
@@ -66,6 +68,7 @@ async def serve(
             tasks=tasks,
             inbox=inbox,
             failures=failures,
+            system_jobs=system_jobs,
         )
         sounds.play(Sound.ONLINE)
         stack.enter_context(_control_signals(assistant))

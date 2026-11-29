@@ -52,6 +52,12 @@ class SessionCloseFailed:
     pass
 
 
+@dataclass(frozen=True)
+class SystemJobFailed:
+    job: str
+    reason: str
+
+
 type Failure = (
     MotionCommandFailed
     | MotionAnimationFailed
@@ -63,6 +69,7 @@ type Failure = (
     | ResponseTeardownFailed
     | TurnSaveFailed
     | SessionCloseFailed
+    | SystemJobFailed
 )
 
 
@@ -86,6 +93,8 @@ def notice_for(failure: Failure) -> str | None:
             return f"Your last response failed: {reason}"
         case TurnTimedOut(seconds=seconds):
             return f"Your last response took longer than {seconds:g} seconds and was stopped."
+        case SystemJobFailed(job=job, reason=reason):
+            return f"Your {job} system job failed: {reason}"
         case (
             WakeVerificationFailed()
             | ResponseTeardownFailed()

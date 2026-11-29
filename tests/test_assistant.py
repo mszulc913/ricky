@@ -9,16 +9,20 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
+from pyrage import x25519
 from structlog.testing import capture_logs
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
+from ricky.backup import BackupJob
 from ricky.config import (
     AlertsConfig,
+    BackupConfig,
     Config,
     ConfigError,
     ConfigStore,
     TtsConfig,
     open_config_store,
+    system_jobs_path,
 )
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
@@ -44,6 +48,7 @@ from ricky.memory.topics import Topics
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, Jobs, JobsFile
+from ricky.schedule.system import LastRun, SystemJobsFile
 from ricky.tasks import BackgroundTasks
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
@@ -58,9 +63,10 @@ from tests.fakes import (
     FakeVoiceActivityDetector,
     speech_frame,
 )
-from tests.helpers import TIMEZONE, build_config_store, stream, write_summarized_session
+from tests.helpers import TIMEZONE, build_config_store, stream, until, write_summarized_session
 
 RUN_TIMEOUT = 0.2
+RECIPIENT = str(x25519.Identity.generate().to_public())
 SPEECH_FRAMES = 5
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 LANGUAGE_SECTION = (
@@ -167,15 +173,18 @@ def build_typed(
     tts: TtsConfig | None = None,
     tasks: BackgroundTasks | None = None,
     timezone: ZoneInfo | None = None,
+    backup: BackupConfig | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
     config_store = build_config_store(
         tts=tts if tts is not None else TtsConfig(emotion_tags=()),
         timezone=timezone if timezone is not None else TIMEZONE.read(),
+        backup=backup or BackupConfig(),
     )
     assistant = build_assistant(
         config_store=config_store,
+        system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
         fetch=fetch or FakePageFetcher(),
         motion=motion,
@@ -853,11 +862,17 @@ async def silent_lines() -> AsyncIterator[str]:
     yield ""
 
 
-def build_scheduled(completion: FakeCompletion, tasks: BackgroundTasks) -> Assistant:
+def build_scheduled(
+    completion: FakeCompletion, tasks: BackgroundTasks, backup: BackupConfig | None = None
+) -> Assistant:
+    config_store = build_config_store(
+        tts=TtsConfig(emotion_tags=()),
+        timezone=ZoneInfo("Europe/Warsaw"),
+        backup=backup or BackupConfig(),
+    )
     return build_assistant(
-        config_store=build_config_store(
-            tts=TtsConfig(emotion_tags=()), timezone=ZoneInfo("Europe/Warsaw")
-        ),
+        config_store=config_store,
+        system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
         fetch=FakePageFetcher(),
         motion=FakeMotionDevice(),
@@ -929,3 +944,65 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
     )
     assert "sleep" not in [tool.name for tool in request.tools]
     assert session.metadata.background
+
+
+async def test_a_backup_runs_on_its_own_when_ricky_starts(tmp_path: Path) -> None:
+    nas = tmp_path / "nas"
+    Config().memory.root.mkdir(parents=True)
+    (Config().memory.root / "MEMORY.md").write_text("The human likes tea.\n", encoding="utf-8")
+    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+        assistant = build_scheduled(
+            FakeCompletion(),
+            tasks,
+            BackupConfig(recipients=(RECIPIENT,), destinations=(str(nas),)),
+        )
+
+        running = asyncio.create_task(assistant.run())
+        await until(
+            lambda: (
+                system_jobs_path().is_file()
+                and SystemJobsFile.read(system_jobs_path()).last_runs["backup"].ok
+            )
+        )
+        running.cancel()
+        with suppress(asyncio.CancelledError):
+            await running
+
+    assert sorted(path.name for path in nas.iterdir()) == ["ricky-20261103T120000Z.tar.gz.age"]
+    assert SystemJobsFile.read(system_jobs_path()) == SystemJobsFile(
+        last_runs={"backup": LastRun(at=NOW, ok=True)}
+    )
+
+
+async def test_the_system_prompt_lists_the_backup_after_the_scheduled_jobs(
+    tmp_path: Path,
+) -> None:
+    nas = tmp_path / "nas"
+    SystemJobsFile(last_runs={"backup": LastRun(at=NOW, ok=True)}).save(system_jobs_path())
+    harness = build_typed(
+        [[TextDelta(content="hi there.")]],
+        lines=["how are you\n"],
+        backup=BackupConfig(recipients=(RECIPIENT,), destinations=(str(nas),)),
+    )
+
+    await run(harness.assistant)
+
+    [request] = agent_requests(harness.completion)
+    assert request.messages[0] == Message(
+        role="system",
+        content=[
+            Text(
+                content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                f"{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n"
+                "<system-jobs>\n"
+                "These jobs run on their own. You cannot change or cancel them. When one "
+                "failed, find out why with `inspect_logs`.\n"
+                '[backup] cron "0 12 * * *", next 2026-11-04 12:00, last 2026-11-03 13:00 ok: '
+                "an encrypted backup of your conversations, memory and settings to "
+                f"{nas}. Its time is the backup.schedule setting.\n"
+                "</system-jobs>\n\n"
+                f"{start_time_line()}"
+            )
+        ],
+    )
+    assert not nas.exists()

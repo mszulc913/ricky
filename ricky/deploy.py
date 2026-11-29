@@ -1,11 +1,15 @@
 import json
+import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 from string import Template
 
+from ricky.backup import DATA_ITEMS, PARTIAL_BACKUP_EXIT_CODE, SETTINGS_ITEMS
 from ricky.config import (
+    BackupConfig,
     Config,
     DashboardConfig,
     PersonaConfig,
@@ -23,19 +27,23 @@ from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE, RICKY_VENV
 
 logger = get_logger()
 
-_SERVICE_USER = "pollen"
-
 _ASSETS_PACKAGE = "ricky.deploy_assets"
 _SYNCED_SOURCES = ("pyproject.toml", "uv.lock", ".python-version", "ricky")
 
+_SERVICE_USER = "pollen"
 _HOME = Path("/home") / _SERVICE_USER
 _UV = Path("/opt/uv/uv")
+_RICKY = RICKY_VENV / "bin" / "ricky"
 _SETTINGS_DIR = _HOME / ".config" / "ricky"
-_PERSONA_FILE = _SETTINGS_DIR / "RICKY.md"
+_DATA_DIR = _HOME / ".local" / "share" / "ricky"
 _INSTALL_ROOT = Path("/opt/ricky")
 _SYSTEMD_UNITS_DIR = Path("/etc/systemd/system")
 _RICKY_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{RICKY_SERVICE}.service"
 _DASHBOARD_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{DASHBOARD_SERVICE}.service"
+_FIXED_FILES = {
+    "persona.path": _SETTINGS_DIR / "RICKY.md",
+    "backup.rclone_config": _SETTINGS_DIR / "rclone.conf",
+}
 _DASHBOARD_SUDOERS_FILE = Path("/etc/sudoers.d/ricky-dashboard")
 _MISSING = object()
 
@@ -62,7 +70,12 @@ def deploy(
     overridden: frozenset[str] = frozenset(),
     confirm: ConfirmOverrides | None = None,
     project_root: Path,
+    back_up: bool = True,
+    unpacked_backup: Path | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[str]:
+    if config is not None and unpacked_backup is not None:
+        raise DeployError("a restore brings its own settings: do not copy settings with it")
     sources = _require_project_sources(project_root)
     if config is None:
         robot_document = _read_robot_document(host)
@@ -77,12 +90,18 @@ def deploy(
             selected = frozenset(candidate.path for candidate in candidates)
         else:
             selected = confirm(candidates) & {candidate.path for candidate in candidates}
-        applied = selected - {"persona.path"}
+        applied = selected - _FIXED_FILES.keys()
         if applied:
             robot_document = merge_settings(robot_document, robot_config, applied)
-    target_config = Config.model_validate(robot_document)
+    target_config = (
+        _read_restored_config(unpacked_backup)
+        if unpacked_backup is not None
+        else Config.model_validate(robot_document)
+    )
     dashboard_enabled = target_config.dashboard.enabled
     _check_uv(host)
+    if back_up:
+        _back_up_robot(host)
 
     logger.info("deploying ricky", host=host.name)
     logger.info("installing ricky service", unit=str(_RICKY_UNIT_FILE))
@@ -110,12 +129,34 @@ def deploy(
         )
     extras = ["piper"] if target_config.tts.provider == "piper" else []
     _install_sources(host, sources, extras=extras)
+    if unpacked_backup is not None:
+        _stop_ricky(host)
+        _restore_files(host, unpacked_backup, now)
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=ROOT_USER)
     logger.info("deploy complete", services=services)
     if config is None or not dashboard_enabled:
         return []
     return _dashboard_urls(host, target_config.dashboard)
+
+
+def restore(
+    host: Host, unpacked_backup: Path, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> None:
+    _stop_ricky(host)
+    _restore_files(host, unpacked_backup, now)
+    logger.info("starting ricky", host=host.name)
+    host.run(
+        [
+            "sh",
+            "-c",
+            (
+                f"systemctl start {RICKY_SERVICE} && if [ -e {_DASHBOARD_UNIT_FILE} ]; "
+                f"then systemctl restart {DASHBOARD_SERVICE}; fi"
+            ),
+        ],
+        user=ROOT_USER,
+    )
 
 
 @dataclass(frozen=True)
@@ -145,6 +186,7 @@ def _build_robot_config(
         wake = wake.model_copy(update={"model": _SETTINGS_DIR / model.name})
     replaced_sections = {
         "persona": PersonaConfig(),
+        "backup": config.backup.model_copy(update={"rclone_config": BackupConfig().rclone_config}),
         "wake": wake,
     }
     robot_config = config.model_copy(update={**replaced_sections, "tts": _robot_tts(config.tts)})
@@ -185,7 +227,7 @@ def _candidates(
 ) -> list[SettingOverride]:
     shipped = {settings_file.setting for settings_file in settings_files}
     paths = set(_setting_paths(config_dump(robot_config, overridden=overridden)))
-    paths.discard("persona.path")
+    paths.difference_update(_FIXED_FILES)
     paths.update(shipped)
     values = robot_config.model_dump(mode="json")
     sources = {settings_file.setting: settings_file.source for settings_file in settings_files}
@@ -193,13 +235,12 @@ def _candidates(
     for option in config_options():
         if option.path not in paths:
             continue
-        new = (
-            str(_PERSONA_FILE) if option.path == "persona.path" else _value_at(values, option.path)
-        )
+        fixed = _FIXED_FILES.get(option.path)
+        new = str(fixed) if fixed is not None else _value_at(values, option.path)
         current = _current_value(robot_document, option.path)
-        if option.path != "persona.path" and current is not _MISSING and current == new:
+        if fixed is None and current is not _MISSING and current == new:
             continue
-        source = sources.get(option.path) if option.path == "persona.path" else None
+        source = sources.get(option.path) if fixed is not None else None
         candidates.append(
             SettingOverride(
                 path=option.path,
@@ -243,6 +284,76 @@ def _value_at(values: Mapping[str, object], path: str) -> object:
             raise KeyError(path)
         node = child
     return node[name]
+
+
+def _back_up_robot(host: Host) -> None:
+    logger.info("backing up the robot")
+    try:
+        host.run(
+            [
+                "sh",
+                "-c",
+                (
+                    f"if [ -x {_RICKY} ] && {_RICKY} backup --help >/dev/null 2>&1; "
+                    f"then {_RICKY} backup || [ $? -eq {PARTIAL_BACKUP_EXIT_CODE} ]; fi"
+                ),
+            ],
+            user=_SERVICE_USER,
+        )
+    except RemoteError as e:
+        raise DeployError(
+            f"the backup before the deploy failed: {e}; pass --skip-backup to deploy anyway"
+        ) from e
+
+
+def _read_restored_config(unpacked_backup: Path) -> Config:
+    path = unpacked_backup / "settings.json"
+    try:
+        return Config.model_validate_json(path.read_bytes()) if path.is_file() else Config()
+    except (OSError, ValueError) as e:
+        raise DeployError(f"the settings in the backup are not valid: {e}") from e
+
+
+def _stop_ricky(host: Host) -> None:
+    logger.info("stopping ricky", host=host.name)
+    host.run(["systemctl", "stop", RICKY_SERVICE], user=ROOT_USER)
+
+
+def _restore_files(host: Host, unpacked_backup: Path, now: Callable[[], datetime]) -> None:
+    items = sorted(path.name for path in unpacked_backup.iterdir())
+    aside = _DATA_DIR.with_name(f"ricky-before-restore-{now().astimezone(UTC):%Y%m%dT%H%M%SZ}")
+    commands = [
+        "set -e",
+        shlex.join(["mkdir", "-p", str(_DATA_DIR), str(_SETTINGS_DIR), str(aside)]),
+        *(
+            f"if [ -e {shlex.quote(str(target))} ]; then "
+            f"{shlex.join(['mv', str(target), f'{aside}/'])}; fi"
+            for target in map(_robot_path, items)
+        ),
+    ]
+    logger.info("moving the current files aside", host=host.name, path=str(aside))
+    try:
+        host.run(["sh", "-c", "; ".join(commands)], user=_SERVICE_USER)
+    except RemoteError as e:
+        raise DeployError(f"restore failed: {e}; ricky is stopped") from e
+    data = [unpacked_backup / item for item in items if item in DATA_ITEMS]
+    settings = [unpacked_backup / item for item in items if item in SETTINGS_ITEMS]
+    logger.info("restoring files", host=host.name, items=items)
+    try:
+        if data:
+            host.sync(data, _DATA_DIR, owner=_SERVICE_USER)
+        if settings:
+            host.sync(settings, _SETTINGS_DIR, owner=_SERVICE_USER)
+    except RemoteError as e:
+        raise DeployError(
+            f"restore failed: {e}; ricky is stopped, and the files it had are in {aside}"
+        ) from e
+
+
+def _robot_path(item: str) -> Path:
+    if item in DATA_ITEMS:
+        return _DATA_DIR / item
+    return _SETTINGS_DIR / item
 
 
 def _check_uv(host: Host) -> None:
@@ -314,19 +425,23 @@ def _copy_settings(
 
 
 def _read_settings_files(config: Config) -> list[_SettingsFile]:
-    files = [_read_persona(config.persona.path), _read_wake_model(config.wake)]
+    files = [
+        _read_fixed_file("persona.path", config.persona.path),
+        _read_fixed_file("backup.rclone_config", config.backup.rclone_config),
+        _read_wake_model(config.wake),
+    ]
     shipped = [settings_file for settings_file in files if settings_file is not None]
     return [*shipped, *_read_piper_voice(config.tts)]
 
 
-def _read_persona(path: Path) -> _SettingsFile | None:
+def _read_fixed_file(setting: str, path: Path) -> _SettingsFile | None:
     try:
-        return _SettingsFile("persona.path", _PERSONA_FILE, path.read_bytes(), path)
+        return _SettingsFile(setting, _FIXED_FILES[setting], path.read_bytes(), path)
     except FileNotFoundError:
-        logger.info("no persona file to deploy", path=str(path))
+        logger.info("no file to deploy", setting=setting, path=str(path))
         return None
     except OSError as e:
-        raise DeployError(f"could not read persona file {path}: {e}") from None
+        raise DeployError(f"could not read {setting} file {path}: {e}") from None
 
 
 def _read_wake_model(wake: WakeConfig) -> _SettingsFile | None:

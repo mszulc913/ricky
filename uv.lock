@@ -1866,6 +1866,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ac/4a/f24ddf1d20cc4b56affc7921e29928559a06c922eb60077448392792b914/PyGObject-3.46.0.tar.gz", hash = "sha256:481437b05af0a66b7c366ea052710eb3aacbb979d22d30b797f7ec29347ab1e6", size = 723367, upload-time = "2023-09-10T09:56:26.737Z" }
 
 [[package]]
+name = "pyrage"
+version = "1.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/a4/612910dbedf7d9fb24ec58474849438b6f88e078e1a100f73a54a605d228/pyrage-1.4.0.tar.gz", hash = "sha256:545bf188e8d217ec88c32bc8e8bf56026c8c0b1b1f96d2688cedf1427ab0e827", size = 32198, upload-time = "2026-08-23T22:48:59.906Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/13/bb/6b167a449e95ecf0eaf4277c949a89a29dfc08cc533f710a9e6f12bef513/pyrage-1.4.0-cp310-abi3-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl", hash = "sha256:bcf4177aea91a9f48951db8001c1385baafbae62cc15d691ef43efebaab6b8db", size = 1701313, upload-time = "2026-08-23T22:48:53.835Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/cb/d88aaab0b89141802473f6139fe8e05519d1b6ac06bff8231a1378a5674f/pyrage-1.4.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:f868b360ccd3f836326d42b532fae3e8eb8340a88cca0a39c0ae10fce68f6cc5", size = 882978, upload-time = "2026-08-23T22:48:55.525Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/f0/41da7d88cfdad2eba492f3275ec50a65916ccd3a78140fb15875569ad1ff/pyrage-1.4.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:7f4eb0cbc2b4aee5deac9862c47b3895866df5554153951af822e9c581e68558", size = 924673, upload-time = "2026-08-23T22:48:57.1Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/8c/354fdb9ee7b45a2060272c623536b2cf9f0996de2242eaac177cff3f8003/pyrage-1.4.0-cp310-abi3-win_amd64.whl", hash = "sha256:c4a5dcd24a14b5e0d4cccff13649a2b8f1609ad45d6438bb85f35d84b0c8155e", size = 848219, upload-time = "2026-08-23T22:48:58.702Z" },
+]
+
+[[package]]
 name = "pyserial"
 version = "3.5"
 source = { registry = "https://pypi.org/simple" }
@@ -2000,6 +2012,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/f6/45/eafb0bba0f9988f6a2520f9ca2df2c82ddfa8d67c95d6625452e97b204a5/questionary-2.1.1.tar.gz", hash = "sha256:3d7e980292bb0107abaa79c68dd3eee3c561b83a0f89ae482860b181c8bd412d", size = 25845, upload-time = "2025-08-28T19:00:20.851Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/3c/26/1062c7ec1b053db9e499b4d2d5bc231743201b74051c973dadeac80a8f43/questionary-2.1.1-py3-none-any.whl", hash = "sha256:a51af13f345f1cdea62347589fbb6df3b290306ab8930713bfae4d475a7d4a59", size = 36753, upload-time = "2025-08-28T19:00:19.56Z" },
+]
+
+[[package]]
+name = "rclone-bin"
+version = "1.76.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b1/a3/8a600fa3096fefe45dec19bd3aba1527dfd5e51f38c2f5a82fefd2529dd3/rclone_bin-1.76.0-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:eda7346394aa35f9c884e2553c4faaa24d27d16a96feb10e5225cae0c126f189", size = 33152379, upload-time = "2026-11-10T15:11:44.711Z" },
+    { url = "https://files.pythonhosted.org/packages/81/18/c86f75df3b649f95b172b0377899e9867745ac9287d0f21463bce3bceb63/rclone_bin-1.76.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:814769ccaf2efa6d48f228ef1cb498ff44c7863e004f914fa4041c99e8671460", size = 30549585, upload-time = "2026-11-10T15:11:58.096Z" },
+    { url = "https://files.pythonhosted.org/packages/56/d9/c1d45a3ce5266ea5be955c4defb50ee0facf23c6d1a772eebc5d6efef4a8/rclone_bin-1.76.0-py3-none-manylinux2014_aarch64.musllinux_1_1_aarch64.whl", hash = "sha256:f8704f4a7387ee1a8602f6fb995dbedbad9f09a8d02c69811549dc881f6588c4", size = 26593533, upload-time = "2026-11-10T15:12:01.877Z" },
+    { url = "https://files.pythonhosted.org/packages/38/a4/1a756c8139720cef6f2fc789c81ade60ba3283255634916b785375a03bb6/rclone_bin-1.76.0-py3-none-manylinux2014_x86_64.musllinux_1_1_x86_64.whl", hash = "sha256:f5b1180593a1947b3ecebd4cd6ba955c828b6e6491054001aa740072817a1cfb", size = 29591596, upload-time = "2026-11-10T15:11:48.969Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/8b/407d027db2c811ae61f366d30532f4cafb4e3e985ee41297a9eca72a7874/rclone_bin-1.76.0-py3-none-win_amd64.whl", hash = "sha256:eea679f26180ac8c01f9eeb588273ddcbe093d9c3f614c058b1535f40eb05e53", size = 29588053, upload-time = "2026-11-10T15:11:53.346Z" },
 ]
 
 [[package]]
@@ -2161,6 +2185,8 @@ dependencies = [
     { name = "opentelemetry-instrumentation-logging" },
     { name = "opentelemetry-sdk" },
     { name = "pydantic" },
+    { name = "pyrage" },
+    { name = "rclone-bin" },
     { name = "reachy-mini" },
     { name = "soundfile" },
     { name = "soxr" },
@@ -2198,6 +2224,8 @@ requires-dist = [
     { name = "opentelemetry-sdk", specifier = ">=1.44.0" },
     { name = "piper-tts", marker = "extra == 'piper'", specifier = ">=1.3" },
     { name = "pydantic", specifier = ">=2.13.4" },
+    { name = "pyrage", specifier = ">=1.4.0" },
+    { name = "rclone-bin", specifier = ">=1.76.0" },
     { name = "reachy-mini", specifier = ">=1.14.0" },
     { name = "soundfile", specifier = ">=0.13" },
     { name = "soxr", specifier = ">=1.1.0" },

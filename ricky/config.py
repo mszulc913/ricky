@@ -12,6 +12,7 @@ from typing import Annotated, Literal, NamedTuple, Protocol, Self, get_args, get
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -21,7 +22,9 @@ from pydantic import (
     model_validator,
 )
 from pydantic.fields import FieldInfo
+from pyrage import RecipientError, x25519
 
+from ricky.cron import CronExpression
 from ricky.files import write_atomic
 from ricky.llm.types import ReasoningEffort
 
@@ -96,6 +99,14 @@ def _persona_path() -> Path:
     return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "RICKY.md"
 
 
+def _rclone_config_path() -> Path:
+    return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "rclone.conf"
+
+
+def _backup_destinations() -> tuple[str, ...]:
+    return (str(_xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "backups"),)
+
+
 def _detect_timezone() -> ZoneInfo:
     keys = []
     if tz := os.environ.get("TZ", "").removeprefix(":"):
@@ -121,9 +132,18 @@ def _autodetect(raw: object) -> object:
     return _detect_timezone() if raw is None else raw
 
 
+def _valid_recipient(recipient: str) -> str:
+    try:
+        x25519.Recipient.from_str(recipient)
+    except RecipientError as e:
+        raise ValueError(f"'{recipient}' is not an age public key: {e}") from None
+    return recipient
+
+
 PhraseList = Annotated[tuple[str, ...], BeforeValidator(_split_phrases)]
 TagList = Annotated[tuple[str, ...], BeforeValidator(_split_tags)]
 Timezone = Annotated[ZoneInfo, BeforeValidator(_autodetect)]
+AgeRecipient = Annotated[str, AfterValidator(_valid_recipient)]
 Language = Literal["en", "pl", "de", "fr", "es"]
 
 LANGUAGE_NAMES: Mapping[Language, str] = {
@@ -583,6 +603,54 @@ class WakeConfig(_Model):
         return self
 
 
+class BackupConfig(_Model):
+    recipients: Annotated[tuple[AgeRecipient, ...], ModelVisible()] = Field(
+        default=(),
+        description=(
+            "age public keys, such as age1..., that each backup is encrypted to. Only the "
+            "matching private keys can restore a backup; keep them off the robot. Empty turns "
+            "backups off."
+        ),
+    )
+    destinations: Annotated[tuple[str, ...], Detected(), ModelVisible()] = Field(
+        default_factory=_backup_destinations,
+        description=(
+            "rclone targets that each backup is uploaded to, such as remote:ricky or a "
+            "directory. Defaults to $XDG_DATA_HOME/ricky/backups, or "
+            "~/.local/share/ricky/backups when unset. ricky restore reads from the first one. "
+            "Empty turns backups off."
+        ),
+    )
+    schedule: Annotated[CronExpression, ModelVisible(editable=True)] = Field(
+        default="0 12 * * *",
+        description=(
+            "A five-field cron expression in local time for the backup. A backup that the robot "
+            "missed, because it was off, runs when ricky starts."
+        ),
+    )
+    keep: Annotated[int, ModelVisible()] = Field(
+        default=3,
+        ge=1,
+        description="Backups kept at each destination; ricky deletes the oldest.",
+    )
+    recordings: Annotated[bool, ModelVisible()] = Field(
+        default=False,
+        description="Put the recordings in the backup. They can make it about 100 MB larger.",
+    )
+    rclone_config: Annotated[Path, Detected()] = Field(
+        default_factory=_rclone_config_path,
+        description=(
+            "rclone config file with the remotes of the destinations. Defaults to "
+            "$XDG_CONFIG_HOME/ricky/rclone.conf, or ~/.config/ricky/rclone.conf when unset. "
+            "rclone writes refreshed tokens back to it."
+        ),
+    )
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.recipients and self.destinations)
+
+
 class AlertsConfig(_Model):
     enabled: bool = Field(
         default=True,
@@ -725,6 +793,9 @@ class Config(_Model):
         default_factory=MemoryConfig, description="Memory the assistant keeps across conversations."
     )
     wake: WakeConfig = Field(default_factory=WakeConfig, description="Wake word detection.")
+    backup: BackupConfig = Field(
+        default_factory=BackupConfig, description="Encrypted backups of what ricky keeps."
+    )
     alerts: AlertsConfig = Field(
         default_factory=AlertsConfig, description="Startup, stop and error sounds."
     )
@@ -839,6 +910,10 @@ def format_settings(config: Config | None) -> str:
 
 def settings_path() -> Path:
     return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "settings.json"
+
+
+def system_jobs_path() -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "system-jobs.json"
 
 
 def telemetry_path() -> Path:
