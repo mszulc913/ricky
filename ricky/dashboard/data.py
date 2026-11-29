@@ -8,7 +8,7 @@ from typing import Literal, Self, Union, get_args, get_origin
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from ricky.config import Config, ConfigOption, config_options
+from ricky.config import Config, ConfigOption, ConfigStore, config_options, job_history_path
 from ricky.dashboard import queries
 from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
 from ricky.files import READ_ERRORS
@@ -23,9 +23,20 @@ from ricky.llm.storage import (
 )
 from ricky.memory import NotesFile
 from ricky.recordings import FalseWake, Recording, RecordingStore
-from ricky.schedule import Job, JobsFile
+from ricky.schedule import (
+    Job,
+    JobRun,
+    JobsFile,
+    RunKind,
+    SystemJob,
+    job_runs,
+    latest_run,
+    next_run,
+)
+from ricky.system_jobs import system_jobs
 
 _MAX_RECORDINGS_LISTED = 200
+_MAX_RUNS_LISTED = 200
 _LIVE_SECONDS = 120
 
 type RecordingKind = Literal["recordings", "false-wakes"]
@@ -246,6 +257,31 @@ def jobs(config: Config) -> dict[str, object]:
     }
 
 
+def job_history(config_store: ConfigStore, job: str | None) -> dict[str, object]:
+    path = job_history_path()
+    try:
+        runs = job_runs(path)
+        error = None
+    except OSError as e:
+        runs = []
+        error = str(e)
+    timezone = config_store.current.timezone
+    latest = {run.job: run for run in runs}
+    shown = [run for run in reversed(runs) if job is None or run.job == job]
+    return {
+        "path": str(path),
+        "error": error,
+        "system_jobs": [
+            _system_job(system_job, runs, timezone) for system_job in system_jobs(config_store)
+        ],
+        "filters": [
+            {"job": run.job, "kind": run.kind, "text": run.text}
+            for run in sorted(latest.values(), key=lambda run: (run.kind, run.job))
+        ],
+        "runs": [run.model_dump(mode="json") for run in shown[:_MAX_RUNS_LISTED]],
+    }
+
+
 def settings(config: Config) -> list[dict[str, object]]:
     return [_option(option, config) for option in config_options()]
 
@@ -255,6 +291,18 @@ def _job(job: Job, timezone: ZoneInfo) -> dict[str, object]:
     return {
         **job.model_dump(mode="json"),
         "next_fire": None if next_fire is None else next_fire.astimezone(timezone).isoformat(),
+    }
+
+
+def _system_job(job: SystemJob, runs: list[JobRun], timezone: ZoneInfo) -> dict[str, object]:
+    last = latest_run(runs, RunKind.SYSTEM, job.name)
+    upcoming = next_run(job, last, timezone)
+    return {
+        "name": job.name,
+        "description": job.description,
+        "schedule": job.schedule,
+        "next_run": None if upcoming is None else upcoming.isoformat(),
+        "last_run": None if last is None else last.model_dump(mode="json"),
     }
 
 

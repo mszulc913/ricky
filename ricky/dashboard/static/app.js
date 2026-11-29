@@ -1,5 +1,5 @@
 const page = document.body.dataset.page;
-const state = { trendAll: false, wakesAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, showToolDefs: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set() };
+const state = { trendAll: false, wakesAll: false, session: null, sessionDetail: null, sessionRows: new Map(), entryIds: new Set(), recording: null, recordingKind: "recordings", playing: null, search: "", memory: "", configSection: "general", configQuery: "", configView: "table", showTimings: true, showTools: true, showThinking: true, showSystem: false, showToolDefs: false, logs: "", logsLevel: "all", logsScrolled: false, logsPinned: true, conversationPinned: true, expandedTopics: new Set(), jobFilter: "" };
 const levelButtons = [...document.querySelectorAll("#log-levels button[data-levels]")];
 const requestedLevels = new URLSearchParams(location.search).get("levels");
 if (levelButtons.some((button) => button.dataset.levels === requestedLevels)) state.logsLevel = requestedLevels;
@@ -1066,6 +1066,11 @@ let listRefreshTimer;
 
 async function conversations() {
   await refreshList();
+  const linked = hashedSessionId();
+  if (!state.session && state.sessionRows.has(linked)) {
+    state.session = linked;
+    renderSessionList();
+  }
   if (!state.session && state.sessionRows.size) {
     state.session = [...state.sessionRows.values()][0].id;
     renderSessionList();
@@ -1074,6 +1079,14 @@ async function conversations() {
     await refreshDetail();
   } else {
     document.getElementById("session-detail").innerHTML = `<div class="empty">Select a session.</div>`;
+  }
+}
+
+function hashedSessionId() {
+  try {
+    return decodeURIComponent(location.hash.slice(1));
+  } catch {
+    return "";
   }
 }
 
@@ -1744,10 +1757,26 @@ function renderRecording(recording, kindName) {
 }
 
 async function schedule() {
-  const data = await get("/api/jobs");
+  const filter = state.jobFilter;
+  const [data, history] = await Promise.all([get("/api/jobs"), get(`/api/jobs/history?job=${encodeURIComponent(filter)}`)]);
+  if (filter !== state.jobFilter) return;
   const root = document.getElementById("schedule");
   const when = (value) => (value ? new Date(value).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "never");
+  const options = history.filters
+    .map((job) => `<option value="${esc(job.job)}"${job.job === state.jobFilter ? " selected" : ""}>${esc(jobLabel(job))}${job.kind === "system" ? "" : `: ${esc(shorten(job.text, 40))}`}</option>`)
+    .join("");
   updateView(root, `
+    <section class="panel">
+      <div class="panel-title"><h2>System jobs</h2><span>${history.system_jobs.length} entries</span></div>
+      <div class="note-list">
+        ${history.error ? `<div class="empty">Last runs could not be read: ${esc(history.error)}</div>` : ""}
+        ${history.system_jobs
+          .map(
+            (job) => `<article class="note note-row expanded"><div class="note-head"><span class="note-topic">${esc(job.name)} system</span><span>cron ${esc(job.schedule)}</span></div><p>${esc(job.description)}</p><div class="note-foot"><span>next ${esc(job.next_run ? when(job.next_run) : "now")}</span><span>last ${job.last_run ? `${esc(when(job.last_run.started))} ${runStatus(job.last_run)}` : "never"}</span></div></article>`,
+          )
+          .join("") || '<div class="empty">No system jobs.</div>'}
+      </div>
+    </section>
     <section class="panel">
       <div class="panel-title"><h2>Jobs</h2><span>${esc(data.path)} / ${data.jobs.length} entries</span></div>
       <div class="note-list">
@@ -1759,7 +1788,44 @@ async function schedule() {
               )
               .join("") || '<div class="empty">No scheduled jobs.</div>'}
       </div>
+    </section>
+    <section class="panel">
+      <div class="panel-title"><h2>Run history</h2><span class="run-filter">${esc(history.path)} / ${history.runs.length} shown<select id="job-filter" aria-label="Job"><option value="">all jobs</option>${options}</select></span></div>
+      ${history.error
+        ? `<div class="empty">Run history could not be read: ${esc(history.error)}</div>`
+        : `<table><thead><tr><th>started</th><th>job</th><th>status</th><th>took</th><th>result</th></tr></thead>
+            <tbody>${history.runs.map(runRow).join("") || '<tr><td colspan="5" class="empty">No runs yet.</td></tr>'}</tbody>
+          </table>`}
     </section>`);
+  document.getElementById("job-filter")?.addEventListener("change", (event) => {
+    state.jobFilter = event.target.value;
+    markBusy(root, schedule).catch(() => {});
+  });
+}
+
+function jobLabel(entry) {
+  return entry.kind === "system" ? entry.job : `#${entry.job} ${entry.kind}`;
+}
+
+function shorten(text, max) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function runStatus(run) {
+  return `<span class="run-status ${esc(run.status)}">${esc(run.status)}</span>`;
+}
+
+function runRow(run) {
+  const seconds = run.finished ? (new Date(run.finished) - new Date(run.started)) / 1000 : null;
+  const took = seconds === null ? "n/a" : seconds < 60 ? `${Math.round(seconds)} s` : duration(seconds);
+  const session = run.session_id ? `<a href="/conversations#${encodeURIComponent(run.session_id)}">session</a>` : "";
+  return `<tr>
+    <td class="mono">${esc(moment(run.started))}</td>
+    <td><strong>${esc(jobLabel(run))}</strong><div class="muted">${esc(shorten(run.text, 80))}</div></td>
+    <td>${runStatus(run)}</td>
+    <td class="mono">${esc(took)}</td>
+    <td>${run.error ? `<span class="error">${esc(run.error)}</span>` : ""} ${session}</td>
+  </tr>`;
 }
 
 async function memory() {

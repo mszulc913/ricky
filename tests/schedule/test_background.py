@@ -1,3 +1,6 @@
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -5,14 +8,24 @@ from opentelemetry.trace import INVALID_SPAN_CONTEXT
 from structlog.testing import capture_logs
 
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
-from ricky.llm.completion import CompletionError
+from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, StaticSection
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.tools import CurrentTime
-from ricky.llm.types import IncomingMessage, Message, Text, TextDelta, ToolCall
+from ricky.llm.types import Event, IncomingMessage, Message, Text, TextDelta, ToolCall
 from ricky.llm.urls import UrlAllowlist
-from ricky.schedule import BackgroundJobRunner, DueJob, Job, JobKind
+from ricky.schedule import (
+    BackgroundJobRunner,
+    DueJob,
+    Job,
+    JobHistory,
+    JobKind,
+    JobRun,
+    RunKind,
+    RunStatus,
+    job_runs,
+)
 from ricky.tasks import BackgroundTasks
 from ricky.tracing import InputKind
 from tests.fakes import FakeCompletion
@@ -47,6 +60,22 @@ def noticed(result: str) -> TakenInputs:
     )
 
 
+class BlockedCompletion(FakeCompletion):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+
+    async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
+        self.requests.append(request)
+        self.started.set()
+        await asyncio.Event().wait()
+        yield TextDelta(content="never")
+
+
+def history_path(root: Path) -> Path:
+    return root / "state" / "job-history.jsonl"
+
+
 def build_runner(
     root: Path, inbox: Inbox, tasks: BackgroundTasks, completion: FakeCompletion
 ) -> BackgroundJobRunner:
@@ -69,6 +98,7 @@ def build_runner(
         timezone=TIMEZONE,
         inbox=inbox,
         tasks=tasks,
+        history=JobHistory.open(history_path(root), lambda: NOW),
         now=lambda: NOW,
     )
 
@@ -114,6 +144,17 @@ async def test_a_background_job_runs_a_headless_turn_stored_as_a_background_sess
         Message(role="assistant", content=[Text(content="No rain today.")]),
     ]
     assert inbox.take() == noticed("Background job 4 finished: No rain today.")
+    [run] = job_runs(history_path(tmp_path))
+    assert run == JobRun(
+        id=run.id,
+        job="4",
+        kind=RunKind.BACKGROUND,
+        text="Check if it rains today.",
+        status=RunStatus.OK,
+        started=NOW,
+        finished=NOW,
+        session_id=session.metadata.id,
+    )
 
 
 async def test_a_background_job_stores_its_tool_calls_and_their_results(tmp_path: Path) -> None:
@@ -169,6 +210,47 @@ async def test_a_failed_background_job_leaves_a_non_waking_notice_and_its_sessio
     ]
     assert session.metadata.background
     assert session.messages == [SYSTEM, NOTICE]
+    [run] = job_runs(history_path(tmp_path))
+    assert run == JobRun(
+        id=run.id,
+        job="4",
+        kind=RunKind.BACKGROUND,
+        text="Check if it rains today.",
+        status=RunStatus.FAILED,
+        started=NOW,
+        finished=NOW,
+        error="model refused",
+        session_id=session.metadata.id,
+    )
+
+
+async def test_a_cancelled_background_job_is_recorded_as_interrupted_with_its_session(
+    tmp_path: Path,
+) -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    completion = BlockedCompletion()
+    async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
+        runner = build_runner(tmp_path, inbox, tasks, completion)
+        running = asyncio.create_task(runner.run(DUE_JOB))
+        await completion.started.wait()
+
+        running.cancel()
+        with suppress(asyncio.CancelledError):
+            await running
+
+    [session] = await stored_sessions(tmp_path)
+    [run] = job_runs(history_path(tmp_path))
+    assert run == JobRun(
+        id=run.id,
+        job="4",
+        kind=RunKind.BACKGROUND,
+        text="Check if it rains today.",
+        status=RunStatus.INTERRUPTED,
+        started=NOW,
+        finished=NOW,
+        session_id=session.metadata.id,
+    )
+    assert inbox.take() is None
 
 
 async def test_a_job_still_running_is_not_started_again(tmp_path: Path) -> None:

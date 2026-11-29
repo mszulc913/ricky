@@ -5,6 +5,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -21,8 +22,8 @@ from ricky.config import (
     ConfigError,
     ConfigStore,
     TtsConfig,
+    job_history_path,
     open_config_store,
-    system_jobs_path,
 )
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
@@ -47,8 +48,7 @@ from ricky.memory.notes import Note, Notes, NotesFile
 from ricky.memory.topics import Topics
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
-from ricky.schedule import Job, JobKind, Jobs, JobsFile
-from ricky.schedule.system import LastRun, SystemJobsFile
+from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
 from ricky.tasks import BackgroundTasks
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
@@ -958,19 +958,24 @@ async def test_a_backup_runs_on_its_own_when_ricky_starts(tmp_path: Path) -> Non
         )
 
         running = asyncio.create_task(assistant.run())
-        await until(
-            lambda: (
-                system_jobs_path().is_file()
-                and SystemJobsFile.read(system_jobs_path()).last_runs["backup"].ok
-            )
-        )
+        await until(lambda: [run.status for run in job_runs(job_history_path())] == [RunStatus.OK])
         running.cancel()
         with suppress(asyncio.CancelledError):
             await running
 
+    [run] = job_runs(job_history_path())
     assert sorted(path.name for path in nas.iterdir()) == ["ricky-20261103T120000Z.tar.gz.age"]
-    assert SystemJobsFile.read(system_jobs_path()) == SystemJobsFile(
-        last_runs={"backup": LastRun(at=NOW, ok=True)}
+    assert run == JobRun(
+        id=run.id,
+        job="backup",
+        kind=RunKind.SYSTEM,
+        text=(
+            "an encrypted backup of your conversations, memory and settings to "
+            f"{nas}. Its time is the backup.schedule setting."
+        ),
+        status=RunStatus.OK,
+        started=NOW,
+        finished=NOW,
     )
 
 
@@ -978,7 +983,20 @@ async def test_the_system_prompt_lists_the_backup_after_the_scheduled_jobs(
     tmp_path: Path,
 ) -> None:
     nas = tmp_path / "nas"
-    SystemJobsFile(last_runs={"backup": LastRun(at=NOW, ok=True)}).save(system_jobs_path())
+    job_history_path().parent.mkdir(parents=True, exist_ok=True)
+    job_history_path().write_text(
+        JobRun(
+            id=uuid4(),
+            job="backup",
+            kind=RunKind.SYSTEM,
+            text="a backup.",
+            status=RunStatus.OK,
+            started=NOW,
+            finished=NOW,
+        ).model_dump_json()
+        + "\n",
+        encoding="utf-8",
+    )
     harness = build_typed(
         [[TextDelta(content="hi there.")]],
         lines=["how are you\n"],

@@ -70,7 +70,7 @@ ricky keeps these files on the machine that runs it. The paths are the defaults 
 | `~/.local/share/ricky/recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
 | `~/.local/share/ricky/telemetry.db` | Spans for the dashboard | 14 days |
 | `~/.local/state/ricky/logs` | Logs | The last 4 MB |
-| `~/.local/state/ricky/system-jobs.json` | When each backup ran, and its result | Always |
+| `~/.local/state/ricky/job-history.jsonl` | When each reminder and background job ran, and its result | 90 days |
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
 | `~/.cache/ricky` | Voice activity, wake word and Piper models, downloaded at first start | Always |
 

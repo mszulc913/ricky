@@ -12,7 +12,17 @@ from ricky.llm.context import AgentContext
 from ricky.llm.prompt import BACKGROUND_RESULT_RULES, REMINDER_RULES, StaticSection
 from ricky.llm.types import IncomingMessage, Message, Text, TextDelta
 from ricky.llm.urls import UrlAllowlist
-from ricky.schedule import BackgroundJobRunner, JobKind, Jobs, Scheduler
+from ricky.schedule import (
+    BackgroundJobRunner,
+    JobHistory,
+    JobKind,
+    JobRun,
+    Jobs,
+    RunKind,
+    RunStatus,
+    Scheduler,
+    job_runs,
+)
 from ricky.tasks import BackgroundTasks
 from ricky.tracing import InputKind
 from tests.fakes import FakeCompletion
@@ -41,7 +51,7 @@ def noticed(result: str) -> TakenInputs:
 
 
 def build_runner(
-    inbox: Inbox, tasks: BackgroundTasks, completion: FakeCompletion
+    inbox: Inbox, tasks: BackgroundTasks, completion: FakeCompletion, history: JobHistory
 ) -> BackgroundJobRunner:
     return BackgroundJobRunner(
         completion,
@@ -50,6 +60,7 @@ def build_runner(
         timezone=TIMEZONE,
         inbox=inbox,
         tasks=tasks,
+        history=history,
         now=lambda: NOW,
     )
 
@@ -62,18 +73,40 @@ async def test_due_jobs_reach_the_conversation_by_their_kind(tmp_path: Path) -> 
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     notified: list[str] = []
     completion = FakeCompletion([[TextDelta(content="No rain today.")]])
+    history_path = tmp_path / "job-history.jsonl"
+    history = JobHistory.open(history_path, clock)
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        scheduler = Scheduler(jobs, notified.append, build_runner(inbox, tasks, completion), clock)
+        runner = build_runner(inbox, tasks, completion, history)
+        scheduler = Scheduler(jobs, notified.append, runner, history, clock)
         clock.now = NOW + timedelta(minutes=1)
 
         scheduler.tick()
 
+    [reminder, background] = job_runs(history_path)
     assert notified == [
         f"Reminder job 1 was due at 2026-11-04 07:31: Wake the human up.\n{REMINDER_RULES}"
     ]
     assert inbox.take() == noticed("Background job 2 finished: No rain today.")
     assert len(completion.requests) == 1
     assert jobs.jobs() == []
+    assert reminder == JobRun(
+        id=reminder.id,
+        job="1",
+        kind=RunKind.REMINDER,
+        text="Wake the human up.",
+        status=RunStatus.OK,
+        started=clock.now,
+        finished=clock.now,
+    )
+    assert background == JobRun(
+        id=background.id,
+        job="2",
+        kind=RunKind.BACKGROUND,
+        text="Check if it rains today.",
+        status=RunStatus.OK,
+        started=clock.now,
+        finished=clock.now,
+    )
 
 
 @pytest.mark.parametrize(
@@ -92,9 +125,10 @@ async def test_the_scheduler_sleeps_until_the_next_job_but_no_longer_than_a_minu
         jobs.add("later", JobKind.REMINDER, at=NOW + next_in)
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        runner = build_runner(inbox, tasks, FakeCompletion())
+        history = JobHistory.open(tmp_path / "job-history.jsonl", lambda: NOW)
+        runner = build_runner(inbox, tasks, FakeCompletion(), history)
 
-        delay = Scheduler(jobs, lambda _text: None, runner, lambda: NOW).tick()
+        delay = Scheduler(jobs, lambda _text: None, runner, history, lambda: NOW).tick()
 
     assert delay == pytest.approx(sleep_for)
 
@@ -109,8 +143,9 @@ async def test_overdue_jobs_all_fire_in_one_tick_and_tell_when_they_were_due(
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     notified: list[str] = []
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        runner = build_runner(inbox, tasks, FakeCompletion())
-        scheduler = Scheduler(jobs, notified.append, runner, clock)
+        history = JobHistory.open(tmp_path / "job-history.jsonl", clock)
+        runner = build_runner(inbox, tasks, FakeCompletion(), history)
+        scheduler = Scheduler(jobs, notified.append, runner, history, clock)
         clock.now = NOW + timedelta(hours=6)
 
         sleep_for = scheduler.tick()
@@ -130,8 +165,9 @@ async def test_a_job_added_while_the_scheduler_sleeps_fires_without_waiting_out_
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     notified: list[str] = []
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        runner = build_runner(inbox, tasks, FakeCompletion())
-        scheduler = Scheduler(jobs, notified.append, runner, clock)
+        history = JobHistory.open(tmp_path / "job-history.jsonl", clock)
+        runner = build_runner(inbox, tasks, FakeCompletion(), history)
+        scheduler = Scheduler(jobs, notified.append, runner, history, clock)
         running = asyncio.create_task(scheduler.run())
         await asyncio.sleep(0)
 
@@ -151,9 +187,12 @@ async def test_an_unreadable_jobs_file_is_logged_and_retried_later(tmp_path: Pat
     (tmp_path / "jobs.json").write_text("{", encoding="utf-8")
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        runner = build_runner(inbox, tasks, FakeCompletion())
+        history = JobHistory.open(tmp_path / "job-history.jsonl", lambda: NOW)
+        runner = build_runner(inbox, tasks, FakeCompletion(), history)
         notified: list[str] = []
-        scheduler = Scheduler(Jobs(tmp_path, TIMEZONE), notified.append, runner, lambda: NOW)
+        scheduler = Scheduler(
+            Jobs(tmp_path, TIMEZONE), notified.append, runner, history, lambda: NOW
+        )
 
         with capture_logs() as logs:
             sleep_for = scheduler.tick()

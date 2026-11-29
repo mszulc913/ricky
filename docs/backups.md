@@ -10,8 +10,6 @@ ricky encrypts each backup to your public key. Only your private key can decrypt
 
 ricky keeps the backups in `~/.local/share/ricky/backups` on the robot. A backup on the robot is lost when its SD card fails, so add a destination off the robot. ricky keeps the 3 newest backups at each destination and deletes the older ones. ricky does not touch other files at a destination.
 
-When a backup fails, ricky plays the error sound and tells you in the next conversation. You can ask ricky when the last backup ran, and you can ask it to change the time. ricky cannot stop the backups.
-
 `ricky deploy` makes a backup on the robot before it installs. If no destination gets that backup, the deploy stops. To deploy anyway, add `--skip-backup`. A robot with a version of ricky that cannot make backups skips this step.
 
 ## Set up backups

@@ -912,8 +912,8 @@ def settings_path() -> Path:
     return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "settings.json"
 
 
-def system_jobs_path() -> Path:
-    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "system-jobs.json"
+def job_history_path() -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "job-history.jsonl"
 
 
 def telemetry_path() -> Path:

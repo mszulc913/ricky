@@ -2,17 +2,18 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 from structlog.testing import capture_logs
 
 from ricky.failures import SystemJobFailed
-from ricky.schedule import SystemScheduler
-from ricky.schedule.system import LastRun, SystemJobsFile
+from ricky.schedule import JobHistory, JobRun, RunKind, RunStatus, SystemScheduler, job_runs
 from tests.fakes import FakeFailures
 from tests.helpers import TIMEZONE, until
 
 NOON_WARSAW = datetime(2026, 11, 28, 11, 0, tzinfo=UTC)
+NO_ID = UUID(int=0)
 
 
 class Clock:
@@ -53,25 +54,57 @@ class FakeSystemJob:
             raise self.error
 
 
-def write_last_run(path: Path, at: datetime, *, ok: bool = True) -> None:
-    SystemJobsFile(last_runs={"backup": LastRun(at=at, ok=ok)}).save(path)
+def system_run(
+    started: datetime,
+    status: RunStatus = RunStatus.OK,
+    *,
+    job: str = "backup",
+    finished: datetime | None = None,
+    error: str | None = None,
+) -> JobRun:
+    return JobRun(
+        id=NO_ID,
+        job=job,
+        kind=RunKind.SYSTEM,
+        text="a backup to dropbox:ricky.",
+        status=status,
+        started=started,
+        finished=finished,
+        error=error,
+    )
+
+
+def write_last_run(path: Path, started: datetime, status: RunStatus = RunStatus.OK) -> None:
+    finished = None if status == RunStatus.RUNNING else started
+    run = system_run(started, status, finished=finished).model_copy(update={"id": uuid4()})
+    path.write_text(run.model_dump_json() + "\n", encoding="utf-8")
+
+
+def stored_runs(path: Path) -> list[JobRun]:
+    return [run.model_copy(update={"id": NO_ID}) for run in job_runs(path)]
+
+
+def build_scheduler(
+    jobs: list[FakeSystemJob], path: Path, clock: Clock, failures: FakeFailures | None = None
+) -> SystemScheduler:
+    return SystemScheduler(
+        jobs, JobHistory.open(path, clock), TIMEZONE, failures or FakeFailures(), clock
+    )
 
 
 async def test_a_job_that_never_ran_runs_at_once_and_waits_for_its_schedule(
     tmp_path: Path,
 ) -> None:
-    path = tmp_path / "system-jobs.json"
+    path = tmp_path / "job-history.jsonl"
     job = FakeSystemJob()
     clock = Clock(NOON_WARSAW - timedelta(seconds=30))
-    scheduler = SystemScheduler([job], path, TIMEZONE, FakeFailures(), clock)
+    scheduler = build_scheduler([job], path, clock)
 
     delay = await scheduler.tick()
 
     assert job.runs == 1
     assert delay == pytest.approx(30.0)
-    assert SystemJobsFile.read(path) == SystemJobsFile(
-        last_runs={"backup": LastRun(at=clock.now, ok=True)}
-    )
+    assert stored_runs(path) == [system_run(clock.now, finished=clock.now)]
 
 
 @pytest.mark.parametrize(
@@ -85,12 +118,10 @@ async def test_a_job_that_never_ran_runs_at_once_and_waits_for_its_schedule(
 async def test_a_job_runs_when_its_schedule_passed_since_the_last_run(
     tmp_path: Path, last_run: datetime, runs: int
 ) -> None:
-    path = tmp_path / "system-jobs.json"
+    path = tmp_path / "job-history.jsonl"
     write_last_run(path, last_run)
     job = FakeSystemJob()
-    scheduler = SystemScheduler(
-        [job], path, TIMEZONE, FakeFailures(), Clock(NOON_WARSAW - timedelta(minutes=1))
-    )
+    scheduler = build_scheduler([job], path, Clock(NOON_WARSAW - timedelta(minutes=1)))
 
     await scheduler.tick()
 
@@ -98,11 +129,9 @@ async def test_a_job_runs_when_its_schedule_passed_since_the_last_run(
 
 
 async def test_the_scheduler_sleeps_at_most_a_minute(tmp_path: Path) -> None:
-    path = tmp_path / "system-jobs.json"
+    path = tmp_path / "job-history.jsonl"
     write_last_run(path, NOON_WARSAW - timedelta(hours=3))
-    scheduler = SystemScheduler(
-        [FakeSystemJob()], path, TIMEZONE, FakeFailures(), Clock(NOON_WARSAW - timedelta(hours=2))
-    )
+    scheduler = build_scheduler([FakeSystemJob()], path, Clock(NOON_WARSAW - timedelta(hours=2)))
 
     delay = await scheduler.tick()
 
@@ -110,12 +139,10 @@ async def test_the_scheduler_sleeps_at_most_a_minute(tmp_path: Path) -> None:
 
 
 async def test_a_changed_schedule_applies_at_the_next_tick(tmp_path: Path) -> None:
-    path = tmp_path / "system-jobs.json"
+    path = tmp_path / "job-history.jsonl"
     write_last_run(path, NOON_WARSAW - timedelta(hours=3))
     job = FakeSystemJob()
-    scheduler = SystemScheduler(
-        [job], path, TIMEZONE, FakeFailures(), Clock(NOON_WARSAW - timedelta(hours=2))
-    )
+    scheduler = build_scheduler([job], path, Clock(NOON_WARSAW - timedelta(hours=2)))
     await scheduler.tick()
     job.schedule = "30 9 * * *"
 
@@ -125,11 +152,11 @@ async def test_a_changed_schedule_applies_at_the_next_tick(tmp_path: Path) -> No
 
 
 async def test_a_failed_job_is_reported_logged_and_recorded(tmp_path: Path) -> None:
-    path = tmp_path / "system-jobs.json"
+    path = tmp_path / "job-history.jsonl"
     job = FakeSystemJob(error=RuntimeError("dropbox:ricky: rclone copyto failed: no network"))
     failures = FakeFailures()
     clock = Clock()
-    scheduler = SystemScheduler([job], path, TIMEZONE, failures, clock)
+    scheduler = build_scheduler([job], path, clock, failures)
 
     with capture_logs() as logs:
         await scheduler.tick()
@@ -148,18 +175,35 @@ async def test_a_failed_job_is_reported_logged_and_recorded(tmp_path: Path) -> N
             "dropbox:ricky: rclone copyto failed: no network",
         ),
     ]
-    assert SystemJobsFile.read(path) == SystemJobsFile(
-        last_runs={"backup": LastRun(at=clock.now, ok=False)}
-    )
+    assert stored_runs(path) == [
+        system_run(
+            clock.now,
+            RunStatus.FAILED,
+            finished=clock.now,
+            error="dropbox:ricky: rclone copyto failed: no network",
+        )
+    ]
+
+
+async def test_each_run_is_kept_in_the_history(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    yesterday = NOON_WARSAW - timedelta(days=1)
+    write_last_run(path, yesterday)
+    clock = Clock()
+
+    await build_scheduler([FakeSystemJob()], path, clock).tick()
+
+    assert stored_runs(path) == [
+        system_run(yesterday, finished=yesterday),
+        system_run(clock.now, finished=clock.now),
+    ]
 
 
 async def test_a_job_does_not_run_again_when_its_run_cannot_be_saved(tmp_path: Path) -> None:
     blocker = tmp_path / "not-a-directory"
     blocker.write_text("", encoding="utf-8")
     job = FakeSystemJob()
-    scheduler = SystemScheduler(
-        [job], blocker / "system-jobs.json", TIMEZONE, FakeFailures(), Clock()
-    )
+    scheduler = build_scheduler([job], blocker / "job-history.jsonl", Clock())
 
     await scheduler.tick()
     await scheduler.tick()
@@ -167,34 +211,33 @@ async def test_a_job_does_not_run_again_when_its_run_cannot_be_saved(tmp_path: P
     assert job.runs == 1
 
 
-async def test_an_unreadable_runs_file_counts_as_no_runs(tmp_path: Path) -> None:
-    path = tmp_path / "system-jobs.json"
+async def test_a_broken_history_counts_as_no_runs(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
     path.write_text("{not json", encoding="utf-8")
     job = FakeSystemJob()
     clock = Clock()
 
-    scheduler = SystemScheduler([job], path, TIMEZONE, FakeFailures(), clock)
+    scheduler = build_scheduler([job], path, clock)
     await scheduler.tick()
 
     assert job.runs == 1
-    assert SystemJobsFile.read(path) == SystemJobsFile(
-        last_runs={"backup": LastRun(at=clock.now, ok=True)}
-    )
+    assert stored_runs(path) == [system_run(clock.now, finished=clock.now)]
 
 
 @pytest.mark.parametrize(
-    ("ok", "outcome"),
+    "status",
     [
-        pytest.param(True, "ok", id="ok"),
-        pytest.param(False, "failed", id="failed"),
+        pytest.param(RunStatus.OK, id="ok"),
+        pytest.param(RunStatus.FAILED, id="failed"),
+        pytest.param(RunStatus.INTERRUPTED, id="interrupted"),
     ],
 )
 async def test_the_prompt_shows_each_job_with_its_next_and_last_run(
-    tmp_path: Path, ok: bool, outcome: str
+    tmp_path: Path, status: RunStatus
 ) -> None:
-    path = tmp_path / "system-jobs.json"
-    write_last_run(path, NOON_WARSAW, ok=ok)
-    scheduler = SystemScheduler([FakeSystemJob()], path, TIMEZONE, FakeFailures(), Clock())
+    path = tmp_path / "job-history.jsonl"
+    write_last_run(path, NOON_WARSAW, status)
+    scheduler = build_scheduler([FakeSystemJob()], path, Clock())
 
     prompt = await scheduler.render()
 
@@ -202,16 +245,14 @@ async def test_the_prompt_shows_each_job_with_its_next_and_last_run(
         "<system-jobs>\n"
         "These jobs run on their own. You cannot change or cancel them. When one failed, "
         "find out why with `inspect_logs`.\n"
-        f'[backup] cron "0 12 * * *", next 2026-11-29 12:00, last 2026-11-28 12:00 {outcome}: '
+        f'[backup] cron "0 12 * * *", next 2026-11-29 12:00, last 2026-11-28 12:00 {status}: '
         "a backup to dropbox:ricky.\n"
         "</system-jobs>"
     )
 
 
 async def test_the_prompt_shows_a_job_that_never_ran(tmp_path: Path) -> None:
-    scheduler = SystemScheduler(
-        [FakeSystemJob()], tmp_path / "system-jobs.json", TIMEZONE, FakeFailures(), Clock()
-    )
+    scheduler = build_scheduler([FakeSystemJob()], tmp_path / "job-history.jsonl", Clock())
 
     prompt = await scheduler.render()
 
@@ -227,9 +268,7 @@ async def test_the_prompt_shows_a_job_that_never_ran(tmp_path: Path) -> None:
 async def test_without_jobs_there_is_no_prompt_section_and_the_scheduler_waits_a_minute(
     tmp_path: Path,
 ) -> None:
-    scheduler = SystemScheduler(
-        [], tmp_path / "system-jobs.json", TIMEZONE, FakeFailures(), Clock()
-    )
+    scheduler = build_scheduler([], tmp_path / "job-history.jsonl", Clock())
 
     prompt = await scheduler.render()
     delay = await scheduler.tick()
@@ -239,12 +278,12 @@ async def test_without_jobs_there_is_no_prompt_section_and_the_scheduler_waits_a
 
 
 async def test_each_job_runs_and_is_shown_on_its_own(tmp_path: Path) -> None:
-    path = tmp_path / "system-jobs.json"
+    path = tmp_path / "job-history.jsonl"
     failing = FakeSystemJob(name="backup", error=RuntimeError("no network"))
     cleanup = FakeSystemJob(name="cleanup", schedule="30 11 * * *")
     failures = FakeFailures()
     clock = Clock(NOON_WARSAW - timedelta(minutes=30, seconds=30))
-    scheduler = SystemScheduler([failing, cleanup], path, TIMEZONE, failures, clock)
+    scheduler = build_scheduler([failing, cleanup], path, clock, failures)
 
     delay = await scheduler.tick()
     prompt = await scheduler.render()
@@ -262,29 +301,37 @@ async def test_each_job_runs_and_is_shown_on_its_own(tmp_path: Path) -> None:
             "a backup to dropbox:ricky."
         ),
     ]
-    assert SystemJobsFile.read(path) == SystemJobsFile(
-        last_runs={
-            "backup": LastRun(at=clock.now, ok=False),
-            "cleanup": LastRun(at=clock.now, ok=True),
-        }
-    )
+    assert stored_runs(path) == [
+        system_run(clock.now, RunStatus.FAILED, finished=clock.now, error="no network"),
+        system_run(clock.now, job="cleanup", finished=clock.now),
+    ]
 
 
-async def test_a_run_cut_short_counts_as_failed_and_does_not_run_again(tmp_path: Path) -> None:
-    path = tmp_path / "system-jobs.json"
+async def test_a_cancelled_run_is_interrupted_and_does_not_run_again(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
     job = FakeSystemJob(blocked=asyncio.Event())
     clock = Clock()
-    ticking = asyncio.create_task(
-        SystemScheduler([job], path, TIMEZONE, FakeFailures(), clock).tick()
-    )
+    ticking = asyncio.create_task(build_scheduler([job], path, clock).tick())
     await until(lambda: job.runs == 1)
     ticking.cancel()
     with suppress(asyncio.CancelledError):
         await ticking
 
-    await SystemScheduler([job], path, TIMEZONE, FakeFailures(), clock).tick()
+    await build_scheduler([job], path, clock).tick()
 
     assert job.runs == 1
-    assert SystemJobsFile.read(path) == SystemJobsFile(
-        last_runs={"backup": LastRun(at=clock.now, ok=False)}
-    )
+    assert stored_runs(path) == [system_run(clock.now, RunStatus.INTERRUPTED, finished=clock.now)]
+
+
+async def test_a_run_left_running_by_a_crash_is_interrupted_and_does_not_run_again(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "job-history.jsonl"
+    started = NOON_WARSAW - timedelta(minutes=5)
+    write_last_run(path, started, RunStatus.RUNNING)
+    job = FakeSystemJob()
+
+    await build_scheduler([job], path, Clock(NOON_WARSAW - timedelta(minutes=1))).tick()
+
+    assert job.runs == 0
+    assert stored_runs(path) == [system_run(started, RunStatus.INTERRUPTED)]

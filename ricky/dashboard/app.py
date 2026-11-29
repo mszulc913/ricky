@@ -103,6 +103,7 @@ def create_app(config_store: ConfigStore) -> web.Application:
         app.router.add_get(f"/api/{kind}/{{recording_id}}/audio", _recording_audio(kind))
     app.router.add_get("/api/memory", _memory)
     app.router.add_get("/api/jobs", _jobs)
+    app.router.add_get("/api/jobs/history", _job_history)
     app.router.add_get("/api/config", _config)
     app.router.add_get("/api/system", _system)
     app.router.add_post("/api/system/restart", _action(system.restart_assistant))
@@ -349,6 +350,12 @@ async def _memory(request: web.Request) -> web.Response:
 async def _jobs(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     return web.json_response(await asyncio.to_thread(data.jobs, config))
+
+
+async def _job_history(request: web.Request) -> web.Response:
+    job = request.query.get("job") or None
+    history = await asyncio.to_thread(data.job_history, request.app[_CONFIG_STORE], job)
+    return web.json_response(history)
 
 
 async def _config(request: web.Request) -> web.Response:

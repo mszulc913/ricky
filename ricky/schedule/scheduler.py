@@ -7,6 +7,7 @@ from ricky.files import READ_ERRORS
 from ricky.llm.prompt import REMINDER_RULES
 from ricky.logging import get_logger
 from ricky.schedule.background import BackgroundJobRunner
+from ricky.schedule.history import JobHistory, RunKind
 from ricky.schedule.jobs import DueJob, JobKind, Jobs
 
 logger = get_logger()
@@ -21,11 +22,13 @@ class Scheduler:
         jobs: Jobs,
         notify: Callable[[str], None],
         background: BackgroundJobRunner,
+        history: JobHistory,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._jobs = jobs
         self._notify = notify
         self._background = background
+        self._history = history
         self._now = now
 
     async def run(self) -> None:
@@ -51,9 +54,10 @@ class Scheduler:
         logger.info("scheduled job due", job_id=job.id, kind=job.kind)
         match job.kind:
             case JobKind.REMINDER:
-                self._notify(
-                    f"Reminder job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: {job.text}\n"
-                    f"{REMINDER_RULES}"
-                )
+                with self._history.record(str(job.id), RunKind.REMINDER, job.text):
+                    self._notify(
+                        f"Reminder job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: "
+                        f"{job.text}\n{REMINDER_RULES}"
+                    )
             case JobKind.BACKGROUND:
                 self._background.spawn(due_job)

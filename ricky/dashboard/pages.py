@@ -102,7 +102,7 @@ PAGES = (
     Page(
         name="schedule",
         title="Schedule",
-        subtitle="Jobs I set for my future self: alarms, reminders and chores.",
+        subtitle="Jobs that run on their own, jobs I set for my future self, and how each one ran.",
         icon='<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
         body=f'<div id="schedule" class="content-stack">{_LOADING}</div>',
     ),
