@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 from datetime import UTC, datetime
+from uuid import uuid4
 
 import pytest
 from aiohttp import ClientResponse, ClientSession, web
@@ -17,6 +18,7 @@ from structlog.testing import capture_logs
 from ricky.config import (
     Config,
     ConfigStore,
+    job_history_path,
     listening_socket_path,
     open_config_store,
     settings_path,
@@ -31,6 +33,7 @@ from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.recordings import RecordingStore
+from ricky.schedule import JobRun, RunKind, RunStatus
 from tests.fakes import speech_frame
 from tests.helpers import build_false_wake, build_recording
 
@@ -693,6 +696,61 @@ async def test_the_scheduled_jobs_are_served(client: TestClient, store: ConfigSt
     assert (response.status, await response.json()) == (
         200,
         {"path": str(store.current.memory.root / "jobs.json"), "jobs": [], "error": None},
+    )
+
+
+REMINDER_RUN = JobRun(
+    id=uuid4(),
+    job="3",
+    kind=RunKind.REMINDER,
+    text="Wake up.",
+    status=RunStatus.OK,
+    started=datetime(2026, 11, 27, 6, 0, tzinfo=UTC),
+    finished=datetime(2026, 11, 27, 6, 0, tzinfo=UTC),
+)
+BACKUP_RUN = JobRun(
+    id=uuid4(),
+    job="backup",
+    kind=RunKind.SYSTEM,
+    text="a backup.",
+    status=RunStatus.FAILED,
+    started=datetime(2026, 11, 28, 11, 0, tzinfo=UTC),
+    finished=datetime(2026, 11, 28, 11, 2, tzinfo=UTC),
+    error="no network",
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "shown"),
+    [
+        pytest.param("", [BACKUP_RUN, REMINDER_RUN], id="every-job"),
+        pytest.param("?job=", [BACKUP_RUN, REMINDER_RUN], id="empty-pick"),
+        pytest.param("?job=3", [REMINDER_RUN], id="one-job"),
+    ],
+)
+async def test_the_job_history_is_served_for_the_picked_job(
+    client: TestClient, query: str, shown: list[JobRun]
+) -> None:
+    job_history_path().parent.mkdir(parents=True, exist_ok=True)
+    job_history_path().write_text(
+        REMINDER_RUN.model_dump_json() + "\n" + BACKUP_RUN.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+
+    response = await client.get(f"/api/jobs/history{query}", headers=signed_in())
+
+    assert (response.status, await response.json()) == (
+        200,
+        {
+            "path": str(job_history_path()),
+            "error": None,
+            "system_jobs": [],
+            "filters": [
+                {"job": "3", "kind": "reminder", "text": "Wake up."},
+                {"job": "backup", "kind": "system", "text": "a backup."},
+            ],
+            "runs": [run.model_dump(mode="json") for run in shown],
+        },
     )
 
 

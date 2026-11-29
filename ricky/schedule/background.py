@@ -14,6 +14,7 @@ from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, syst
 from ricky.llm.tools import Tool
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.logging import get_logger
+from ricky.schedule.history import JobHistory, RunKind
 from ricky.schedule.jobs import DueJob
 from ricky.tasks import BackgroundTasks
 
@@ -30,6 +31,7 @@ class BackgroundJobRunner:
         timezone: ConfigView[ZoneInfo],
         inbox: Inbox,
         tasks: BackgroundTasks,
+        history: JobHistory,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._completion = completion
@@ -38,6 +40,7 @@ class BackgroundJobRunner:
         self._timezone = timezone
         self._inbox = inbox
         self._tasks = tasks
+        self._history = history
         self._now = now
         self._running: set[int] = set()
 
@@ -60,8 +63,13 @@ class BackgroundJobRunner:
             Message(role="user", content=[Text(content=notice)]), session_name=text
         )
         try:
-            await context.open_session()
-            answer = await self._run_turn(context.begin_turn(incoming), context.tools)
+            with self._history.record(str(job.id), RunKind.BACKGROUND, job.text) as active:
+                try:
+                    await context.open_session()
+                    answer = await self._run_turn(context.begin_turn(incoming), context.tools)
+                finally:
+                    closed = await context.close_session()
+                    active.session_id = None if closed is None else closed.id
         except Exception as error:
             logger.exception("background job failed", job_id=job.id)
             self._inbox.add_notice(
@@ -70,8 +78,6 @@ class BackgroundJobRunner:
                 delivery=Delivery.ANY_SESSION,
             )
             return
-        finally:
-            await context.close_session()
         if answer:
             self._inbox.add_notice(
                 f"Background job {job.id} finished: {answer}\n{BACKGROUND_RESULT_RULES}",

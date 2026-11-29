@@ -2585,3 +2585,41 @@ a.chip {
     flex-direction: column;
   }
 }
+
+.run-filter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.run-filter select {
+  min-height: 24px;
+  max-width: 280px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.run-status {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.run-status.ok {
+  color: var(--green);
+}
+
+.run-status.failed {
+  color: var(--red);
+}
+
+.run-status.interrupted {
+  color: var(--yellow);
+}
+
+.run-status.running {
+  color: var(--blue);
+}

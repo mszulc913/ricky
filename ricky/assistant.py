@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from ricky.config import ConfigStore, ConfigView, TtsConfig, system_jobs_path
+from ricky.config import ConfigStore, ConfigView, TtsConfig, job_history_path
 from ricky.conversation import Conversation
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import (
@@ -47,7 +47,14 @@ from ricky.llm.tools import (
 from ricky.llm.urls import UrlAllowlist
 from ricky.memory import Memory, Notes, Topics
 from ricky.robot import AudioDevice, MotionDevice
-from ricky.schedule import BackgroundJobRunner, Jobs, Scheduler, SystemJob, SystemScheduler
+from ricky.schedule import (
+    BackgroundJobRunner,
+    JobHistory,
+    Jobs,
+    Scheduler,
+    SystemJob,
+    SystemScheduler,
+)
 from ricky.tasks import BackgroundTasks
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -114,9 +121,10 @@ def build_assistant(
     notes = Notes(config.memory.root, config_store.timezone, now=now)
     topics = Topics(config.memory.root, config_store.timezone)
     jobs = Jobs(config.memory.root, config_store.timezone, now=now)
+    history = JobHistory.open(job_history_path(), now)
     system_scheduler = SystemScheduler(
         system_jobs,
-        system_jobs_path(),
+        history,
         config_store.timezone,
         failures,
         now,
@@ -184,13 +192,14 @@ def build_assistant(
         timezone=config_store.timezone,
         inbox=inbox,
         tasks=tasks,
+        history=history,
         now=now,
     )
     return Assistant(
         conversation,
         [
             *_build_inputs(conversation, motion, voice_io, lines, config_store, failures),
-            Scheduler(jobs, conversation.notify, background, now),
+            Scheduler(jobs, conversation.notify, background, history, now),
             system_scheduler,
         ],
     )
