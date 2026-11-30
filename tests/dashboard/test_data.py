@@ -42,7 +42,7 @@ USAGE = Usage(
 
 
 async def stored_session(config: Config, entries: Sequence[SessionEntry]) -> SessionMetadata:
-    store = JsonlSessionStore(config.session_store.root)
+    store = JsonlSessionStore(config.storage.root / "conversations")
     metadata = await store.create_session("Weather", trace_id="a" * 32)
     await store.append(metadata.id, entries)
     return metadata
@@ -144,7 +144,7 @@ async def test_a_quiet_session_is_not_live() -> None:
 
 async def test_a_background_session_is_marked() -> None:
     config = Config()
-    store = JsonlSessionStore(config.session_store.root)
+    store = JsonlSessionStore(config.storage.root / "conversations")
     await store.create_session("Background job 4 is due", background=True)
 
     [row] = await data.sessions(config)
@@ -381,7 +381,7 @@ async def test_tool_definitions_do_not_count_as_a_message_of_a_listed_session() 
 
 async def test_sessions_are_listed_newest_first() -> None:
     config = Config()
-    root = config.session_store.root
+    root = config.storage.root / "conversations"
     older = write_session_header(root, "Older", datetime(2026, 10, 20, tzinfo=UTC))
     newer = write_session_header(root, "Newer", datetime(2026, 10, 21, tzinfo=UTC))
 
@@ -401,7 +401,7 @@ async def test_a_broken_session_file_is_left_out_of_the_list(mode: str, content:
     config = Config()
     kept = await stored_session(config, transcript(datetime.now(UTC)))
     broken = await stored_session(config, transcript(datetime.now(UTC)))
-    store = JsonlSessionStore(config.session_store.root)
+    store = JsonlSessionStore(config.storage.root / "conversations")
     with store.session_path(broken.id).open(mode, encoding="utf-8") as file:
         file.write(content)
 
@@ -474,7 +474,7 @@ async def test_a_session_detail_lists_the_recordings_of_the_inputs_each_turn_ans
         ]
     )
     store.close()
-    root = config.stt.recordings.root
+    root = config.storage.root / "recordings"
     root.mkdir(parents=True)
     first = build_recording(RECORDING_STARTED_AT, trace_id="d" * 32)
     second = build_recording(RECORDING_STARTED_AT, trace_id="e" * 32)
@@ -494,7 +494,7 @@ async def test_an_unknown_session_is_not_found() -> None:
 
 def test_memory_reads_the_memory_file_the_notes_and_the_topics() -> None:
     config = Config()
-    root = Path(config.memory.root)
+    root = config.storage.root / "memory"
     (root / "topics").mkdir(parents=True)
     (root / "memory.md").write_text("Always be kind.", encoding="utf-8")
     (root / "notes.json").write_text(
@@ -533,7 +533,7 @@ def test_memory_reads_the_memory_file_the_notes_and_the_topics() -> None:
 
 def test_jobs_lists_the_scheduled_jobs_with_their_next_fire() -> None:
     config = Config(timezone=ZoneInfo("Europe/Warsaw"))
-    root = Path(config.memory.root)
+    root = config.storage.root / "jobs"
     root.mkdir(parents=True)
     (root / "jobs.json").write_text(
         '{"next_id": 3, "jobs": ['
@@ -577,7 +577,7 @@ def test_jobs_lists_the_scheduled_jobs_with_their_next_fire() -> None:
 
 def test_unreadable_jobs_are_reported() -> None:
     config = Config()
-    root = Path(config.memory.root)
+    root = config.storage.root / "jobs"
     root.mkdir(parents=True)
     (root / "jobs.json").write_text("{", encoding="utf-8")
 
@@ -720,7 +720,7 @@ def test_an_unreadable_job_history_is_reported_and_the_system_jobs_are_still_lis
 
 def test_expired_notes_are_not_shown() -> None:
     config = Config()
-    root = Path(config.memory.root)
+    root = config.storage.root / "memory"
     root.mkdir(parents=True)
     (root / "notes.json").write_text(
         '{"next_id": 2, "notes": [{"id": 1, "text": "Old.", '
@@ -736,7 +736,7 @@ def test_expired_notes_are_not_shown() -> None:
 
 def test_an_empty_memory_has_no_pinned_text_no_notes_and_no_topics() -> None:
     config = Config()
-    root = Path(config.memory.root)
+    root = config.storage.root / "memory"
 
     result = data.memory(config)
 
@@ -754,7 +754,7 @@ def test_an_empty_memory_has_no_pinned_text_no_notes_and_no_topics() -> None:
 @pytest.mark.parametrize("kind", ["directory", "bytes"])
 def test_unreadable_notes_are_reported(kind: str) -> None:
     config = Config()
-    root = Path(config.memory.root)
+    root = config.storage.root / "memory"
     if kind == "directory":
         (root / "notes.json").mkdir(parents=True)
     else:
@@ -769,7 +769,7 @@ def test_unreadable_notes_are_reported(kind: str) -> None:
 
 def test_an_unreadable_topic_is_marked() -> None:
     config = Config()
-    topics = Path(config.memory.root) / "topics"
+    topics = config.storage.root / "memory" / "topics"
     topics.mkdir(parents=True)
     (topics / "binary.md").write_bytes(b"\xff\xfe")
 

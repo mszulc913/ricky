@@ -727,10 +727,10 @@ async def test_a_recording_shares_the_trace_of_its_submission(
             silence_seconds=SILENCE,
             barge_in_seconds=BARGE_IN,
             max_utterance_seconds=MAX_UTTERANCE,
-            recordings=RecordingsConfig(enabled=True, root=tmp_path),
+            recordings=RecordingsConfig(enabled=True),
         ),
     )
-    recorder = Recorder(config_store.stt)
+    recorder = Recorder(config_store.stt, tmp_path)
     stt = RecordingSpeechToText(FakeSpeechToText([transcript]), recorder)
     conversation = FakeConversation(state)
     voice = VoiceInput(
@@ -749,7 +749,8 @@ async def test_a_recording_shares_the_trace_of_its_submission(
         await run_until(voice, lambda: len(conversation.submissions) == 1)
 
     [utterance] = spans_named(otel, "utterance")
-    [recording] = RecordingStore(tmp_path, max_bytes=1_000_000, schema=Recording).recent(limit=10)
+    recordings = RecordingStore(tmp_path, max_bytes=1_000_000, schema=Recording)
+    [recording] = recordings.recent(limit=10)
     assert conversation.submissions == [(submitted, utterance.context)]
     assert (recording.transcript, recording.trace_id) == (
         transcript,
@@ -758,7 +759,7 @@ async def test_a_recording_shares_the_trace_of_its_submission(
 
 
 async def test_the_verified_engine_wakes_on_the_window_and_submits_the_words_after_the_phrase(
-    feature_models: FeatureModels,
+    feature_models: FeatureModels, tmp_path: Path
 ) -> None:
     config_store = build_config_store(stt=SttConfig(silence_seconds=1.0))
     stt = FakeSpeechToText(["Hey Ricky", "So I said, Hey Ricky, what time is it?"])
@@ -768,7 +769,7 @@ async def test_the_verified_engine_wakes_on_the_window_and_submits_the_words_aft
     detector = OpenWakeWordDetector(WakeScorer(HEY_RICKY_MODEL, feature_models), threshold=0.5)
 
     with capture_logs() as logs:
-        async with Recorder(config_store.stt) as recorder:
+        async with Recorder(config_store.stt, tmp_path) as recorder:
             voice = VoiceInput(
                 FakeAudioDevice(frames),
                 FakeVoiceActivityDetector(),

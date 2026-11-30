@@ -7,11 +7,12 @@ from ricky.schedule.history import (
     job_runs,
     latest_run,
 )
-from ricky.schedule.jobs import DueJob, Job, JobKind, JobRefusedError, Jobs, JobsFile
+from ricky.schedule.jobs import JOBS, DueJob, Job, JobKind, JobRefusedError, Jobs, JobsFile
 from ricky.schedule.scheduler import Scheduler
 from ricky.schedule.system import SystemJob, SystemScheduler, next_run
 
 __all__ = [
+    "JOBS",
     "BackgroundJobRunner",
     "DueJob",
     "Job",

@@ -9,11 +9,13 @@ import pyrage
 from pyrage import x25519
 
 from ricky.config import Config, settings_path
+from ricky.recordings import RECORDINGS
+from ricky.storage import Storage
 
 BACKUP_SUFFIX = ".tar.gz.age"
 BACKUP_GLOB = f"ricky-*{BACKUP_SUFFIX}"
-DATA_ITEMS = frozenset({"sessions", "memory", "recordings"})
-SETTINGS_ITEMS = frozenset({"settings.json", "RICKY.md"})
+DATA_DIRECTORY = "data"
+SETTINGS_DIRECTORY = "settings"
 
 
 class BackupError(Exception): ...
@@ -23,16 +25,25 @@ def backup_name(now: datetime) -> str:
     return f"ricky-{now.astimezone(UTC):%Y%m%dT%H%M%SZ}{BACKUP_SUFFIX}"
 
 
+def data_directories(config: Config) -> list[Path]:
+    destinations = [Path(destination) for destination in config.backup.destinations]
+    return [
+        directory
+        for directory in Storage(config.storage.root).directories()
+        if not any(
+            directory == destination or directory in destination.parents
+            for destination in destinations
+        )
+        and (config.backup.recordings or directory.name != RECORDINGS)
+    ]
+
+
 def backup_sources(config: Config) -> dict[str, Path]:
-    sources = {
-        "sessions": config.session_store.root,
-        "memory": config.memory.root,
-        "settings.json": settings_path(),
-        "RICKY.md": config.persona.path,
+    return {
+        **{f"{DATA_DIRECTORY}/{path.name}": path for path in data_directories(config)},
+        f"{SETTINGS_DIRECTORY}/settings.json": settings_path(),
+        f"{SETTINGS_DIRECTORY}/RICKY.md": config.persona.path,
     }
-    if config.backup.recordings:
-        sources["recordings"] = config.stt.recordings.root
-    return sources
 
 
 def write_backup(sources: Mapping[str, Path], recipients: Sequence[str], destination: Path) -> None:
@@ -86,7 +97,8 @@ def unpack_backup(backup: Path, identities: Sequence[x25519.Identity], destinati
         try:
             with tarfile.open(archive, "r:gz") as tar:
                 unknown = sorted(
-                    {Path(name).parts[0] for name in tar.getnames()} - DATA_ITEMS - SETTINGS_ITEMS
+                    {Path(name).parts[0] for name in tar.getnames()}
+                    - {DATA_DIRECTORY, SETTINGS_DIRECTORY}
                 )
                 if unknown:
                     raise BackupError(

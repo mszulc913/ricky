@@ -61,16 +61,27 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 
 ## What ricky keeps and sends
 
-ricky keeps these files on the machine that runs it. The paths are the defaults without the XDG variables.
+ricky keeps your data in `$XDG_DATA_HOME/ricky` (default `~/.local/share/ricky`) on the machine that runs it:
 
 | Path | Content | Kept |
 |---|---|---|
-| `~/.local/share/ricky/sessions` | The transcript of each conversation | Always |
-| `~/.local/share/ricky/memory` | What ricky remembers, and its scheduled jobs | Until ricky or you delete it |
-| `~/.local/share/ricky/recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
-| `~/.local/share/ricky/telemetry.db` | Spans for the dashboard | 14 days |
-| `~/.local/state/ricky/logs` | Logs | The last 4 MB |
-| `~/.local/state/ricky/job-history.jsonl` | When each reminder and background job ran, and its result | 90 days |
+| `conversations` | The transcript of each conversation | Always |
+| `memory` | What ricky remembers | Until ricky or you delete it |
+| `jobs` | Scheduled jobs | Until a one-time job runs, or until ricky cancels the job |
+| `recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
+
+ricky keeps its own state in `$XDG_STATE_HOME/ricky` (default `~/.local/state/ricky`):
+
+| Path | Content | Kept |
+|---|---|---|
+| `telemetry.db` | Spans for the dashboard | 14 days |
+| `logs` | Logs | The last 4 MB |
+| `job-history.jsonl` | When each reminder and background job ran, and its result | 90 days |
+
+ricky also keeps these files:
+
+| Path | Content | Kept |
+|---|---|---|
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
 | `~/.cache/ricky` | Voice activity, wake word and Piper models, downloaded at first start | Always |
 

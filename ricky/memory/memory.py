@@ -9,6 +9,8 @@ from ricky.memory.edit import MemoryRefusedError
 
 logger = get_logger()
 
+MEMORY = "memory"
+
 _MAX_LENGTH = 2_000
 _WRAPPER_TAGS = ("<pinned-memory>", "</pinned-memory>", "<content>", "</content>")
 

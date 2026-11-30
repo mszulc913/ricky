@@ -17,6 +17,8 @@ from ricky.logging import get_logger
 
 logger = get_logger()
 
+JOBS = "jobs"
+
 _MAX_LENGTH = 500
 _MAX_JOBS = 10
 _TIME_FORMAT = "%Y-%m-%d %H:%M"
