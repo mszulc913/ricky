@@ -4,7 +4,7 @@ ricky can back up what it keeps on the robot: your conversations, its memory and
 
 ## How backups work
 
-ricky on the robot makes a backup each day at 12:00, local time. If the robot was off at that time, ricky makes the backup when it starts. ricky also makes a backup at its first start. If the robot has no conversations and no memory yet, ricky does not make a backup, so that an empty robot does not replace your good backups.
+ricky on the robot makes a backup each day at 12:00, local time. If the robot was off at that time, ricky makes the backup when it starts. ricky also makes a backup at its first start. If the robot has no conversations, memory or jobs yet, ricky does not make a backup, so that an empty robot does not replace your good backups.
 
 ricky encrypts each backup to your public key. Only your private key can decrypt it, and the private key stays on your computer. To add the recordings, set `backup.recordings` to true. They can add about 100 MB.
 

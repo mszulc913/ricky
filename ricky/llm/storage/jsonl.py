@@ -51,6 +51,9 @@ def read_session_entries(path: Path, offset: int) -> tuple[list[SessionEntry], i
     return entries, offset + len(complete)
 
 
+CONVERSATIONS = "conversations"
+
+
 class JsonlSessionStore(SessionStore):
     def __init__(self, root: Path) -> None:
         self._root = root

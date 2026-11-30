@@ -15,7 +15,7 @@ def write_backups(directory: Path, tmp_path: Path, *names: str) -> None:
         persona = tmp_path / "sources" / name / "RICKY.md"
         persona.parent.mkdir(parents=True)
         persona.write_text(f"# from {name}\n", encoding="utf-8")
-        write_backup({"RICKY.md": persona}, [str(IDENTITY.to_public())], directory / name)
+        write_backup({"settings/RICKY.md": persona}, [str(IDENTITY.to_public())], directory / name)
 
 
 def write_rclone_config(tmp_path: Path, remote: str, directory: Path) -> Path:
@@ -57,8 +57,12 @@ def test_a_backup_is_fetched_from_the_first_destination(
     )
 
     assert unpacked == tmp_path / "work" / "unpacked"
-    assert sorted(path.name for path in unpacked.iterdir()) == ["RICKY.md"]
-    assert (unpacked / "RICKY.md").read_text(encoding="utf-8") == f"# from {expected_backup}\n"
+    assert [path.relative_to(unpacked) for path in unpacked.rglob("*") if path.is_file()] == [
+        Path("settings") / "RICKY.md"
+    ]
+    assert (unpacked / "settings" / "RICKY.md").read_text(encoding="utf-8") == (
+        f"# from {expected_backup}\n"
+    )
 
 
 def test_a_backup_is_fetched_from_another_source_when_asked(tmp_path: Path) -> None:
@@ -73,7 +77,7 @@ def test_a_backup_is_fetched_from_another_source_when_asked(tmp_path: Path) -> N
         directory=tmp_path / "work",
     )
 
-    assert (unpacked / "RICKY.md").read_text(encoding="utf-8") == (
+    assert (unpacked / "settings" / "RICKY.md").read_text(encoding="utf-8") == (
         "# from ricky-20261128T110000Z.tar.gz.age\n"
     )
 

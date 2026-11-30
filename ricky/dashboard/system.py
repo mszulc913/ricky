@@ -152,7 +152,7 @@ def health(config: Config, sample: _Sample | None) -> dict[str, object]:
         "load": [round(value, 2) for value in os.getloadavg()],
         "memory": _ram(),
         "disk": {
-            "data": _disk(Path(config.session_store.root).parent),
+            "data": _disk(config.storage.root),
             "config": _disk(Path(config.persona.path).parent),
         },
         "temperature_c": _temperature(),

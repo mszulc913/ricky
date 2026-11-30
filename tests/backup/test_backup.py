@@ -16,13 +16,16 @@ RECIPIENT = str(IDENTITY.to_public())
 
 
 def write_ricky_files(config: Config) -> None:
-    config.session_store.root.mkdir(parents=True)
-    (config.session_store.root / "one.jsonl").write_text('{"type": "session"}\n', encoding="utf-8")
-    (config.session_store.root / "two.jsonl.tmp").write_text("half", encoding="utf-8")
-    config.memory.root.mkdir(parents=True)
-    (config.memory.root / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
-    config.stt.recordings.root.mkdir(parents=True)
-    (config.stt.recordings.root / "one.wav").write_bytes(b"RIFF")
+    root = config.storage.root
+    (root / "conversations").mkdir(parents=True)
+    (root / "conversations" / "one.jsonl").write_text('{"type": "session"}\n', encoding="utf-8")
+    (root / "conversations" / "two.jsonl.tmp").write_text("half", encoding="utf-8")
+    (root / "memory").mkdir(parents=True)
+    (root / "memory" / "memory.md").write_text("The human likes tea.\n", encoding="utf-8")
+    (root / "jobs").mkdir(parents=True)
+    (root / "jobs" / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
+    (root / "recordings").mkdir(parents=True)
+    (root / "recordings" / "one.wav").write_bytes(b"RIFF")
     config.persona.path.write_text("# Ricky\n", encoding="utf-8")
     settings_path().write_text('{"api": {"key": "sekret"}}', encoding="utf-8")
 
@@ -52,10 +55,11 @@ def test_a_backup_goes_to_every_destination(tmp_path: Path) -> None:
     assert sorted(path.name for path in (tmp_path / "nas").iterdir()) == [NAME]
     assert (tmp_path / "usb" / NAME).read_bytes() == (tmp_path / "nas" / NAME).read_bytes()
     assert unpacked_files(tmp_path / "nas" / NAME, tmp_path) == [
-        "RICKY.md",
-        "memory/jobs.json",
-        "sessions/one.jsonl",
-        "settings.json",
+        "data/conversations/one.jsonl",
+        "data/jobs/jobs.json",
+        "data/memory/memory.md",
+        "settings/RICKY.md",
+        "settings/settings.json",
     ]
 
 
@@ -66,11 +70,36 @@ def test_a_backup_has_the_recordings_only_when_asked(tmp_path: Path) -> None:
     back_up(config, NOW)
 
     assert unpacked_files(tmp_path / "nas" / NAME, tmp_path) == [
-        "RICKY.md",
-        "memory/jobs.json",
-        "recordings/one.wav",
-        "sessions/one.jsonl",
-        "settings.json",
+        "data/conversations/one.jsonl",
+        "data/jobs/jobs.json",
+        "data/memory/memory.md",
+        "data/recordings/one.wav",
+        "settings/RICKY.md",
+        "settings/settings.json",
+    ]
+
+
+def test_a_backup_has_each_directory_in_the_storage_root_but_not_the_backups(
+    tmp_path: Path,
+) -> None:
+    backups = Config().storage.root / "backups"
+    config = backup_config([backups])
+    write_ricky_files(config)
+    (config.storage.root / "weather").mkdir()
+    (config.storage.root / "weather" / "places.json").write_text("[]", encoding="utf-8")
+    (config.storage.root / "telemetry.db").write_bytes(b"spans")
+    backups.mkdir()
+    (backups / "ricky-20261127T110000Z.tar.gz.age").write_bytes(b"old")
+
+    back_up(config, NOW)
+
+    assert unpacked_files(backups / NAME, tmp_path) == [
+        "data/conversations/one.jsonl",
+        "data/jobs/jobs.json",
+        "data/memory/memory.md",
+        "data/weather/places.json",
+        "settings/RICKY.md",
+        "settings/settings.json",
     ]
 
 
@@ -143,9 +172,15 @@ def test_rclone_reports_a_missing_binary(tmp_path: Path) -> None:
     assert str(error.value) == f"rclone not found at {tmp_path / 'bin' / 'rclone'}"
 
 
-def test_a_robot_without_sessions_and_memory_is_not_backed_up(tmp_path: Path) -> None:
-    config = backup_config([tmp_path / "nas"])
-    settings_path().parent.mkdir(parents=True)
+@pytest.mark.parametrize("recordings", [False, True])
+def test_a_robot_with_only_settings_and_recordings_is_not_backed_up(
+    tmp_path: Path, recordings: bool
+) -> None:
+    config = backup_config([tmp_path / "nas"], recordings=recordings)
+    (config.storage.root / "memory").mkdir(parents=True)
+    (config.storage.root / "recordings").mkdir()
+    (config.storage.root / "recordings" / "one.wav").write_bytes(b"RIFF")
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
     settings_path().write_text('{"api": {"key": "sekret"}}', encoding="utf-8")
 
     back_up(config, NOW)

@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 
-from ricky.backup import DATA_ITEMS, PARTIAL_BACKUP_EXIT_CODE, SETTINGS_ITEMS
+from ricky.backup import DATA_DIRECTORY, PARTIAL_BACKUP_EXIT_CODE, SETTINGS_DIRECTORY
 from ricky.config import (
     BackupConfig,
     Config,
@@ -307,7 +307,7 @@ def _back_up_robot(host: Host) -> None:
 
 
 def _read_restored_config(unpacked_backup: Path) -> Config:
-    path = unpacked_backup / "settings.json"
+    path = unpacked_backup / SETTINGS_DIRECTORY / "settings.json"
     try:
         return Config.model_validate_json(path.read_bytes()) if path.is_file() else Config()
     except (OSError, ValueError) as e:
@@ -320,7 +320,12 @@ def _stop_ricky(host: Host) -> None:
 
 
 def _restore_files(host: Host, unpacked_backup: Path, now: Callable[[], datetime]) -> None:
-    items = sorted(path.name for path in unpacked_backup.iterdir())
+    data = _restored(unpacked_backup / DATA_DIRECTORY)
+    settings = _restored(unpacked_backup / SETTINGS_DIRECTORY)
+    targets = [
+        *(_DATA_DIR / path.name for path in data),
+        *(_SETTINGS_DIR / path.name for path in settings),
+    ]
     aside = _DATA_DIR.with_name(f"ricky-before-restore-{now().astimezone(UTC):%Y%m%dT%H%M%SZ}")
     commands = [
         "set -e",
@@ -328,7 +333,7 @@ def _restore_files(host: Host, unpacked_backup: Path, now: Callable[[], datetime
         *(
             f"if [ -e {shlex.quote(str(target))} ]; then "
             f"{shlex.join(['mv', str(target), f'{aside}/'])}; fi"
-            for target in map(_robot_path, items)
+            for target in targets
         ),
     ]
     logger.info("moving the current files aside", host=host.name, path=str(aside))
@@ -336,9 +341,7 @@ def _restore_files(host: Host, unpacked_backup: Path, now: Callable[[], datetime
         host.run(["sh", "-c", "; ".join(commands)], user=_SERVICE_USER)
     except RemoteError as e:
         raise DeployError(f"restore failed: {e}; ricky is stopped") from e
-    data = [unpacked_backup / item for item in items if item in DATA_ITEMS]
-    settings = [unpacked_backup / item for item in items if item in SETTINGS_ITEMS]
-    logger.info("restoring files", host=host.name, items=items)
+    logger.info("restoring files", host=host.name, items=[target.name for target in targets])
     try:
         if data:
             host.sync(data, _DATA_DIR, owner=_SERVICE_USER)
@@ -350,10 +353,8 @@ def _restore_files(host: Host, unpacked_backup: Path, now: Callable[[], datetime
         ) from e
 
 
-def _robot_path(item: str) -> Path:
-    if item in DATA_ITEMS:
-        return _DATA_DIR / item
-    return _SETTINGS_DIR / item
+def _restored(directory: Path) -> list[Path]:
+    return sorted(directory.iterdir()) if directory.is_dir() else []
 
 
 def _check_uv(host: Host) -> None:

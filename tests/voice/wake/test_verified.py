@@ -55,8 +55,8 @@ def scored_speech(*scores: float) -> list[HeardFrame]:
     ]
 
 
-def config_store(root: Path, *, recordings_enabled: bool = True) -> ConfigStore:
-    recordings = RecordingsConfig(enabled=recordings_enabled, root=root)
+def config_store(*, recordings_enabled: bool = True) -> ConfigStore:
+    recordings = RecordingsConfig(enabled=recordings_enabled)
     stt = SttConfig(model="test/stt", silence_seconds=SILENCE_SECONDS, recordings=recordings)
     return build_config_store(stt=stt)
 
@@ -91,25 +91,25 @@ async def detect_all(detector: VerifiedWakeDetector, stream: SegmentedStream) ->
     return [await detector.detect(frame, utterance) for frame, utterance in stream]
 
 
-def saved_false_wakes(store: ConfigStore) -> list[FalseWake]:
-    return RecordingStore.false_wakes(store.current.stt.recordings).recent(limit=10)
+def saved_false_wakes(store: ConfigStore, root: Path) -> list[FalseWake]:
+    return RecordingStore.false_wakes(store.current.stt.recordings, root).recent(limit=10)
 
 
 async def test_a_score_at_the_trusted_threshold_wakes_without_a_transcript(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625, TRUSTED_THRESHOLD, 0.375) + SILENCE, store.stt)
     stt = FakeSpeechToText(["Hey, tricky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     expected: list[Wake | None] = [None] * len(stream)
     expected[1] = Wake(score=TRUSTED_THRESHOLD)
     assert woken == expected
     assert stt.transcribed == [1]
-    assert saved_false_wakes(store) == []
+    assert saved_false_wakes(store, tmp_path) == []
 
 
 @pytest.mark.parametrize(
@@ -125,54 +125,54 @@ async def test_a_score_at_the_trusted_threshold_wakes_without_a_transcript(
 async def test_the_phrase_anywhere_in_the_window_the_model_fired_on_wakes_at_once(
     transcript: str, feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.25, 0.625, 0.375) + SILENCE, store.stt)
     stt = FakeSpeechToText([transcript])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     expected: list[Wake | None] = [None] * len(stream)
     expected[1] = Wake(score=0.625)
     assert woken == expected
     assert stt.transcribed == [1]
-    assert saved_false_wakes(store) == []
+    assert saved_false_wakes(store, tmp_path) == []
 
 
 async def test_only_a_higher_score_in_the_same_utterance_is_transcribed_again(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625, 0.5625, 0.625, 0.75) + SILENCE, store.stt)
     stt = FakeSpeechToText(["Hey, tricky.", "Hey Ricky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     expected: list[Wake | None] = [None] * len(stream)
     expected[3] = Wake(score=0.75)
     assert woken == expected
     assert stt.transcribed == [1, 1]
-    assert saved_false_wakes(store) == []
+    assert saved_false_wakes(store, tmp_path) == []
 
 
 async def test_a_rejected_utterance_saves_its_best_window_with_the_transcript_that_rejected_it(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625, 0.75, 0.6875) + SILENCE, store.stt)
     stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
     duration = CHUNK_SAMPLES / SAMPLE_RATE
     before = datetime.now(UTC)
 
     with capture_logs() as logs, tracer.start_as_current_span("utterance") as span:
-        async with Recorder(store.stt) as recorder:
+        async with Recorder(store.stt, tmp_path) as recorder:
             woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     after = datetime.now(UTC)
     trace_id = trace.format_trace_id(span.get_span_context().trace_id)
-    [false_wake] = saved_false_wakes(store)
-    root = store.current.stt.recordings.false_wakes_root
+    [false_wake] = saved_false_wakes(store, tmp_path)
+    root = tmp_path / "false-wakes"
     assert woken == [None] * len(stream)
     assert stt.transcribed == [1, 1]
     assert false_wake == FalseWake(
@@ -199,12 +199,12 @@ async def test_a_rejected_utterance_saves_its_best_window_with_the_transcript_th
 async def test_a_false_wake_is_traced_with_its_best_score_under_the_closing_utterance(
     feature_models: FeatureModels, tmp_path: Path, otel: RecordedTelemetry
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625, 0.75, 0.6875) + SILENCE, store.stt)
     closing = next(index for index, (_, utterance) in enumerate(stream) if utterance is not None)
     stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = verified(scripted(feature_models), stt, recorder)
         await detect_all(detector, stream[:closing])
         with tracer.start_as_current_span("utterance") as utterance:
@@ -232,11 +232,11 @@ async def test_a_wake_is_traced_with_its_score_and_how_it_was_verified(
     tmp_path: Path,
     otel: RecordedTelemetry,
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(score) + SILENCE, store.stt)
     stt = FakeSpeechToText(transcripts)
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     assert [span.attributes for span in spans_named(otel, "wake")] == [
@@ -247,16 +247,16 @@ async def test_a_wake_is_traced_with_its_score_and_how_it_was_verified(
 async def test_the_next_utterance_does_not_inherit_the_checked_score(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.75) + SILENCE + scored_speech(0.625) + SILENCE, store.stt)
     stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     assert woken == [None] * len(stream)
     assert stt.transcribed == [1, 1]
-    assert sorted(false_wake.transcript for false_wake in saved_false_wakes(store)) == [
+    assert sorted(false_wake.transcript for false_wake in saved_false_wakes(store, tmp_path)) == [
         "Hey, sticky.",
         "Hey, tricky.",
     ]
@@ -265,10 +265,10 @@ async def test_the_next_utterance_does_not_inherit_the_checked_score(
 async def test_a_reset_forgets_the_rejected_window_and_the_checked_score(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = verified(scripted(feature_models), stt, recorder)
         await detect_all(detector, segmented(scored_speech(0.75), store.stt))
         detector.reset()
@@ -276,36 +276,38 @@ async def test_a_reset_forgets_the_rejected_window_and_the_checked_score(
 
     assert woken == [None] * (1 + len(SILENCE))
     assert stt.transcribed == [1, 1]
-    assert [false_wake.transcript for false_wake in saved_false_wakes(store)] == ["Hey, sticky."]
+    assert [false_wake.transcript for false_wake in saved_false_wakes(store, tmp_path)] == [
+        "Hey, sticky."
+    ]
 
 
 async def test_a_false_wake_is_saved_only_while_recordings_are_on(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path, recordings_enabled=False)
+    store = config_store(recordings_enabled=False)
     stream = segmented(scored_speech(0.625) + SILENCE, store.stt)
     stt = FakeSpeechToText(["Hey, tricky.", "Hey, sticky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = verified(scripted(feature_models), stt, recorder)
         await detect_all(detector, stream)
         store.apply({"stt.recordings.enabled": True})
         await detect_all(detector, stream)
 
-    assert [false_wake.transcript for false_wake in saved_false_wakes(store)] == ["Hey, sticky."]
+    assert [false_wake.transcript for false_wake in saved_false_wakes(store, tmp_path)] == [
+        "Hey, sticky."
+    ]
 
 
 async def test_a_false_wake_that_cannot_be_saved_is_logged(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    blocked = tmp_path / "blocked"
-    blocked.mkdir()
-    (blocked / "false-wakes").write_text("a file where the directory should be")
-    store = config_store(blocked)
+    (tmp_path / "false-wakes").write_text("a file where the directory should be")
+    store = config_store()
     stream = segmented(scored_speech(0.625) + SILENCE, store.stt)
 
     with capture_logs() as logs:
-        async with Recorder(store.stt) as recorder:
+        async with Recorder(store.stt, tmp_path) as recorder:
             stt = FakeSpeechToText(["Hey, tricky."])
             woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
@@ -318,31 +320,31 @@ async def test_a_false_wake_that_cannot_be_saved_is_logged(
 async def test_a_failed_transcription_stays_asleep_and_is_reported(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625) + SILENCE, store.stt)
     stt = FakeSpeechToText([TranscriptionError("connection lost")])
     failures = FakeFailures()
 
     with capture_logs() as logs:
-        async with Recorder(store.stt) as recorder:
+        async with Recorder(store.stt, tmp_path) as recorder:
             detector = verified(scripted(feature_models), stt, recorder, failures=failures)
             woken = await detect_all(detector, stream)
 
     assert woken == [None] * len(stream)
     assert logged_errors(logs) == ["transcription failed"]
     assert failures.reported == [WakeVerificationFailed()]
-    assert saved_false_wakes(store) == []
+    assert saved_false_wakes(store, tmp_path) == []
 
 
 async def test_after_a_failed_transcription_the_utterance_wakes_only_on_a_trusted_score(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625, 0.75, TRUSTED_THRESHOLD) + SILENCE, store.stt)
     stt = FakeSpeechToText([TranscriptionError("connection lost"), "Hey Ricky."])
     failures = FakeFailures()
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = verified(scripted(feature_models), stt, recorder, failures=failures)
         woken = await detect_all(detector, stream)
 
@@ -356,11 +358,11 @@ async def test_after_a_failed_transcription_the_utterance_wakes_only_on_a_truste
 async def test_the_next_utterance_transcribes_again_after_a_failed_transcription(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(scored_speech(0.625) + SILENCE + scored_speech(0.625) + SILENCE, store.stt)
     stt = FakeSpeechToText([TranscriptionError("connection lost"), "Hey Ricky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         woken = await detect_all(verified(scripted(feature_models), stt, recorder), stream)
 
     expected: list[Wake | None] = [None] * len(stream)
@@ -372,7 +374,7 @@ async def test_the_next_utterance_transcribes_again_after_a_failed_transcription
 async def test_the_spoken_wake_word_wakes_on_the_first_window_the_model_fires_on(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(spoken("hey_ricky.wav"), store.stt)
     plain = openwakeword(feature_models)
     fired = [await plain.fire(frame, utterance) for frame, utterance in stream]
@@ -381,7 +383,7 @@ async def test_the_spoken_wake_word_wakes_on_the_first_window_the_model_fires_on
     assert first_fired is not None
     stt = FakeSpeechToText(["Hey Ricky."])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = verified(openwakeword(feature_models), stt, recorder, trusted_threshold=1.0)
         woken = await detect_all(detector, stream[: first + 1])
 
@@ -394,11 +396,11 @@ async def test_the_spoken_wake_word_wakes_on_the_first_window_the_model_fires_on
 async def test_an_utterance_the_model_does_not_fire_on_is_not_transcribed(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    store = config_store(tmp_path)
+    store = config_store()
     stream = segmented(spoken("weather_question.wav"), store.stt)
     stt = FakeSpeechToText(["Hey Ricky, what's the weather?"])
 
-    async with Recorder(store.stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         woken = await detect_all(verified(openwakeword(feature_models), stt, recorder), stream)
 
     assert woken == [None] * len(stream)

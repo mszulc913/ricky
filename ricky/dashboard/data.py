@@ -13,6 +13,7 @@ from ricky.dashboard import queries
 from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
 from ricky.files import READ_ERRORS
 from ricky.llm.storage import (
+    CONVERSATIONS,
     JsonlSessionStore,
     MessageEntry,
     Session,
@@ -21,9 +22,10 @@ from ricky.llm.storage import (
     SessionMetadata,
     SummaryEntry,
 )
-from ricky.memory import NotesFile
-from ricky.recordings import FalseWake, Recording, RecordingStore
+from ricky.memory import MEMORY, NotesFile
+from ricky.recordings import RECORDINGS, FalseWake, Recording, RecordingStore
 from ricky.schedule import (
+    JOBS,
     Job,
     JobRun,
     JobsFile,
@@ -33,6 +35,7 @@ from ricky.schedule import (
     latest_run,
     next_run,
 )
+from ricky.storage import Storage
 from ricky.system_jobs import system_jobs
 
 _MAX_RECORDINGS_LISTED = 200
@@ -111,7 +114,7 @@ class SessionStats:
 
 
 async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
-    store = JsonlSessionStore(config.session_store.root)
+    store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
     rows: list[dict[str, object]] = []
     needle = search.casefold().strip()
     now = datetime.now(UTC)
@@ -130,7 +133,7 @@ async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
 
 
 async def session_detail(config: Config, session_id: str) -> dict[str, object] | None:
-    store = JsonlSessionStore(config.session_store.root)
+    store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
     try:
         session = await store.get_session(SessionID(UUID(session_id)))
     except (OSError, ValueError):
@@ -139,7 +142,7 @@ async def session_detail(config: Config, session_id: str) -> dict[str, object] |
     trace_ids = list(dict.fromkeys(entry.trace_id for entry in message_entries if entry.trace_id))
     turns = await asyncio.to_thread(queries.session_turns, trace_ids)
     recording_ids = await asyncio.to_thread(
-        RecordingStore.heard(config.stt.recordings).ids_by_trace,
+        _recording_store(config, "recordings").ids_by_trace,
         [trace_id for inputs in turns.user_input_trace_ids.values() for trace_id in inputs],
     )
     return {
@@ -172,7 +175,8 @@ def session_file(config: Config, session_id: str) -> Path | None:
         identifier = UUID(session_id)
     except ValueError:
         return None
-    path = JsonlSessionStore(config.session_store.root).session_path(SessionID(identifier))
+    store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
+    path = store.session_path(SessionID(identifier))
     return path if path.is_file() else None
 
 
@@ -198,7 +202,7 @@ def recordings(config: Config, kind: RecordingKind) -> dict[str, object]:
     listed = _recording_store(config, kind).recent(limit=_MAX_RECORDINGS_LISTED)
     return {
         "enabled": config.stt.recordings.enabled,
-        "false_wake_count": RecordingStore.false_wakes(config.stt.recordings).count(),
+        "false_wake_count": _recording_store(config, "false-wakes").count(),
         "recordings": [recording.model_dump(mode="json") for recording in listed],
     }
 
@@ -213,7 +217,7 @@ def recording_file(config: Config, kind: RecordingKind, recording_id: str) -> Pa
 
 
 def memory(config: Config) -> dict[str, object]:
-    root = Path(config.memory.root)
+    root = Storage(config.storage.root).directory(MEMORY)
     memory_path = root / "memory.md"
     notes_path = root / "notes.json"
     topics_root = root / "topics"
@@ -245,7 +249,7 @@ def memory(config: Config) -> dict[str, object]:
 
 
 def jobs(config: Config) -> dict[str, object]:
-    path = Path(config.memory.root) / "jobs.json"
+    path = Storage(config.storage.root).directory(JOBS) / "jobs.json"
     try:
         stored = JobsFile.read(path).jobs
     except READ_ERRORS as e:
@@ -330,11 +334,12 @@ def _read_text(path: Path) -> str:
 def _recording_store(
     config: Config, kind: RecordingKind
 ) -> RecordingStore[Recording] | RecordingStore[FalseWake]:
+    root = Storage(config.storage.root).directory(RECORDINGS)
     match kind:
         case "recordings":
-            return RecordingStore.heard(config.stt.recordings)
+            return RecordingStore.heard(config.stt.recordings, root)
         case "false-wakes":
-            return RecordingStore.false_wakes(config.stt.recordings)
+            return RecordingStore.false_wakes(config.stt.recordings, root)
 
 
 def _json_value(value: object) -> object:

@@ -170,10 +170,12 @@ def move_aside(*targets: str) -> tuple[list[str], str, None]:
 def write_unpacked_backup(directory: Path, *items: str) -> Path:
     directory.mkdir()
     for item in items:
-        if "." in item:
-            (directory / item).write_text("{}", encoding="utf-8")
+        path = directory / item
+        path.parent.mkdir(exist_ok=True)
+        if "." in path.name:
+            path.write_text("{}", encoding="utf-8")
         else:
-            (directory / item).mkdir()
+            path.mkdir()
     return directory
 
 
@@ -642,7 +644,7 @@ def test_deploy_restores_a_backup_before_it_restarts_the_services(
     project_root: Path, tmp_path: Path
 ) -> None:
     host = FakeRobotHost()
-    unpacked = write_unpacked_backup(tmp_path / "unpacked", "memory", "settings.json")
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "data/memory", "settings/settings.json")
 
     deploy(host, config=None, project_root=project_root, unpacked_backup=unpacked, now=lambda: NOW)
 
@@ -663,8 +665,8 @@ def test_deploy_installs_what_the_restored_settings_need(
     project_root: Path, tmp_path: Path
 ) -> None:
     host = FakeRobotHost()
-    unpacked = write_unpacked_backup(tmp_path / "unpacked")
-    (unpacked / "settings.json").write_text(
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "settings/settings.json")
+    (unpacked / "settings" / "settings.json").write_text(
         json.dumps({"tts": piper_config("en_US-lessac-low"), "dashboard": {"enabled": False}}),
         encoding="utf-8",
     )
@@ -680,13 +682,13 @@ def test_a_restore_stops_ricky_moves_the_old_files_aside_and_starts_it_again(
     tmp_path: Path,
 ) -> None:
     host = FakeRobotHost()
-    unpacked = write_unpacked_backup(tmp_path / "unpacked", "recordings", "RICKY.md")
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "data/recordings", "settings/RICKY.md")
 
     restore(host, unpacked, lambda: NOW)
 
     assert host.runs == [
         STOP_RICKY,
-        move_aside(f"{SETTINGS_DIR}/RICKY.md", f"{DATA_DIR}/recordings"),
+        move_aside(f"{DATA_DIR}/recordings", f"{SETTINGS_DIR}/RICKY.md"),
         (["rsync", "recordings", str(DATA_DIR)], "pollen", None),
         (["rsync", "RICKY.md", str(SETTINGS_DIR)], "pollen", None),
         START_RICKY,
@@ -711,7 +713,7 @@ def test_a_failed_restore_leaves_ricky_stopped(
     tmp_path: Path, failing_command: str, message: str
 ) -> None:
     host = FakeRobotHost(failing_command=failing_command)
-    unpacked = write_unpacked_backup(tmp_path / "unpacked", "memory")
+    unpacked = write_unpacked_backup(tmp_path / "unpacked", "data/memory")
 
     with pytest.raises(DeployError) as error:
         restore(host, unpacked, lambda: NOW)

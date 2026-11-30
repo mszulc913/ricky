@@ -32,7 +32,7 @@ IDENTITY = x25519.Identity.generate()
 
 
 def write_backup_setup(destination: Path) -> None:
-    memory = Config().memory.root
+    memory = Config().storage.root / "memory"
     memory.mkdir(parents=True, exist_ok=True)
     (memory / "MEMORY.md").write_text("The human likes tea.\n", encoding="utf-8")
     path = settings_path()
@@ -44,6 +44,10 @@ def write_backup_setup(destination: Path) -> None:
         }
     }
     path.write_text(json.dumps(settings), encoding="utf-8")
+
+
+def unpacked_files(unpacked: Path) -> list[str]:
+    return sorted(str(path.relative_to(unpacked)) for path in unpacked.rglob("*") if path.is_file())
 
 
 def write_identity(path: Path) -> Path:
@@ -551,16 +555,16 @@ def test_the_restore_command_restores_a_backup_on_the_robot(
     # The real restore runs ssh, sudo and systemctl against a robot.
     monkeypatch.setattr(
         "ricky.main.restore",
-        lambda host, unpacked: restored.append(
-            (host, sorted(path.name for path in unpacked.iterdir()))
-        ),
+        lambda host, unpacked: restored.append((host, unpacked_files(unpacked))),
     )
     identity = write_identity(tmp_path / "key.txt")
     monkeypatch.setattr(sys, "argv", ["ricky", "restore", "--identity", str(identity)])
 
     main()
 
-    assert restored == [(ShellHost("pollen@reachy-mini.local"), ["memory", "settings.json"])]
+    assert restored == [
+        (ShellHost("pollen@reachy-mini.local"), ["data/memory/MEMORY.md", "settings/settings.json"])
+    ]
 
 
 def test_the_restore_command_asks_for_the_key_without_an_identity_file(
@@ -574,7 +578,7 @@ def test_the_restore_command_asks_for_the_key_without_an_identity_file(
     # The real restore runs ssh, sudo and systemctl against a robot.
     monkeypatch.setattr(
         "ricky.main.restore",
-        lambda _host, unpacked: restored.append(sorted(path.name for path in unpacked.iterdir())),
+        lambda _host, unpacked: restored.append(unpacked_files(unpacked)),
     )
     # getpass reads from the terminal, which a test does not have.
     monkeypatch.setattr(
@@ -585,7 +589,7 @@ def test_the_restore_command_asks_for_the_key_without_an_identity_file(
     main()
 
     assert prompts == ["age private key of the backup: "]
-    assert restored == [["memory", "settings.json"]]
+    assert restored == [["data/memory/MEMORY.md", "settings/settings.json"]]
 
 
 def test_the_restore_command_refuses_a_wrong_typed_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -609,7 +613,7 @@ def test_the_deploy_command_restores_a_backup_from_another_source(
     restored: list[list[str]] = []
 
     def fake_deploy(_host: ShellHost, *, unpacked_backup: Path, **_kwargs: object) -> list[str]:
-        restored.append(sorted(path.name for path in unpacked_backup.iterdir()))
+        restored.append(unpacked_files(unpacked_backup))
         return []
 
     # The real deploy runs ssh and sudo against a robot.
@@ -632,4 +636,4 @@ def test_the_deploy_command_restores_a_backup_from_another_source(
 
     main()
 
-    assert restored == [["memory", "settings.json"]]
+    assert restored == [["data/memory/MEMORY.md", "settings/settings.json"]]

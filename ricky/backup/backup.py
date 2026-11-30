@@ -4,10 +4,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ricky.backup.archive import BackupError, backup_name, backup_sources, write_backup
+from ricky.backup.archive import (
+    BackupError,
+    backup_name,
+    backup_sources,
+    data_directories,
+    write_backup,
+)
 from ricky.backup.rclone import Rclone
 from ricky.config import Config, ConfigStore
 from ricky.logging import get_logger
+from ricky.recordings import RECORDINGS
 
 logger = get_logger()
 
@@ -19,9 +26,9 @@ class PartialBackupError(BackupError): ...
 
 def back_up(config: Config, now: datetime) -> None:
     backup_config = config.backup
-    kept = (config.session_store.root, config.memory.root)
+    kept = [directory for directory in data_directories(config) if directory.name != RECORDINGS]
     if not any(path.is_file() for root in kept for path in root.rglob("*")):
-        logger.info("nothing to back up: there are no sessions and no memory yet")
+        logger.info("nothing to back up: there is no data yet")
         return
     rclone = Rclone(backup_config.rclone_config)
     name = backup_name(now)

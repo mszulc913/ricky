@@ -4,7 +4,7 @@ ricky records each step of a turn, such as a model request or a tool call, as a 
 
 ## Local storage
 
-ricky keeps the spans in `~/.local/share/ricky/telemetry.db` for 14 days. To turn this off, set `telemetry.local_storage` to false.
+ricky keeps the spans in `$XDG_STATE_HOME/ricky/telemetry.db` (default `~/.local/state/ricky/telemetry.db`) for 14 days. To turn this off, set `telemetry.local_storage` to false.
 
 ## Export
 

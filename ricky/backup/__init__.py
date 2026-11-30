@@ -1,6 +1,6 @@
 from ricky.backup.archive import (
-    DATA_ITEMS,
-    SETTINGS_ITEMS,
+    DATA_DIRECTORY,
+    SETTINGS_DIRECTORY,
     BackupError,
     parse_identities,
     read_identity_file,
@@ -16,10 +16,10 @@ from ricky.backup.backup import (
 from ricky.backup.fetch import LATEST, fetch_backup
 
 __all__ = [
-    "DATA_ITEMS",
+    "DATA_DIRECTORY",
     "LATEST",
     "PARTIAL_BACKUP_EXIT_CODE",
-    "SETTINGS_ITEMS",
+    "SETTINGS_DIRECTORY",
     "BackupError",
     "BackupJob",
     "PartialBackupError",

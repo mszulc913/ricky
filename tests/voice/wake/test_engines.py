@@ -4,8 +4,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from ricky.config import ConfigView, FalseWakesConfig, RecordingsConfig, SttConfig, WakeConfig
-from ricky.recordings import Recorder, RecordingStore
+from ricky.config import ConfigStore, FalseWakesConfig, RecordingsConfig, SttConfig, WakeConfig
+from ricky.recordings import FalseWake, Recorder, Recording, RecordingStore
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.wake.detector import Wake, WakeDetector
 from ricky.voice.wake.engines import build_wake_detector
@@ -14,15 +14,24 @@ from tests.fakes import FakeFailures, FakeSpeechToText, silence_frame, speech_fr
 from tests.helpers import SegmentedStream, build_config_store, segmented, spoken
 
 
-def stt_config(root: Path, *, false_wakes_max_megabytes: float = 1.0) -> ConfigView[SttConfig]:
+def recording_config_store(*, false_wakes_max_megabytes: float = 1.0) -> ConfigStore:
     false_wakes = FalseWakesConfig(max_megabytes=false_wakes_max_megabytes)
-    recordings = RecordingsConfig(enabled=True, root=root, false_wakes=false_wakes)
-    return build_config_store(stt=SttConfig(model="test/stt", recordings=recordings)).stt
+    recordings = RecordingsConfig(enabled=True, false_wakes=false_wakes)
+    return build_config_store(stt=SttConfig(model="test/stt", recordings=recordings))
+
+
+def kept_recordings(store: ConfigStore, root: Path) -> list[Recording]:
+    return RecordingStore.heard(store.current.stt.recordings, root).recent(limit=10)
+
+
+def kept_false_wakes(store: ConfigStore, root: Path) -> list[FalseWake]:
+    return RecordingStore.false_wakes(store.current.stt.recordings, root).recent(limit=10)
 
 
 @pytest.fixture
 async def recorder(tmp_path: Path) -> AsyncIterator[Recorder]:
-    async with Recorder(stt_config(tmp_path)) as recorder:
+    store = recording_config_store()
+    async with Recorder(store.stt, tmp_path) as recorder:
         yield recorder
 
 
@@ -52,11 +61,10 @@ async def test_the_openwakeword_engine_listens_for_hey_ricky_with_the_configured
     threshold: float,
     expected: bool,
     feature_models: FeatureModels,
-    tmp_path: Path,
     recorder: Recorder,
 ) -> None:
     config = WakeConfig(engine="openwakeword", threshold=threshold, trusted_threshold=1.0)
-    stream = segmented(spoken("hey_ricky.wav"), stt_config(tmp_path))
+    stream = segmented(spoken("hey_ricky.wav"), recording_config_store().stt)
     detector = build_detector(config, FakeSpeechToText(), lambda: feature_models, recorder)
 
     woken = await first_wake(detector, stream)
@@ -75,24 +83,24 @@ async def test_the_default_engine_wakes_when_the_transcript_confirms_the_model(
     transcript: str, expected: bool, feature_models: FeatureModels, tmp_path: Path
 ) -> None:
     config = WakeConfig(phrases=("hej ricky",), trusted_threshold=1.0)
-    stt = stt_config(tmp_path)
-    stream = segmented(spoken("hey_ricky.wav"), stt)
+    store = recording_config_store()
+    stream = segmented(spoken("hey_ricky.wav"), store.stt)
 
-    async with Recorder(stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = build_detector(
             config, FakeSpeechToText([transcript] * len(stream)), lambda: feature_models, recorder
         )
         woken = await first_wake(detector, stream)
 
     assert (woken is not None) is expected
-    assert RecordingStore.heard(stt.read().recordings).recent(limit=10) == []
+    assert kept_recordings(store, tmp_path) == []
 
 
 async def test_the_default_engine_trusts_a_score_at_the_configured_trusted_threshold(
-    feature_models: FeatureModels, tmp_path: Path, recorder: Recorder
+    feature_models: FeatureModels, recorder: Recorder
 ) -> None:
     config = WakeConfig(threshold=0.5, trusted_threshold=0.5)
-    stream = segmented(spoken("hey_ricky.wav"), stt_config(tmp_path))
+    stream = segmented(spoken("hey_ricky.wav"), recording_config_store().stt)
     stt = FakeSpeechToText()
     detector = build_detector(config, stt, lambda: feature_models, recorder)
 
@@ -105,18 +113,17 @@ async def test_the_default_engine_trusts_a_score_at_the_configured_trusted_thres
 async def test_the_default_engine_keeps_false_wakes_within_the_configured_megabytes(
     feature_models: FeatureModels, tmp_path: Path
 ) -> None:
-    stt = stt_config(tmp_path, false_wakes_max_megabytes=0.000_001)
-    stream = segmented(spoken("hey_ricky.wav"), stt)
+    store = recording_config_store(false_wakes_max_megabytes=0.000_001)
+    stream = segmented(spoken("hey_ricky.wav"), store.stt)
     config = WakeConfig(trusted_threshold=1.0)
 
-    async with Recorder(stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         for transcript in ["tricky", "sticky"]:
             transcripts = FakeSpeechToText([transcript] * len(stream))
             detector = build_detector(config, transcripts, lambda: feature_models, recorder)
             await first_wake(detector, stream)
 
-    kept = RecordingStore.false_wakes(stt.read().recordings).recent(limit=10)
-    assert [false_wake.transcript for false_wake in kept] == ["sticky"]
+    assert [false_wake.transcript for false_wake in kept_false_wakes(store, tmp_path)] == ["sticky"]
 
 
 def test_the_openwakeword_engine_refuses_a_missing_model_file(
@@ -134,7 +141,7 @@ async def test_the_transcript_engine_listens_for_the_configured_phrases_and_keep
     tmp_path: Path,
 ) -> None:
     config = WakeConfig(engine="transcript", phrases=("hej ricky",), min_remainder_len=2)
-    stt = stt_config(tmp_path)
+    store = recording_config_store()
     utterance = Utterance(
         (
             HeardFrame(speech_frame(), True),
@@ -144,12 +151,13 @@ async def test_the_transcript_engine_listens_for_the_configured_phrases_and_keep
         cut_off=False,
     )
 
-    async with Recorder(stt) as recorder:
+    async with Recorder(store.stt, tmp_path) as recorder:
         detector = build_detector(
             config, FakeSpeechToText(["Hej Ricky, stop"]), no_feature_models, recorder
         )
         verdict = await detector.detect(HeardFrame(silence_frame(), False), utterance)
 
-    kept = RecordingStore.heard(stt.read().recordings).recent(limit=10)
     assert verdict == Wake("stop")
-    assert [recording.transcript for recording in kept] == ["Hej Ricky, stop"]
+    assert [recording.transcript for recording in kept_recordings(store, tmp_path)] == [
+        "Hej Ricky, stop"
+    ]

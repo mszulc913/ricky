@@ -24,14 +24,15 @@ TRANSCRIPTION_SECONDS = 0.01
 tracer = trace.get_tracer(__name__)
 
 
-def recording_config_store(
-    root: Path, *, enabled: bool = True, max_megabytes: float = 100.0
-) -> ConfigStore:
+def recording_config_store(*, enabled: bool = True, max_megabytes: float = 100.0) -> ConfigStore:
     return build_config_store(
-        stt=SttConfig(
-            recordings=RecordingsConfig(enabled=enabled, root=root, max_megabytes=max_megabytes)
-        )
+        stt=SttConfig(recordings=RecordingsConfig(enabled=enabled, max_megabytes=max_megabytes)),
     )
+
+
+def build_recorder(root: Path, *, enabled: bool = True, max_megabytes: float = 100.0) -> Recorder:
+    store = recording_config_store(enabled=enabled, max_megabytes=max_megabytes)
+    return Recorder(store.stt, root)
 
 
 def saved_recordings(root: Path) -> list[Recording]:
@@ -51,7 +52,7 @@ class TimedSpeechToText(FakeSpeechToText):
 
 async def test_a_transcription_is_kept_with_its_audio_and_trace(tmp_path: Path) -> None:
     wrapped = TimedSpeechToText(["and the weather?"])
-    recorder = Recorder(recording_config_store(tmp_path).stt)
+    recorder = build_recorder(tmp_path)
     stt = RecordingSpeechToText(wrapped, recorder)
     before = datetime.now(UTC)
 
@@ -76,7 +77,7 @@ async def test_a_transcription_is_kept_with_its_audio_and_trace(tmp_path: Path) 
 
 
 async def test_a_transcription_outside_a_trace_is_kept_without_one(tmp_path: Path) -> None:
-    recorder = Recorder(recording_config_store(tmp_path).stt)
+    recorder = build_recorder(tmp_path)
     stt = RecordingSpeechToText(FakeSpeechToText(["hello"]), recorder)
 
     async with recorder:
@@ -94,7 +95,7 @@ async def test_a_transcription_outside_a_trace_is_kept_without_one(tmp_path: Pat
 
 
 async def test_an_empty_transcript_is_kept(tmp_path: Path) -> None:
-    recorder = Recorder(recording_config_store(tmp_path).stt)
+    recorder = build_recorder(tmp_path)
     stt = RecordingSpeechToText(FakeSpeechToText([""]), recorder)
 
     async with recorder:
@@ -125,7 +126,7 @@ async def test_nothing_is_kept_unless_the_model_transcribed_audio(
     expected: str,
 ) -> None:
     root = tmp_path / "recordings"
-    recorder = Recorder(recording_config_store(root, enabled=enabled).stt)
+    recorder = build_recorder(root, enabled=enabled)
     stt = RecordingSpeechToText(FakeSpeechToText(["hello"]), recorder)
 
     async with recorder:
@@ -136,7 +137,7 @@ async def test_nothing_is_kept_unless_the_model_transcribed_audio(
 
 async def test_a_failed_transcription_keeps_nothing(tmp_path: Path) -> None:
     root = tmp_path / "recordings"
-    recorder = Recorder(recording_config_store(root).stt)
+    recorder = build_recorder(root)
     stt = RecordingSpeechToText(FakeSpeechToText([TranscriptionError("stt is down")]), recorder)
 
     async with recorder:
@@ -147,9 +148,8 @@ async def test_a_failed_transcription_keeps_nothing(tmp_path: Path) -> None:
 
 
 async def test_recording_follows_the_live_setting(tmp_path: Path) -> None:
-    root = tmp_path / "recordings"
-    store = recording_config_store(root, enabled=False)
-    recorder = Recorder(store.stt)
+    store = recording_config_store(enabled=False)
+    recorder = Recorder(store.stt, tmp_path)
     stt = RecordingSpeechToText(FakeSpeechToText(["before", "after"]), recorder)
 
     async with recorder:
@@ -157,19 +157,19 @@ async def test_recording_follows_the_live_setting(tmp_path: Path) -> None:
         store.apply({"stt.recordings.enabled": True})
         await stt.transcribe(FRAMES)
 
-    assert [recording.transcript for recording in saved_recordings(root)] == ["after"]
+    assert [recording.transcript for recording in saved_recordings(tmp_path)] == ["after"]
 
 
 async def test_the_oldest_recordings_past_the_configured_megabytes_are_deleted(
     tmp_path: Path,
 ) -> None:
-    sizing_recorder = Recorder(recording_config_store(tmp_path / "sizing").stt)
+    sizing_recorder = build_recorder(tmp_path / "sizing")
     sizing = RecordingSpeechToText(FakeSpeechToText(["ten"]), sizing_recorder)
     async with sizing_recorder:
         await sizing.transcribe(FRAMES)
     size = sum(path.stat().st_size for path in (tmp_path / "sizing").iterdir())
     root = tmp_path / "recordings"
-    recorder = Recorder(recording_config_store(root, max_megabytes=2 * size / 1_000_000).stt)
+    recorder = build_recorder(root, max_megabytes=2 * size / 1_000_000)
     stt = RecordingSpeechToText(FakeSpeechToText(["one", "two", "six"]), recorder)
 
     async with recorder:
@@ -180,20 +180,18 @@ async def test_the_oldest_recordings_past_the_configured_megabytes_are_deleted(
 
 
 async def test_a_failed_save_is_logged_and_later_saves_still_work(tmp_path: Path) -> None:
-    blocked = tmp_path / "blocked"
-    blocked.write_text("a file where the directory should be")
-    root = tmp_path / "recordings"
-    store = recording_config_store(blocked)
-    recorder = Recorder(store.stt)
-    stt = RecordingSpeechToText(FakeSpeechToText(["lost", "kept"]), recorder)
+    (tmp_path / "false-wakes").write_text("a file where the directory should be")
+    recorder = build_recorder(tmp_path)
+    stt = RecordingSpeechToText(FakeSpeechToText(["kept"]), recorder)
 
     with capture_logs() as logs:
         async with recorder:
-            await stt.transcribe(FRAMES)
-            store.apply({"stt.recordings.root": str(root)})
+            recorder.keep_false_wake(
+                FRAMES, ended_at=datetime.now(UTC), transcript="lost", score=0.5
+            )
             await stt.transcribe(FRAMES)
 
     assert [log["event"] for log in logs if log["log_level"] == "warning"] == [
         "could not save a recording"
     ]
-    assert [recording.transcript for recording in saved_recordings(root)] == ["kept"]
+    assert [recording.transcript for recording in saved_recordings(tmp_path)] == ["kept"]

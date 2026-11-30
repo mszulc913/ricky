@@ -31,7 +31,9 @@ from ricky.dashboard.listening import ListeningFeed
 from ricky.dashboard.network import dashboard_urls, local_addresses
 from ricky.dashboard.tls import ensure_certificate, server_context
 from ricky.dashboard.transcripts import EntriesEvent, SessionEvent, TranscriptFeed
+from ricky.llm.storage import CONVERSATIONS
 from ricky.logging import get_logger
+from ricky.storage import Storage
 
 logger = get_logger()
 
@@ -74,7 +76,9 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app[_CONFIG_STORE] = config_store
     app[_METRICS] = system.MetricsHistory()
     app[_LISTENING] = ListeningFeed(listening_socket_path())
-    app[_TRANSCRIPTS] = TranscriptFeed(lambda: config_store.current.session_store.root)
+    app[_TRANSCRIPTS] = TranscriptFeed(
+        lambda: Storage(config_store.current.storage.root).directory(CONVERSATIONS)
+    )
     app.on_startup.append(_start_metrics)
     app.on_startup.append(_start_listening)
     app.on_startup.append(_start_transcripts)
