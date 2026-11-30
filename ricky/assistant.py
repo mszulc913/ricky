@@ -31,7 +31,7 @@ from ricky.llm.prompt import (
     StartTimeSection,
     StaticSection,
 )
-from ricky.llm.storage import JsonlSessionStore
+from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tools import (
     CurrentTime,
@@ -45,9 +45,10 @@ from ricky.llm.tools import (
     WebSearch,
 )
 from ricky.llm.urls import UrlAllowlist
-from ricky.memory import Memory, Notes, Topics
+from ricky.memory import MEMORY, Memory, Notes, Topics
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import (
+    JOBS,
     BackgroundJobRunner,
     JobHistory,
     Jobs,
@@ -55,6 +56,7 @@ from ricky.schedule import (
     SystemJob,
     SystemScheduler,
 )
+from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
@@ -117,10 +119,11 @@ def build_assistant(
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
     config = config_store.current
-    memory = Memory(config.memory.root)
-    notes = Notes(config.memory.root, config_store.timezone, now=now)
-    topics = Topics(config.memory.root, config_store.timezone)
-    jobs = Jobs(config.memory.root, config_store.timezone, now=now)
+    storage = Storage(config.storage.root)
+    memory = Memory(storage.directory(MEMORY))
+    notes = Notes(storage.directory(MEMORY), config_store.timezone, now=now)
+    topics = Topics(storage.directory(MEMORY), config_store.timezone)
+    jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
     system_scheduler = SystemScheduler(
         system_jobs,
@@ -134,7 +137,7 @@ def build_assistant(
         if voice_io is not None and config.tts.provider == "openrouter"
         else ()
     )
-    store = JsonlSessionStore(config.session_store.root)
+    store = JsonlSessionStore(storage.directory(CONVERSATIONS))
     sections = [
         StaticSection(SYSTEM_PROMPT),
         LanguageSection(config_store.language),

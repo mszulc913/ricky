@@ -86,12 +86,12 @@ def start_time_line(clock: str = "13:00") -> str:
 
 
 async def memory_sections() -> str:
-    root = Config().memory.root
+    root = Config().storage.root / "memory"
     sections = [
         Memory(root),
         Notes(root, TIMEZONE, now=lambda: NOW),
         Topics(root, TIMEZONE),
-        Jobs(root, TIMEZONE, now=lambda: NOW),
+        Jobs(Config().storage.root / "jobs", TIMEZONE, now=lambda: NOW),
     ]
     return "\n\n".join([await section.render() for section in sections])
 
@@ -544,7 +544,7 @@ async def test_a_language_change_reaches_the_system_prompt_of_the_next_conversat
 
 async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
     sections = await memory_sections()
-    sessions = tmp_path / "ricky" / "sessions"
+    sessions = tmp_path / "ricky" / "conversations"
     await write_summarized_session(
         JsonlSessionStore(sessions), sessions, 21, "Rain", ("It rained.",)
     )
@@ -813,7 +813,7 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
         )
         await run(harness.assistant)
 
-    store = JsonlSessionStore(Config().session_store.root)
+    store = JsonlSessionStore(Config().storage.root / "conversations")
     [metadata] = await store.list_sessions()
     summary = (await store.get_session(metadata.id)).entries[-1]
     agent_request, summary_request = harness.completion.requests
@@ -836,7 +836,7 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
 
 
 async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> None:
-    store = JsonlSessionStore(Config().session_store.root)
+    store = JsonlSessionStore(Config().storage.root / "conversations")
     metadata = await store.create_session("will it rain")
     question = Message(role="user", content=[Text(content="will it rain")])
     await store.append(metadata.id, MessageEntry(message=question))
@@ -890,7 +890,7 @@ def write_due_job(tmp_path: Path, kind: JobKind) -> None:
     JobsFile(
         next_id=2,
         jobs=[Job(id=1, text="Check the oven.", kind=kind, created=NOW, at=NOW)],
-    ).save(tmp_path / "ricky" / "memory" / "jobs.json")
+    ).save(tmp_path / "ricky" / "jobs" / "jobs.json")
 
 
 async def test_a_due_reminder_wakes_the_assistant_and_reaches_the_model(tmp_path: Path) -> None:
@@ -927,7 +927,7 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
 
         await run(assistant)
 
-    store = JsonlSessionStore(Config().session_store.root)
+    store = JsonlSessionStore(Config().storage.root / "conversations")
     [session] = [session async for session in store.recent_sessions()]
     [request] = completion.requests
     assert request.messages[1:] == (
@@ -948,8 +948,9 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
 
 async def test_a_backup_runs_on_its_own_when_ricky_starts(tmp_path: Path) -> None:
     nas = tmp_path / "nas"
-    Config().memory.root.mkdir(parents=True)
-    (Config().memory.root / "MEMORY.md").write_text("The human likes tea.\n", encoding="utf-8")
+    memory = Config().storage.root / "memory"
+    memory.mkdir(parents=True)
+    (memory / "MEMORY.md").write_text("The human likes tea.\n", encoding="utf-8")
     async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
         assistant = build_scheduled(
             FakeCompletion(),

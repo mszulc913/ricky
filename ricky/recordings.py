@@ -19,6 +19,9 @@ from ricky.voice.wav import wav_bytes
 
 logger = get_logger()
 
+RECORDINGS = "recordings"
+
+_FALSE_WAKES = "false-wakes"
 _ID = re.compile(r"\d{8}T\d{12}Z-(?P<key>[0-9a-f]{32})")
 _SUFFIXES = (".json", ".wav")
 
@@ -60,13 +63,13 @@ class RecordingStore[R: Recording]:
         self._schema = schema
 
     @staticmethod
-    def heard(config: RecordingsConfig) -> "RecordingStore[Recording]":
-        return RecordingStore(config.root, max_bytes=config.max_bytes, schema=Recording)
+    def heard(config: RecordingsConfig, root: Path) -> "RecordingStore[Recording]":
+        return RecordingStore(root, max_bytes=config.max_bytes, schema=Recording)
 
     @staticmethod
-    def false_wakes(config: RecordingsConfig) -> "RecordingStore[FalseWake]":
+    def false_wakes(config: RecordingsConfig, root: Path) -> "RecordingStore[FalseWake]":
         return RecordingStore(
-            config.false_wakes_root, max_bytes=config.false_wakes.max_bytes, schema=FalseWake
+            root / _FALSE_WAKES, max_bytes=config.false_wakes.max_bytes, schema=FalseWake
         )
 
     def save(self, recording: R, frames: Sequence[AudioFrame]) -> None:
@@ -131,8 +134,9 @@ class RecordingStore[R: Recording]:
 
 
 class Recorder:
-    def __init__(self, config: ConfigView[SttConfig]) -> None:
+    def __init__(self, config: ConfigView[SttConfig], root: Path) -> None:
         self._config = config
+        self._root = root
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="recordings")
 
     def keep_heard(
@@ -141,7 +145,8 @@ class Recorder:
         config = self._config.read().recordings
         if config.enabled and frames:
             recording = _heard(frames, ended_at=ended_at, transcript=transcript)
-            self._executor.submit(_save, RecordingStore.heard(config), recording, frames)
+            store = RecordingStore.heard(config, self._root)
+            self._executor.submit(_save, store, recording, frames)
 
     def keep_false_wake(
         self, frames: Sequence[AudioFrame], *, ended_at: datetime, transcript: str, score: float
@@ -150,7 +155,8 @@ class Recorder:
         if config.enabled:
             heard = _heard(frames, ended_at=ended_at, transcript=transcript)
             false_wake = FalseWake.of(heard, score=score)
-            self._executor.submit(_save, RecordingStore.false_wakes(config), false_wake, frames)
+            store = RecordingStore.false_wakes(config, self._root)
+            self._executor.submit(_save, store, false_wake, frames)
 
     async def aclose(self) -> None:
         await asyncio.to_thread(self._executor.shutdown)

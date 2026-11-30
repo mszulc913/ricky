@@ -21,17 +21,17 @@ KEY_FILE = f"# created: 2026-11-28\n# public key: {IDENTITY.to_public()}\n{IDENT
 
 
 def write_ricky_files(root: Path) -> dict[str, Path]:
-    (root / "sessions").mkdir(parents=True)
-    (root / "sessions" / "one.jsonl").write_text('{"type": "session"}\n', encoding="utf-8")
-    (root / "memory").mkdir()
-    (root / "memory" / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
+    (root / "conversations").mkdir(parents=True)
+    (root / "conversations" / "one.jsonl").write_text('{"type": "session"}\n', encoding="utf-8")
+    (root / "jobs").mkdir()
+    (root / "jobs" / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
     (root / "settings.json").write_text('{"api": {"key": "sekret"}}', encoding="utf-8")
     (root / "RICKY.md").write_text("# Ricky\n", encoding="utf-8")
     return {
-        "sessions": root / "sessions",
-        "memory": root / "memory",
-        "settings.json": root / "settings.json",
-        "RICKY.md": root / "RICKY.md",
+        "data/conversations": root / "conversations",
+        "data/jobs": root / "jobs",
+        "settings/settings.json": root / "settings.json",
+        "settings/RICKY.md": root / "RICKY.md",
     }
 
 
@@ -51,10 +51,10 @@ def test_a_backup_restores_the_files_it_was_made_from(tmp_path: Path) -> None:
     unpack_backup(backup, [IDENTITY], tmp_path / "unpacked")
 
     assert files_under(tmp_path / "unpacked") == {
-        "RICKY.md": b"# Ricky\n",
-        "memory/jobs.json": b'{"jobs": []}',
-        "sessions/one.jsonl": b'{"type": "session"}\n',
-        "settings.json": b'{"api": {"key": "sekret"}}',
+        "data/conversations/one.jsonl": b'{"type": "session"}\n',
+        "data/jobs/jobs.json": b'{"jobs": []}',
+        "settings/RICKY.md": b"# Ricky\n",
+        "settings/settings.json": b'{"api": {"key": "sekret"}}',
     }
 
 
@@ -71,15 +71,15 @@ def test_a_backup_is_encrypted(tmp_path: Path) -> None:
 def test_a_backup_leaves_out_sources_that_do_not_exist(tmp_path: Path) -> None:
     sources = write_ricky_files(tmp_path / "ricky")
     backup = tmp_path / "ricky.tar.gz.age"
-    write_backup({**sources, "recordings": tmp_path / "no-recordings"}, [RECIPIENT], backup)
+    write_backup({**sources, "data/recordings": tmp_path / "no-recordings"}, [RECIPIENT], backup)
 
     unpack_backup(backup, [IDENTITY], tmp_path / "unpacked")
 
-    assert sorted(path.name for path in (tmp_path / "unpacked").iterdir()) == [
-        "RICKY.md",
-        "memory",
-        "sessions",
-        "settings.json",
+    assert sorted(files_under(tmp_path / "unpacked")) == [
+        "data/conversations/one.jsonl",
+        "data/jobs/jobs.json",
+        "settings/RICKY.md",
+        "settings/settings.json",
     ]
 
 
@@ -90,7 +90,7 @@ def test_any_recipient_can_restore_a_backup(tmp_path: Path) -> None:
 
     unpack_backup(backup, [other], tmp_path / "unpacked")
 
-    assert (tmp_path / "unpacked" / "RICKY.md").read_bytes() == b"# Ricky\n"
+    assert (tmp_path / "unpacked" / "settings" / "RICKY.md").read_bytes() == b"# Ricky\n"
 
 
 def test_a_backup_does_not_open_with_another_key(tmp_path: Path) -> None:
@@ -158,6 +158,7 @@ def write_archive(tmp_path: Path, member: str) -> Path:
     ("member", "top"),
     [
         pytest.param("passwd", "passwd", id="foreign"),
+        pytest.param("conversations/one.jsonl", "conversations", id="flat-layout"),
         pytest.param("../evil", "..", id="parent"),
         pytest.param("/etc/evil", "etc", id="absolute"),
     ],
@@ -175,7 +176,7 @@ def test_a_restore_refuses_an_archive_with_files_ricky_does_not_keep(
 
 
 def test_a_restore_refuses_a_path_out_of_the_backup(tmp_path: Path) -> None:
-    backup = write_archive(tmp_path, "sessions/../../evil")
+    backup = write_archive(tmp_path, "data/../../evil")
 
     with pytest.raises(BackupError) as error:
         unpack_backup(backup, [IDENTITY], tmp_path / "work" / "unpacked")

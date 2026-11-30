@@ -83,16 +83,8 @@ def _xdg_root(env_var: str, default: str) -> Path:
     return Path(os.environ.get(env_var) or Path.home() / default)
 
 
-def _sessions_root() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "sessions"
-
-
-def _memory_root() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "memory"
-
-
-def _recordings_root() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "recordings"
+def _storage_root() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky"
 
 
 def _persona_path() -> Path:
@@ -232,14 +224,6 @@ class RecordingsConfig(_Model):
             "When they use more, ricky deletes the oldest."
         ),
     )
-    root: Annotated[Path, Detected()] = Field(
-        default_factory=_recordings_root,
-        description=(
-            "Directory where recordings are stored. Defaults to "
-            "$XDG_DATA_HOME/ricky/recordings, or ~/.local/share/ricky/recordings when unset."
-        ),
-    )
-
     false_wakes: FalseWakesConfig = Field(
         default_factory=FalseWakesConfig,
         description="Settings that keep the false wakes of the openwakeword+transcript engine.",
@@ -248,10 +232,6 @@ class RecordingsConfig(_Model):
     @property
     def max_bytes(self) -> int:
         return round(self.max_megabytes * 1_000_000)
-
-    @property
-    def false_wakes_root(self) -> Path:
-        return self.root / "false-wakes"
 
 
 class SttConfig(_Model):
@@ -523,22 +503,13 @@ class PersonaConfig(_Model):
     )
 
 
-class SessionStoreConfig(_Model):
+class StorageConfig(_Model):
     root: Annotated[Path, Detected()] = Field(
-        default_factory=_sessions_root,
+        default_factory=_storage_root,
         description=(
-            "Directory where session transcripts are stored. Defaults to "
-            "$XDG_DATA_HOME/ricky/sessions, or ~/.local/share/ricky/sessions when unset."
-        ),
-    )
-
-
-class MemoryConfig(_Model):
-    root: Annotated[Path, Detected()] = Field(
-        default_factory=_memory_root,
-        description=(
-            "Directory where the assistant keeps its memory. Defaults to "
-            "$XDG_DATA_HOME/ricky/memory, or ~/.local/share/ricky/memory when unset."
+            "Directory where ricky keeps its conversations, memory, jobs and recordings, each "
+            "in its own subdirectory. Defaults to $XDG_DATA_HOME/ricky, or ~/.local/share/ricky "
+            "when unset."
         ),
     )
 
@@ -783,14 +754,12 @@ class Config(_Model):
     conversation: ConversationConfig = Field(
         default_factory=ConversationConfig, description="Conversation lifetime."
     )
-    session_store: SessionStoreConfig = Field(
-        default_factory=SessionStoreConfig, description="Session transcript storage."
+    storage: StorageConfig = Field(
+        default_factory=StorageConfig,
+        description="Directory for the conversations, memory, jobs and recordings.",
     )
     persona: PersonaConfig = Field(
         default_factory=PersonaConfig, description="Persona text added to the system prompt."
-    )
-    memory: MemoryConfig = Field(
-        default_factory=MemoryConfig, description="Memory the assistant keeps across conversations."
     )
     wake: WakeConfig = Field(default_factory=WakeConfig, description="Wake word detection.")
     backup: BackupConfig = Field(
@@ -917,7 +886,7 @@ def job_history_path() -> Path:
 
 
 def telemetry_path() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "telemetry.db"
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "telemetry.db"
 
 
 def dashboard_dir() -> Path:
@@ -1022,10 +991,6 @@ class ConfigStore:
     @property
     def conversation(self) -> ConfigView[ConversationConfig]:
         return _View(lambda: self._current.conversation)
-
-    @property
-    def session_store(self) -> ConfigView[SessionStoreConfig]:
-        return _View(lambda: self._current.session_store)
 
     @property
     def alerts(self) -> ConfigView[AlertsConfig]:

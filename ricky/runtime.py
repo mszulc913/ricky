@@ -16,11 +16,12 @@ from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
-from ricky.recordings import Recorder
+from ricky.recordings import RECORDINGS, Recorder
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
+from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
 from ricky.voice.stt import SpeechToText
@@ -153,7 +154,8 @@ async def _build_voice_io(
     if audio is None:
         return None
     stt = await stack.enter_async_context(_build_stt(config_store))
-    recorder = await stack.enter_async_context(Recorder(config_store.stt))
+    recordings = Storage(config_store.current.storage.root).directory(RECORDINGS)
+    recorder = await stack.enter_async_context(Recorder(config_store.stt, recordings))
     return VoiceIO(
         audio=audio,
         stt=RecordingSpeechToText(stt, recorder),

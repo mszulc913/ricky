@@ -23,6 +23,7 @@ from ricky.config import (
     PiperTtsConfig,
     Required,
     Secret,
+    StorageConfig,
     SttConfig,
     TelemetryConfig,
     TelemetryExporterConfig,
@@ -170,7 +171,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
         {
             "llm": {"model": "gpt-x"},
             "conversation": {"tick_interval": 45},
-            "session_store": {"root": "/tmp/ricky-sessions"},
+            "storage": {"root": "/tmp/ricky-data"},
             "audio": {"input_device": "usb"},
             "tts": {"volume_boost": 2.5, "speed": 1.5},
         }
@@ -180,7 +181,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
 
     assert config.llm.model == "gpt-x"
     assert config.conversation.tick_interval == 45.0
-    assert config.session_store.root == Path("/tmp/ricky-sessions")
+    assert config.storage.root == Path("/tmp/ricky-data")
     assert config.audio.input_device == "usb"
     assert (config.tts.volume_boost, config.tts.speed) == (2.5, 1.5)
 
@@ -192,8 +193,7 @@ def test_data_roots_come_from_xdg_data_home(
 
     config = open_config_store().current
 
-    assert config.session_store.root == tmp_path / "data" / "ricky" / "sessions"
-    assert config.memory.root == tmp_path / "data" / "ricky" / "memory"
+    assert config.storage == StorageConfig(root=tmp_path / "data" / "ricky")
 
 
 def test_the_data_home_falls_back_to_the_user_home(
@@ -204,8 +204,7 @@ def test_the_data_home_falls_back_to_the_user_home(
 
     config = open_config_store().current
 
-    assert config.session_store.root == tmp_path / ".local/share/ricky/sessions"
-    assert config.memory.root == tmp_path / ".local/share/ricky/memory"
+    assert config.storage == StorageConfig(root=tmp_path / ".local/share/ricky")
 
 
 def test_the_config_home_falls_back_to_the_user_home(
@@ -842,10 +841,8 @@ def test_the_options_resolved_from_this_machine_are_marked_detected() -> None:
 
     assert paths == [
         "timezone",
-        "stt.recordings.root",
-        "session_store.root",
+        "storage.root",
         "persona.path",
-        "memory.root",
         "backup.destinations",
         "backup.rclone_config",
     ]
@@ -918,7 +915,7 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
     monkeypatch.setenv("TZ", "Asia/Tokyo")
 
     settings = config_dump(
-        build_config(timezone="Europe/Warsaw", session_store={"root": tmp_path / "custom"})
+        build_config(timezone="Europe/Warsaw", storage={"root": tmp_path / "custom"})
     )
 
     assert settings == {
@@ -927,7 +924,7 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
         "stt": {"model": "test/stt"},
         "tts": {"openrouter": {"model": "test/tts", "voice": "test-voice"}},
         "timezone": "Europe/Warsaw",
-        "session_store": {"root": str(tmp_path / "custom")},
+        "storage": {"root": str(tmp_path / "custom")},
     }
 
 
@@ -947,9 +944,9 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
         ({}, frozenset()),
         ({"timezone": "Asia/Tokyo"}, frozenset({"timezone"})),
         ({"llm": {"model": "gpt-x"}}, frozenset()),
-        ({"session_store": {"root": "/custom"}}, frozenset({"session_store.root"})),
-        ({"memory": {"root": "/m"}}, frozenset({"memory.root"})),
-        ({"session_store": "not-a-section"}, frozenset()),
+        ({"storage": {"root": "/custom"}}, frozenset({"storage.root"})),
+        ({"persona": {"path": "/p.md"}}, frozenset({"persona.path"})),
+        ({"storage": "not-a-section"}, frozenset()),
     ],
 )
 def test_overridden_paths_reports_the_detected_settings_written_in_a_settings_file(
