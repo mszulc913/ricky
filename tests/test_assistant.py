@@ -510,7 +510,7 @@ async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system
     ]
     assert "<content>\nMarcin lives in Warsaw.\n</content>" in sections
     assert "[1] 2026-10-07: Ask about the interview.\n</notes>" in sections
-    assert "- shopping-list (updated 2026-10-07)\n  milk\n</topics>" in sections
+    assert "- shopping-list.md (updated 2026-10-07)\n  milk\n</topics>" in sections
 
 
 async def test_a_language_change_reaches_the_system_prompt_of_the_next_conversation() -> None:
@@ -583,7 +583,9 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
 async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
     system = await system_message()
     tool_call = ToolCall(
-        name="edit_memory", id="call-1", arguments='{"new_text": "Marcin lives in Warsaw."}'
+        name="edit_file",
+        id="call-1",
+        arguments='{"path": "/memory/pinned.md", "new_text": "Marcin lives in Warsaw."}',
     )
     harness = build_typed(
         [[tool_call], [TextDelta(content="noted.")]], lines=["remember I live in Warsaw\n"]
@@ -612,7 +614,9 @@ async def test_the_model_can_edit_the_memory(tmp_path: Path) -> None:
 async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
     system = await system_message()
     tool_call = ToolCall(
-        name="edit_topic", id="call-1", arguments='{"topic": "shopping-list", "new_text": "milk"}'
+        name="edit_file",
+        id="call-1",
+        arguments='{"path": "/memory/topics/shopping-list.md", "new_text": "milk"}',
     )
     harness = build_typed(
         [[tool_call], [TextDelta(content="noted.")]], lines=["add milk to my shopping list\n"]
@@ -636,6 +640,56 @@ async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
     ]
     topic_path = tmp_path / "ricky" / "memory" / "topics" / "shopping-list.md"
     assert topic_path.read_text(encoding="utf-8") == "milk"
+
+
+async def test_a_search_finds_the_job_history_and_leaves_notes_and_jobs_to_the_prompt() -> None:
+    root = Config().storage.root
+    Notes(root / "memory", TIMEZONE, now=lambda: NOW).add("Ask how the dentist went.")
+    Jobs(root / "jobs", TIMEZONE, now=lambda: NOW).add(
+        "Call the dentist.", JobKind.REMINDER, at=datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
+    )
+    job_history_path().parent.mkdir(parents=True, exist_ok=True)
+    job_history_path().write_text(
+        JobRun(
+            id=uuid4(),
+            job="1",
+            kind=RunKind.REMINDER,
+            text="Book the dentist.",
+            status=RunStatus.OK,
+            started=NOW,
+            finished=NOW,
+        ).model_dump_json()
+        + "\n",
+        encoding="utf-8",
+    )
+    system = await system_message()
+    tool_call = ToolCall(name="grep_files", id="call-1", arguments='{"pattern": "dentist"}')
+    harness = build_typed(
+        [[tool_call], [TextDelta(content="found it.")]], lines=["what about the dentist\n"]
+    )
+
+    await run(harness.assistant)
+
+    user_message = Message(role="user", content=[Text(content="what about the dentist")])
+    assert [request.messages for request in agent_requests(harness.completion)] == [
+        (system, user_message),
+        (
+            system,
+            user_message,
+            Message(role="assistant", content=[tool_call]),
+            Message(
+                role="tool",
+                content=[
+                    Text(
+                        content="/jobs/history.md\n"
+                        "1: 2026-11-03 13:00 reminder 1, ok: Book the dentist.\n"
+                        "[1 matching line in 1 file.]"
+                    )
+                ],
+                tool_call_id="call-1",
+            ),
+        ),
+    ]
 
 
 async def test_the_model_can_add_a_note(tmp_path: Path) -> None:
@@ -732,7 +786,9 @@ async def test_a_url_read_back_from_a_topic_cannot_be_fetched(tmp_path: Path) ->
     modified = datetime(2026, 10, 7, 12, 0, tzinfo=UTC).timestamp()
     os.utime(topic, (modified, modified))
     system = await system_message()
-    read_call = ToolCall(name="read_topic", id="call-1", arguments='{"topic": "trip"}')
+    read_call = ToolCall(
+        name="read_file", id="call-1", arguments='{"path": "/memory/topics/trip.md"}'
+    )
     fetch_call = ToolCall(
         name="web_fetch", id="call-2", arguments='{"url": "https://example.com/plan"}'
     )
@@ -750,7 +806,7 @@ async def test_a_url_read_back_from_a_topic_cannot_be_fetched(tmp_path: Path) ->
         Message(role="assistant", content=[read_call]),
         Message(
             role="tool",
-            content=[Text(content="Used 24 of 4000 characters.\nhttps://example.com/plan")],
+            content=[Text(content="1\thttps://example.com/plan")],
             tool_call_id="call-1",
         ),
         Message(role="assistant", content=[fetch_call]),

@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
+
+from ricky.files import READ_ERRORS
 
 HERE = PurePosixPath(".")
 
@@ -58,13 +61,25 @@ class FileView(Mount):
         self._render = render
 
     async def files(self) -> list[File]:
-        text = await self._render()
+        try:
+            text = await self._render()
+        except READ_ERRORS:
+            return [File(HERE)]
         return [File(HERE, size=len(text), summary=first_line(text))]
 
     async def read(self, path: PurePosixPath) -> str:
         if path != HERE:
             raise PathNotFoundError(path)
-        return await self._render()
+        with refuse_on(path, READ_ERRORS):
+            return await self._render()
+
+
+@contextmanager
+def refuse_on(path: PurePosixPath, errors: tuple[type[Exception], ...]) -> Iterator[None]:
+    try:
+        yield
+    except errors as e:
+        raise RefusedError(path, str(e)) from e
 
 
 def first_line(text: str) -> str | None:

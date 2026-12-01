@@ -7,6 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Self
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ValidationError
 
@@ -17,6 +18,7 @@ from ricky.logging import get_logger
 logger = get_logger()
 
 _RETENTION = timedelta(days=90)
+_TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
 class RunKind(StrEnum):
@@ -101,6 +103,9 @@ class JobHistory:
     def runs(self) -> list[JobRun]:
         return sorted(self._runs.values(), key=lambda run: run.started)
 
+    async def text(self, timezone: ZoneInfo) -> str:
+        return "\n".join(_entry(run, timezone) for run in reversed(self.runs()))
+
     @contextmanager
     def record(self, job: str, kind: RunKind, text: str) -> Iterator[ActiveRun]:
         run = JobRun(
@@ -160,3 +165,9 @@ class JobHistory:
             write_atomic(self._path, lines.encode("utf-8"))
         except OSError as e:
             logger.warning("could not save job history", path=str(self._path), error=str(e))
+
+
+def _entry(run: JobRun, timezone: ZoneInfo) -> str:
+    error = "" if run.error is None else f" ({run.error})"
+    started = f"{run.started.astimezone(timezone):{_TIME_FORMAT}}"
+    return f"{started} {run.kind} {run.job}, {run.status}{error}: {run.text}"

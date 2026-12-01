@@ -1,13 +1,14 @@
-import json
 import os
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
-from ricky.llm.tools import ToolResult
-from ricky.memory import MemoryRefusedError, Topics
+from ricky.fs import File, PathNotFoundError, RefusedError
+from ricky.memory import MemoryRefusedError, Topics, TopicsMount
 from tests.helpers import TIMEZONE
+
+NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
 
 def write_topic(root: Path, topic: str, text: str, modified: datetime) -> None:
@@ -189,9 +190,9 @@ async def test_the_index_lists_the_topics_with_their_local_date_and_summary(
     assert prompt == (
         "<topics>\n"
         "Used 2 of 50 topics; each topic may use up to 4000 characters.\n"
-        "- shopping-list (updated 2026-10-08)\n"
+        "- shopping-list.md (updated 2026-10-08)\n"
         "  Groceries to buy.\n"
-        "- work-projects (updated 2026-09-30)\n"
+        "- work-projects.md (updated 2026-09-30)\n"
         "  Projects I help with.\n"
         "</topics>"
     )
@@ -216,7 +217,7 @@ async def test_the_index_shows_the_first_non_blank_line_cut_to_the_limit(
     assert prompt == (
         "<topics>\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
-        "- shopping-list (updated 2026-10-07)\n"
+        "- shopping-list.md (updated 2026-10-07)\n"
         f"  {summary}\n"
         "</topics>"
     )
@@ -232,7 +233,7 @@ async def test_the_index_shows_only_the_name_of_a_blank_topic(tmp_path: Path, te
     assert prompt == (
         "<topics>\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
-        "- shopping-list (updated 2026-10-07)\n"
+        "- shopping-list.md (updated 2026-10-07)\n"
         "</topics>"
     )
 
@@ -248,7 +249,7 @@ async def test_the_index_skips_files_that_are_not_topics(tmp_path: Path) -> None
     assert prompt == (
         "<topics>\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
-        "- shopping-list (updated 2026-10-07)\n"
+        "- shopping-list.md (updated 2026-10-07)\n"
         "  milk\n"
         "</topics>"
     )
@@ -267,92 +268,145 @@ async def test_a_topic_that_is_not_utf8_is_listed_as_unreadable(tmp_path: Path) 
     assert prompt == (
         "<topics>\n"
         "Used 1 of 50 topics; each topic may use up to 4000 characters.\n"
-        "- shopping-list (could not be read: 'utf-8' codec can't decode byte 0xff "
+        "- shopping-list.md (could not be read: 'utf-8' codec can't decode byte 0xff "
         "in position 0: invalid start byte)\n"
         "</topics>"
     )
 
 
-async def test_the_tools_create_read_and_delete_a_topic(tmp_path: Path) -> None:
+async def test_the_mount_lists_each_topic_as_a_file(tmp_path: Path) -> None:
+    write_topic(tmp_path, "shopping-list", "Groceries.\nmilk", NOON)
+    (tmp_path / "topics" / "Shopping.md").write_text("milk", encoding="utf-8")
+    mount = TopicsMount(Topics(tmp_path, TIMEZONE))
+
+    files = await mount.files()
+
+    assert files == [File(PurePosixPath("shopping-list.md"), 15, NOON, "Groceries.")]
+
+
+async def test_the_mount_creates_reads_and_deletes_a_topic(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE, max_length=100)
-    read_topic, edit_topic, delete_topic = topics.tools
+    mount = TopicsMount(topics)
+    path = PurePosixPath("shopping-list.md")
 
-    edited = await edit_topic.run({"topic": "shopping-list", "new_text": "milk"})
-    read = await read_topic.run({"topic": "shopping-list"})
-    deleted = await delete_topic.run({"topic": "shopping-list"})
+    report = await mount.edit(path, "", "milk")
+    text = await mount.read(path)
+    await mount.delete(path)
 
-    assert edited == ToolResult("Used 4 of 100 characters.")
-    assert read == ToolResult("Used 4 of 100 characters.\nmilk")
-    assert deleted == ToolResult("Deleted shopping-list.")
+    assert (report, text) == ("Used 4 of 100 characters.", "milk")
     assert topics.topics() == []
 
 
 @pytest.mark.parametrize(
-    ("tool_name", "args", "message"),
+    ("path", "text_to_replace", "reason"),
     [
         pytest.param(
-            "read_topic",
-            {"topic": "holidays"},
-            "topic holidays does not exist",
-            id="read",
+            "shopping-list.md", "eggs", "text_to_replace was not found", id="text-not-found"
         ),
         pytest.param(
-            "edit_topic",
-            {"topic": "shopping-list", "text_to_replace": "eggs", "new_text": "oat milk"},
-            "text_to_replace was not found",
-            id="edit-text-not-found",
-        ),
-        pytest.param(
-            "edit_topic",
-            {"topic": "holidays", "text_to_replace": "eggs", "new_text": "oat milk"},
+            "holidays.md",
+            "eggs",
             "topic holidays does not exist; leave text_to_replace empty to create it",
-            id="edit-missing-topic",
+            id="missing-topic",
         ),
         pytest.param(
-            "delete_topic",
-            {"topic": "holidays"},
-            "topic holidays does not exist",
-            id="delete",
+            "Holidays.md",
+            "",
+            "topic 'Holidays' is not lowercase words joined by hyphens",
+            id="bad-name",
+        ),
+        pytest.param(
+            "holidays.txt", "", "a topic is one .md file, such as shopping-list.md", id="not-md"
+        ),
+        pytest.param(
+            "trips/crete.md",
+            "",
+            "a topic is one .md file, such as shopping-list.md",
+            id="subdirectory",
         ),
     ],
 )
-async def test_a_refused_tool_call_is_reported_to_the_model(
-    tmp_path: Path, tool_name: str, args: dict[str, str], message: str
+async def test_a_refused_edit_names_its_reason_and_changes_nothing(
+    tmp_path: Path, path: str, text_to_replace: str, reason: str
 ) -> None:
     topics = Topics(tmp_path, TIMEZONE)
     topics.edit("shopping-list", "", "milk")
-    [tool] = [tool for tool in topics.tools if tool.name == tool_name]
+    mount = TopicsMount(topics)
 
-    result = await tool.run(args)
+    with pytest.raises(RefusedError) as error:
+        await mount.edit(PurePosixPath(path), text_to_replace, "oat milk")
 
-    assert result == ToolResult(json.dumps({"error": message}), is_error=True)
+    assert (error.value.path, error.value.reason) == (PurePosixPath(path), reason)
     assert topics.topics() == ["shopping-list"]
     assert topics.read("shopping-list") == "milk"
 
 
-async def test_a_topic_that_is_not_utf8_is_reported_to_the_model(tmp_path: Path) -> None:
+@pytest.mark.parametrize("path", ["holidays.md", ".", "shopping-list"])
+async def test_a_read_or_delete_of_a_file_that_is_not_a_topic_finds_nothing(
+    tmp_path: Path, path: str
+) -> None:
+    topics = Topics(tmp_path, TIMEZONE)
+    topics.edit("shopping-list", "", "milk")
+    mount = TopicsMount(topics)
+
+    with pytest.raises(PathNotFoundError) as read:
+        await mount.read(PurePosixPath(path))
+    with pytest.raises(PathNotFoundError) as deleted:
+        await mount.delete(PurePosixPath(path))
+
+    assert (read.value.path, deleted.value.path) == (PurePosixPath(path), PurePosixPath(path))
+    assert topics.topics() == ["shopping-list"]
+
+
+async def test_a_read_or_delete_of_a_file_with_a_bad_topic_name_is_refused(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "topics").mkdir()
+    (tmp_path / "topics" / "Shopping.md").write_text("milk", encoding="utf-8")
+    mount = TopicsMount(Topics(tmp_path, TIMEZONE))
+    path = PurePosixPath("Shopping.md")
+    reason = "topic 'Shopping' is not lowercase words joined by hyphens"
+
+    with pytest.raises(RefusedError) as read:
+        await mount.read(path)
+    with pytest.raises(RefusedError) as deleted:
+        await mount.delete(path)
+
+    assert (read.value.path, read.value.reason) == (path, reason)
+    assert (deleted.value.path, deleted.value.reason) == (path, reason)
+    assert (tmp_path / "topics" / "Shopping.md").read_text(encoding="utf-8") == "milk"
+
+
+async def test_a_topic_that_is_not_utf8_is_refused_and_listed_without_details(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "topics").mkdir()
     (tmp_path / "topics" / "shopping-list.md").write_bytes(b"\xff")
-    read_topic, *_ = Topics(tmp_path, TIMEZONE).tools
+    mount = TopicsMount(Topics(tmp_path, TIMEZONE))
+    path = PurePosixPath("shopping-list.md")
 
-    result = await read_topic.run({"topic": "shopping-list"})
+    with pytest.raises(RefusedError) as error:
+        await mount.read(path)
+    files = await mount.files()
 
-    assert result == ToolResult(
-        json.dumps(
-            {"error": "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"}
-        ),
-        is_error=True,
+    assert (error.value.path, error.value.reason) == (
+        path,
+        "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
     )
+    assert files == [File(path)]
 
 
-async def test_a_failed_write_is_reported_to_the_model(tmp_path: Path) -> None:
+async def test_a_failed_write_is_refused(tmp_path: Path) -> None:
     partial = tmp_path / "topics" / "shopping-list.md.tmp"
     partial.mkdir(parents=True)
-    _, edit_topic, *_ = Topics(tmp_path, TIMEZONE).tools
+    mount = TopicsMount(Topics(tmp_path, TIMEZONE))
+    path = PurePosixPath("shopping-list.md")
 
-    result = await edit_topic.run({"topic": "shopping-list", "new_text": "milk"})
+    with pytest.raises(RefusedError) as error:
+        await mount.edit(path, "", "milk")
 
-    assert result == ToolResult(
-        json.dumps({"error": f"[Errno 21] Is a directory: '{partial}'"}), is_error=True
+    assert (error.value.path, error.value.reason) == (
+        path,
+        f"[Errno 21] Is a directory: '{partial}'",
     )
     assert sorted(path.name for path in (tmp_path / "topics").iterdir()) == ["shopping-list.md.tmp"]

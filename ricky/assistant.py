@@ -15,6 +15,8 @@ from ricky.conversation.render import (
     SpeechRenderer,
 )
 from ricky.failures import Failures
+from ricky.fs import FileSystem, FileView
+from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
 from ricky.input import TextInput, VoiceInput
 from ricky.integrations.web.fetch import PageFetcher
 from ricky.integrations.web.search import SearchEngine
@@ -45,7 +47,7 @@ from ricky.llm.tools import (
     WebSearch,
 )
 from ricky.llm.urls import UrlAllowlist
-from ricky.memory import MEMORY, Memory, Notes, Topics
+from ricky.memory import MEMORY, Memory, Notes, PinnedMemoryMount, Topics, TopicsMount
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import (
     JOBS,
@@ -125,6 +127,13 @@ def build_assistant(
     topics = Topics(storage.directory(MEMORY), config_store.timezone)
     jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
+    filesystem = FileSystem(
+        {
+            "/memory/pinned.md": PinnedMemoryMount(memory),
+            "/memory/topics": TopicsMount(topics),
+            "/jobs/history.md": FileView(lambda: history.text(config_store.timezone.read())),
+        }
+    )
     system_scheduler = SystemScheduler(
         system_jobs,
         history,
@@ -161,9 +170,12 @@ def build_assistant(
             CurrentTime(config_store.timezone),
             Settings(config_store),
             InspectLogs(config_store.timezone),
-            *memory.tools,
+            ListFiles(filesystem, config_store.timezone),
+            ReadFile(filesystem),
+            GrepFiles(filesystem, config_store.timezone),
+            EditFile(filesystem),
+            DeleteFile(filesystem),
             *notes.tools,
-            *topics.tools,
             *jobs.tools,
         ]
 

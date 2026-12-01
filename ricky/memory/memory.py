@@ -1,8 +1,8 @@
-from pathlib import Path
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
 
-from pydantic import Field
-
-from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.files import READ_ERRORS
+from ricky.fs import HERE, File, Mount, PathNotFoundError, RefusedError, first_line, refuse_on
 from ricky.logging import get_logger
 from ricky.memory.document import Document
 from ricky.memory.edit import MemoryRefusedError
@@ -18,10 +18,15 @@ _WRAPPER_TAGS = ("<pinned-memory>", "</pinned-memory>", "<content>", "</content>
 class Memory:
     def __init__(self, root: Path, max_length: int = _MAX_LENGTH) -> None:
         self._document = Document(root / "memory.md", "memory", max_length, _WRAPPER_TAGS)
-        self.tools = (EditMemory(self),)
 
     def read(self) -> str:
         return self._document.read()
+
+    def modified(self) -> datetime | None:
+        try:
+            return self._document.modified(UTC)
+        except FileNotFoundError:
+            return None
 
     def edit(self, text_to_replace: str, new_text: str) -> str:
         return self._document.edit(text_to_replace, new_text)
@@ -37,7 +42,7 @@ class Memory:
             return (
                 "<pinned-memory>\n"
                 f"Your pinned memory could not be read: {e}. "
-                f"{EditMemory.name} fails until the file is fixed.\n"
+                "Edits fail until the file is fixed.\n"
                 "</pinned-memory>"
             )
         return (
@@ -45,30 +50,30 @@ class Memory:
         )
 
 
-class EditMemoryArgs(ToolArgs):
-    text_to_replace: str = Field(
-        default="",
-        description=(
-            "Text that occurs exactly once in your pinned memory; it is replaced with new_text. "
-            "Leave it empty to add new_text as a new line."
-        ),
-    )
-    new_text: str = Field(description="The new text. Leave it empty to delete text_to_replace.")
-
-
-class EditMemory(Tool[EditMemoryArgs]):
-    name = "edit_memory"
-
+class PinnedMemoryMount(Mount):
     def __init__(self, memory: Memory) -> None:
         self._memory = memory
 
-    @property
-    def description(self) -> str:
-        return "Edit your pinned memory. Remove an entry when it stops being true."
-
-    async def _run(self, args: EditMemoryArgs) -> ToolResult:
+    async def files(self) -> list[File]:
         try:
-            text = self._memory.edit(args.text_to_replace, args.new_text)
-        except (MemoryRefusedError, OSError, UnicodeDecodeError) as e:
-            return ToolResult.error(str(e))
-        return ToolResult(self._memory.usage(text))
+            text = self._memory.read()
+            modified = self._memory.modified()
+        except READ_ERRORS:
+            return [File(HERE)]
+        return [File(HERE, len(text), modified, first_line(text))]
+
+    async def read(self, path: PurePosixPath) -> str:
+        if path != HERE:
+            raise PathNotFoundError(path)
+        with refuse_on(path, READ_ERRORS):
+            return self._memory.read()
+
+    async def edit(self, path: PurePosixPath, text_to_replace: str, new_text: str) -> str:
+        if path != HERE:
+            raise PathNotFoundError(path)
+        with refuse_on(path, (MemoryRefusedError, *READ_ERRORS)):
+            text = self._memory.edit(text_to_replace, new_text)
+        return self._memory.usage(text)
+
+    async def delete(self, path: PurePosixPath) -> None:
+        raise RefusedError(path, "pinned memory cannot be deleted; edit it instead")
