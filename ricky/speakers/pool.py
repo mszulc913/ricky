@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 
 
 @dataclass(frozen=True)

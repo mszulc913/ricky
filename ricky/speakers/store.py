@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from ricky.speakers.pool import Answer, PooledUtterance
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 
 PROFILE_LIMIT = 50
 UTTERANCE_LIMIT = 1000

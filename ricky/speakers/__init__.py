@@ -1,13 +1,17 @@
 from ricky.speakers.pool import Answer, PooledUtterance, VoicePool
-from ricky.speakers.profiles import Profiles
-from ricky.speakers.session import NEW_VOICE, SpeakerRecognition
 from ricky.speakers.speakers import (
+    GROUP_SIZE,
+    NEW_VOICE,
+    UNKNOWN_SPEAKER_PREFIX,
     AnswerResult,
     Outcome,
+    Profiles,
     RecognizeSpeaker,
     SpeakerError,
+    SpeakerRecognition,
     Speakers,
     speaker_for,
+    unit_mean,
 )
 from ricky.speakers.store import (
     ForeignVoiceStoreError,
@@ -20,7 +24,9 @@ from ricky.speakers.store import (
 )
 
 __all__ = [
+    "GROUP_SIZE",
     "NEW_VOICE",
+    "UNKNOWN_SPEAKER_PREFIX",
     "Answer",
     "AnswerResult",
     "ForeignVoiceStoreError",
@@ -39,4 +45,5 @@ __all__ = [
     "VoiceStore",
     "copy_profiles",
     "speaker_for",
+    "unit_mean",
 ]

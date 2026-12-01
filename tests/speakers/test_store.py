@@ -23,7 +23,7 @@ from ricky.speakers.store import (
     UTTERANCE_LIMIT,
     Placement,
 )
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 
 MARCIN = Speaker("marcin", "Marcin")
 DOMINIKA = Speaker("dominika", "Dominika")

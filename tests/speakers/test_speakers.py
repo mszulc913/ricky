@@ -12,6 +12,7 @@ from ricky.speakers import (
     AnswerResult,
     Outcome,
     PooledUtterance,
+    Profiles,
     Review,
     Speaker,
     SpeakerError,
@@ -20,7 +21,7 @@ from ricky.speakers import (
     VoiceStore,
 )
 from ricky.speakers.store import POOL_LIMIT
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 from tests.fakes import SPEAKER_MODEL
 from tests.helpers import build_speakers, logged_errors, teach_voice
 
@@ -629,3 +630,41 @@ def test_a_recognition_carries_the_best_score() -> None:
     heard = speakers.recognize(MARCIN_VOICE, transcript="hi", trace_id="trace")
 
     assert astuple(heard) == ("u1", "marcin", pytest.approx(1.0))
+
+
+def test_no_profiles_match_nothing() -> None:
+    profiles = Profiles({"marcin": []})
+
+    match = profiles.best_match(direction(1, 0, 0))
+
+    assert match is None
+
+
+def test_the_best_match_is_the_profile_nearest_to_the_voice() -> None:
+    profiles = Profiles({"marcin": [direction(1, 0, 0)], "dominika": [direction(0, 1, 0)]})
+
+    match = profiles.best_match(direction(1, 3, 0))
+
+    assert match is not None
+    assert astuple(match) == ("dominika", pytest.approx(3 / np.sqrt(10)))
+
+
+def test_a_profile_is_the_mean_direction_of_its_voiceprints() -> None:
+    profiles = Profiles({"dominika": [direction(0, 1, 0), direction(0, 0, 1)]})
+
+    match = profiles.best_match(direction(0, 1, 1))
+
+    assert match is not None
+    assert astuple(match) == ("dominika", pytest.approx(1.0))
+
+
+@pytest.mark.parametrize(
+    ("speaker_id", "score"),
+    [("dominika", pytest.approx(1 / np.sqrt(2))), ("marcin", None)],
+)
+def test_a_voice_is_scored_against_one_named_profile(speaker_id: str, score: object) -> None:
+    profiles = Profiles({"dominika": [direction(0, 1, 0)]})
+
+    scored = profiles.score(speaker_id, direction(0, 1, 1))
+
+    assert scored == score

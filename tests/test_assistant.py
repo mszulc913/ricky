@@ -50,7 +50,7 @@ from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
 from ricky.tasks import BackgroundTasks
-from ricky.voice.speaker import SpeakerEncoder
+from ricky.voice.voiceprint import SpeakerEncoder
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FakeAudioDevice,

@@ -3,7 +3,7 @@ import pytest
 
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.segmenter import HeardFrame
-from ricky.voice.speaker import (
+from ricky.voice.voiceprint import (
     FRAME_SAMPLES,
     MAX_SPEECH_SECONDS,
     MEL_BANDS,

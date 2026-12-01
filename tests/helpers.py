@@ -45,10 +45,9 @@ from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
 from ricky.recordings import FalseWake, Recording
 from ricky.robot import SAMPLE_RATE, AudioFrame
-from ricky.speakers import Outcome, Speakers, VoiceStore
-from ricky.speakers.speakers import GROUP_SIZE
+from ricky.speakers import GROUP_SIZE, Outcome, Speakers, VoiceStore
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 from tests.fakes import SPEAKER_MODEL
 
 POLL_LIMIT = 2000

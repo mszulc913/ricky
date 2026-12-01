@@ -20,10 +20,10 @@ from ricky.llm.types import Event
 from ricky.remote import RemoteError
 from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
 from ricky.voice.segmenter import HeardFrame, Utterance
-from ricky.voice.speaker import EncodingError, SpeakerEncoder, SpeakerModel, Voiceprint
 from ricky.voice.stt import SpeechToTextProvider
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD, VoiceActivity
+from ricky.voice.voiceprint import EncodingError, SpeakerEncoder, SpeakerModel, Voiceprint
 from ricky.voice.wake.detector import Wake, WakeDetector
 
 if TYPE_CHECKING:

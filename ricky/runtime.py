@@ -32,13 +32,13 @@ from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
 from ricky.voice.onnx import ModelDownloadError
-from ricky.voice.speaker import SpeakerEncoder, TitaNetEncoder
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import VAD, PublishedVAD, SileroVAD
+from ricky.voice.voiceprint import SpeakerEncoder, TitaNetEncoder
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels
 

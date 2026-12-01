@@ -17,10 +17,10 @@ from ricky.failures import TranscriptionFailed
 from ricky.input import VoiceInput
 from ricky.recordings import Recorder, Recording, RecordingStore
 from ricky.robot import SAMPLE_RATE, AudioFrame, Doa
-from ricky.voice.speaker import MAX_SPEECH_SECONDS, SpeakerEncoder, Voiceprint
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.vad import CHUNK_SAMPLES
+from ricky.voice.voiceprint import MAX_SPEECH_SECONDS, SpeakerEncoder, Voiceprint
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.engines import HEY_RICKY_MODEL
 from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, WakeScorer

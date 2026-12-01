@@ -62,10 +62,10 @@ from ricky.schedule import (
 from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
-from ricky.voice.speaker import SpeakerEncoder
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
+from ricky.voice.voiceprint import SpeakerEncoder
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.transcript import WakePhrases
 

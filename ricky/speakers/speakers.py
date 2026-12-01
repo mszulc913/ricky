@@ -3,31 +3,27 @@ import re
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from uuid import uuid4
 
+import numpy as np
 from pydantic import Field
 
 from ricky.llm.tools import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 from ricky.speakers.pool import Group, PooledUtterance, VoicePool
-from ricky.speakers.profiles import Profiles
-from ricky.speakers.session import (
-    NEW_VOICE,
-    UNKNOWN_SPEAKER_PREFIX,
-    SessionUtterance,
-    SpeakerRecognition,
-)
 from ricky.speakers.store import (
     POOL_LIMIT,
     HeardUtterance,
     Speaker,
     VoiceStore,
 )
-from ricky.voice.speaker import SpeakerModel, Voiceprint
+from ricky.voice.voiceprint import SpeakerModel, Voiceprint
 
+UNKNOWN_SPEAKER_PREFIX = "unknown-"
+NEW_VOICE = "unknown-new"
 GROUP_SIZE = 3
 ANSWERS_TO_NAME = 2
 LEARNED_PER_CONVERSATION = 3
@@ -52,6 +48,45 @@ class AnswerResult:
     name: str
     utterance_ids: list[str]
     corrected: bool = False
+
+
+@dataclass(frozen=True)
+class SpeakerRecognition:
+    utterance_id: str
+    speaker: str
+    best_score: float | None
+
+
+@dataclass(frozen=True, eq=False)
+class SessionUtterance:
+    id: str
+    key: str
+    at_ns: int
+    voiceprint: Voiceprint
+    matched: str | None
+
+
+@dataclass(frozen=True)
+class ProfileMatch:
+    speaker_id: str
+    score: float
+
+
+class Profiles:
+    def __init__(self, voiceprints: Mapping[str, Sequence[Voiceprint]]) -> None:
+        self._means = {
+            speaker_id: unit_mean(vectors) for speaker_id, vectors in voiceprints.items() if vectors
+        }
+
+    def best_match(self, voiceprint: Voiceprint) -> ProfileMatch | None:
+        if not self._means:
+            return None
+        speaker_id = max(self._means, key=lambda known: float(self._means[known] @ voiceprint))
+        return ProfileMatch(speaker_id, float(self._means[speaker_id] @ voiceprint))
+
+    def score(self, speaker_id: str, voiceprint: Voiceprint) -> float | None:
+        mean = self._means.get(speaker_id)
+        return None if mean is None else float(mean @ voiceprint)
 
 
 @dataclass(frozen=True)
@@ -400,6 +435,11 @@ class RecognizeSpeaker(Tool[RecognizeSpeakerArgs]):
 
 def speaker_for(name: str, known: list[Speaker]) -> Speaker:
     return _speaker_named(known, name) or Speaker(_free_id(name, known), name)
+
+
+def unit_mean(voiceprints: Sequence[Voiceprint]) -> Voiceprint:
+    mean = np.mean(voiceprints, axis=0)
+    return mean / np.linalg.norm(mean)
 
 
 def _group_name(group: Group) -> str:

@@ -41,7 +41,7 @@ The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `-
 
 ## Dashboard
 
-`ricky deploy` also installs a dashboard on the robot. Use it to see how fast ricky answers, your conversations, recordings, memory, and the health of the robot. [Open the dashboard](docs/dashboard.md) from any device on your network.
+`ricky deploy` also installs a dashboard on the robot. Use it to see how fast ricky answers, your conversations, recordings, the voices it knows, memory, and the health of the robot. [Open the dashboard](docs/dashboard.md) from any device on your network.
 
 ![The Vitals page of the ricky dashboard](docs/images/dashboard.png)
 

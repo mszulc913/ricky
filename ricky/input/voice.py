@@ -13,9 +13,9 @@ from ricky.logging import get_logger
 from ricky.robot import AudioDevice, Doa, MotionDevice
 from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_span
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
-from ricky.voice.speaker import MAX_SPEECH_SECONDS, SpeakerEncoder, Voiceprint
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
+from ricky.voice.voiceprint import MAX_SPEECH_SECONDS, SpeakerEncoder, Voiceprint
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.transcript import WakePhrases
 

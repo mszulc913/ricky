@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from ricky.speakers import Answer, PooledUtterance, VoicePool
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 
 THRESHOLD = 0.5
 GROUP_SIZE = 2

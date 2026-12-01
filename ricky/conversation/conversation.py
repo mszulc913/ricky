@@ -39,7 +39,7 @@ from ricky.tracing import (
     fail_span,
     untraced_context,
 )
-from ricky.voice.speaker import Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
