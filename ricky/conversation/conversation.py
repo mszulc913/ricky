@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Self
 
 from opentelemetry import trace
-from opentelemetry.trace import Span, SpanKind
+from opentelemetry.trace import Span, SpanKind, format_trace_id
 
 from ricky.config import ConfigView, ConversationConfig
 from ricky.conversation.inbox import Delivery, Inbox
@@ -27,15 +27,19 @@ from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import EndSession, StayQuiet, TurnEvent
 from ricky.logging import get_logger
 from ricky.robot import Activity, MotionDevice
+from ricky.speakers import SpeakerRecognition, Speakers
 from ricky.tracing import (
     CONVERSATION_ID,
     INPUT,
     INPUT_KIND,
+    SPEAKER_BEST_SCORE,
+    SPEAKER_ID,
     TURN,
     TURN_REQUEST,
     fail_span,
     untraced_context,
 )
+from ricky.voice.voiceprint import Voiceprint
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -110,9 +114,11 @@ class Conversation:
         config: ConfigView[ConversationConfig],
         summarizer: SessionSummarizer,
         inbox: Inbox,
+        speakers: Speakers | None,
         failures: Failures,
     ) -> None:
         self._agent = agent
+        self._speakers = speakers
         self._context = context
         self._renderer = renderer
         self._motion = motion
@@ -133,9 +139,14 @@ class Conversation:
     def state(self) -> ConversationState:
         return self._state
 
-    def submit(self, text: str) -> None:
+    def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:
         with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
-            self._inbox.add_user_input(text, span.get_span_context())
+            speaker_recognition = (
+                None if voiceprint is None else self._recognize_speaker(span, text, voiceprint)
+            )
+            self._inbox.add_user_input(
+                text, span.get_span_context(), speaker_recognition=speaker_recognition
+            )
         self.wake()
         self._start_turn()
 
@@ -181,6 +192,21 @@ class Conversation:
                 await self._worker
             self._worker = None
 
+    def _recognize_speaker(
+        self, span: Span, text: str, voiceprint: Voiceprint
+    ) -> SpeakerRecognition | None:
+        if self._speakers is None:
+            return None
+        recognition = self._speakers.recognize(
+            voiceprint,
+            transcript=text,
+            trace_id=format_trace_id(span.get_span_context().trace_id),
+        )
+        span.set_attribute(SPEAKER_ID, recognition.speaker)
+        if recognition.best_score is not None:
+            span.set_attribute(SPEAKER_BEST_SCORE, recognition.best_score)
+        return recognition
+
     def _open_session(self) -> None:
         if self._state is not ConversationState.IDLE:
             return
@@ -210,6 +236,8 @@ class Conversation:
         if self._state is not ConversationState.IDLE:
             self._motion.sleep()
             self._inbox.clear()
+            if self._speakers is not None:
+                self._speakers.end_session()
             self._become(ConversationState.IDLE)
         self._enqueue(_CloseSession(done))
 

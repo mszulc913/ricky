@@ -4,7 +4,13 @@ from collections.abc import AsyncIterable, Awaitable, Callable, Iterator, Sequen
 from contextlib import AsyncExitStack, contextmanager, suppress
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import ConfigError, ConfigStore, check_config, listening_socket_path
+from ricky.config import (
+    ConfigError,
+    ConfigStore,
+    check_config,
+    listening_socket_path,
+    speakers_path,
+)
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures
 from ricky.failures.reporter import FailureReporter
@@ -21,15 +27,18 @@ from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
+from ricky.speakers import Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
+from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import VAD, PublishedVAD, SileroVAD
+from ricky.voice.voiceprint import SpeakerEncoder, TitaNetEncoder
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels
 
@@ -58,16 +67,18 @@ async def serve(
         completion = await stack.enter_async_context(_build_completion(config_store))
         tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
+        voice_io = await _build_voice_io(stack, config_store, audio_device, failures)
         assistant = build_assistant(
             config_store=config_store,
             completion=completion,
             fetch=_build_fetch(config_store),
             motion=motion_device,
             search=_build_search(config_store),
-            voice_io=await _build_voice_io(stack, config_store, audio_device, failures),
+            voice_io=voice_io,
             lines=None if lines is None else lines(),
             tasks=tasks,
             inbox=inbox,
+            speakers=_build_speakers(stack, voice_io),
             failures=failures,
             system_jobs=system_jobs,
         )
@@ -171,6 +182,7 @@ async def _build_voice_io(
             recorder=recorder,
             failures=failures,
         ),
+        speaker_encoder=_build_speaker_encoder(config_store),
     )
 
 
@@ -236,6 +248,25 @@ def _build_fetch(config_store: ConfigStore) -> PageFetcher:
             return DdgsPageFetcher()
         case _:
             return DdgsPageFetcher()
+
+
+def _build_speakers(stack: AsyncExitStack, voice_io: VoiceIO | None) -> Speakers | None:
+    if voice_io is None or voice_io.speaker_encoder is None:
+        return None
+    model = voice_io.speaker_encoder.model
+    store = VoiceStore(speakers_path(), model=model.name)
+    stack.callback(store.close)
+    return Speakers(store, model)
+
+
+def _build_speaker_encoder(config_store: ConfigStore) -> SpeakerEncoder | None:
+    if not config_store.current.speakers.enabled:
+        return None
+    try:
+        return TitaNetEncoder()
+    except ModelDownloadError:
+        logger.exception("speaker recognition is off: its model could not be downloaded")
+        return None
 
 
 def _build_vad(config_store: ConfigStore) -> VAD:

@@ -46,6 +46,10 @@ class Segmenter:
     def speech_duration(self) -> float:
         return self._speech_duration if self._heard is not None else 0.0
 
+    @property
+    def heard(self) -> tuple[HeardFrame, ...]:
+        return tuple(self._heard) if self._heard is not None else ()
+
     def hear(self, frame: AudioFrame, is_speech: bool) -> Utterance | None:
         config = self._config.read()
         heard = HeardFrame(frame, is_speech)

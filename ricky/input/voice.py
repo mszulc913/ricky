@@ -1,5 +1,6 @@
+import asyncio
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 
 from opentelemetry import trace
@@ -14,6 +15,7 @@ from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.vad import VAD
+from ricky.voice.voiceprint import MAX_SPEECH_SECONDS, SpeakerEncoder, Voiceprint
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.transcript import WakePhrases
 
@@ -32,6 +34,7 @@ class VoiceInput:
         *,
         wake_detector: WakeDetector,
         wake_phrases: WakePhrases,
+        speaker_encoder: SpeakerEncoder | None,
         config: ConfigView[SttConfig],
         failures: Failures,
     ) -> None:
@@ -42,6 +45,7 @@ class VoiceInput:
         self._conversation = conversation
         self._wake_detector = wake_detector
         self._wake_phrases = wake_phrases
+        self._speaker_encoder = speaker_encoder
         self._config = config
         self._failures = failures
         self._segmenter = Segmenter(config)
@@ -88,7 +92,12 @@ class VoiceInput:
             self._conversation.wake()
             logger.info("woken", content=wake.sentence, score=wake.score)
             if wake.sentence:
-                self._conversation.submit(wake.sentence)
+                voiceprint = (
+                    None
+                    if self._speaker_encoder is None or utterance is None
+                    else await self._speaker_encoder.encode(utterance.heard)
+                )
+                self._conversation.submit(wake.sentence, voiceprint=voiceprint)
         if self._segmenter.is_mid_utterance:
             logger.debug("recording continues after the wake word")
             self._recording = _Recording(after_wake=True)
@@ -100,6 +109,11 @@ class VoiceInput:
             if is_speech:
                 self._conversation.keep_alive()
                 recording.awaiting_sentence = False
+                if (
+                    self._segmenter.speech_duration >= MAX_SPEECH_SECONDS
+                    and not recording.has_voiceprint
+                ):
+                    self._start_voiceprint(recording, self._segmenter.heard)
             if utterance is None:
                 return
             self._recording = None
@@ -112,6 +126,7 @@ class VoiceInput:
                 if recording.awaiting_sentence:
                     logger.debug("no sentence after the wake word")
                     return
+                self._start_voiceprint(recording, utterance.heard)
                 try:
                     transcript = await self._stt.transcribe(utterance.frames)
                 except TranscriptionError:
@@ -128,7 +143,11 @@ class VoiceInput:
                         "transcript has no sentence after the wake word", content=transcript
                     )
                     return
-                self._conversation.submit(sentence)
+                self._conversation.submit(sentence, voiceprint=await recording.voiceprint())
+
+    def _start_voiceprint(self, recording: "_Recording", heard: Sequence[HeardFrame]) -> None:
+        if self._speaker_encoder is not None:
+            recording.start_voiceprint(self._speaker_encoder, heard)
 
     def _on_speech_start(self) -> None:
         barge_in = self._conversation.state is ConversationState.RESPONDING
@@ -149,6 +168,18 @@ class _Recording:
         self._span = tracer.start_span(UTTERANCE, kind=SpanKind.PRODUCER)
         self.after_wake = after_wake
         self.awaiting_sentence = after_wake
+        self._voiceprint: asyncio.Task[Voiceprint | None] | None = None
+
+    @property
+    def has_voiceprint(self) -> bool:
+        return self._voiceprint is not None
+
+    def start_voiceprint(self, encoder: SpeakerEncoder, heard: Sequence[HeardFrame]) -> None:
+        if self._voiceprint is None:
+            self._voiceprint = asyncio.create_task(encoder.encode(heard))
+
+    async def voiceprint(self) -> Voiceprint | None:
+        return None if self._voiceprint is None else await self._voiceprint
 
     def use_span(self) -> AbstractContextManager[Span]:
         return trace.use_span(self._span, record_exception=False, set_status_on_exception=False)
@@ -169,6 +200,8 @@ class _Recording:
         self.end()
 
     def end(self, error: BaseException | None = None) -> None:
+        if self._voiceprint is not None:
+            self._voiceprint.cancel()
         if isinstance(error, Exception):
             fail_span(self._span, error)
         self._span.end()

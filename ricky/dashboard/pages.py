@@ -90,6 +90,26 @@ PAGES = (
         refresh_ms=None,
     ),
     Page(
+        name="voices",
+        title="Voices",
+        subtitle="Who I think is speaking, how often I am wrong, and what I learned.",
+        icon=(
+            '<circle cx="9" cy="8" r="3"/>'
+            '<path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M18 7v7M21 5v11"/>'
+        ),
+        body=(
+            f'<div id="voices" class="content-stack">{_LOADING}</div>'
+            '<section class="panel"><div class="panel-title"><h2>map</h2>'
+            "<span>t-SNE of the newest voiceprints</span></div>"
+            f'<div id="voice-map">{_LOADING}</div></section>'
+            '<div id="voice-details" class="content-stack"></div>'
+            '<section class="panel"><div class="panel-title"><h2>recent messages</h2>'
+            '<span id="voice-message-note"></span></div>'
+            f'<div id="voice-messages">{_LOADING}</div></section>'
+        ),
+        refresh_ms=30_000,
+    ),
+    Page(
         name="memory",
         title="Memory",
         subtitle=(

@@ -41,7 +41,7 @@ The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `-
 
 ## Dashboard
 
-`ricky deploy` also installs a dashboard on the robot. Use it to see how fast ricky answers, your conversations, recordings, memory, and the health of the robot. [Open the dashboard](docs/dashboard.md) from any device on your network.
+`ricky deploy` also installs a dashboard on the robot. Use it to see how fast ricky answers, your conversations, recordings, the voices it knows, memory, and the health of the robot. [Open the dashboard](docs/dashboard.md) from any device on your network.
 
 ![The Vitals page of the ricky dashboard](docs/images/dashboard.png)
 
@@ -57,6 +57,7 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 - [Wake word](docs/wake-word.md): choose how ricky hears "hey ricky", or train another phrase.
 - [Text to speech](docs/text-to-speech.md): choose a provider and a voice.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
+- [Speakers](docs/speakers.md): how ricky learns who speaks, and what it keeps about voices.
 - [Backups](docs/backups.md): back up ricky's memory and conversations, encrypted, and restore them.
 
 ## What ricky keeps and sends
@@ -69,6 +70,7 @@ ricky keeps your data in `$XDG_DATA_HOME/ricky` (default `~/.local/share/ricky`)
 | `memory` | What ricky remembers | Until ricky or you delete it |
 | `jobs` | Scheduled jobs | Until a one-time job runs, or until ricky cancels the job |
 | `recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
+| `speakers.db` | [Voiceprints](docs/speakers.md) of the people that ricky knows and of the voices that it heard. A voiceprint is a vector of 192 numbers, not audio | Unknown voices: the 1000 newest. The rest: until a new speaker model |
 
 ricky keeps its own state in `$XDG_STATE_HOME/ricky` (default `~/.local/state/ricky`):
 
@@ -83,7 +85,7 @@ ricky also keeps these files:
 | Path | Content | Kept |
 |---|---|---|
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
-| `~/.cache/ricky` | Voice activity, wake word and Piper models, downloaded at first start | Always |
+| `~/.cache/ricky` | Voice activity, wake word, speaker and Piper models, downloaded at first start | Always |
 
 ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `web.search_provider` and `web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
 

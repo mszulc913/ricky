@@ -10,6 +10,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from aiohttp import ClientResponse, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request, unused_port
@@ -22,6 +23,7 @@ from ricky.config import (
     listening_socket_path,
     open_config_store,
     settings_path,
+    speakers_path,
 )
 from ricky.dashboard import app as dashboard_app
 from ricky.dashboard import logs as dashboard_logs
@@ -34,6 +36,8 @@ from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.recordings import RecordingStore
 from ricky.schedule import JobRun, RunKind, RunStatus
+from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
+from ricky.voice.voiceprint import TITANET_SMALL
 from tests.fakes import speech_frame
 from tests.helpers import build_false_wake, build_recording
 
@@ -673,6 +677,109 @@ async def test_an_unknown_or_invalid_false_wake_is_not_found(
     response = await client.get(f"/api/false-wakes/{identifier}{suffix}", headers=signed_in())
 
     assert (response.status, await response.json()) == (404, {"error": "recording not found"})
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("/api/voices/check", id="check"),
+        pytest.param("/api/voices/name-group", id="name-group"),
+        pytest.param("/api/voices/rename", id="rename"),
+        pytest.param("/api/voices/forget", id="forget"),
+        pytest.param("/api/voices/undo-batch", id="undo-batch"),
+    ],
+)
+async def test_a_voice_change_needs_the_dashboard_header(client: TestClient, path: str) -> None:
+    response = await client.post(path, headers=signed_in(), json={"speaker_id": "marcin"})
+
+    assert (response.status, await response.text()) == (403, "missing request header")
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        pytest.param("not json", "the request body is not JSON", id="not-json"),
+        pytest.param("[]", "the request body is not a JSON object", id="list"),
+        pytest.param("{}", "speaker_id must be a string", id="missing-field"),
+        pytest.param('{"speaker_id": 3}', "speaker_id must be a string", id="number"),
+    ],
+)
+async def test_a_voice_change_with_a_bad_body_is_refused(
+    client: TestClient, body: str, error: str
+) -> None:
+    response = await client.post(
+        "/api/voices/forget", headers={**signed_in(), "X-Dashboard": "1"}, data=body
+    )
+
+    assert (response.status, await response.json()) == (400, {"error": error})
+
+
+async def test_a_voice_check_is_saved(client: TestClient) -> None:
+    store = VoiceStore(speakers_path(), model=TITANET_SMALL.name)
+    voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    store.save_utterance(
+        HeardUtterance("guest", "trace", 1, "hello", "unknown-new", voiceprint, pooled=True)
+    )
+
+    response = await client.post(
+        "/api/voices/check",
+        headers={**signed_in(), "X-Dashboard": "1"},
+        json={"key": "guest", "name": "Anna"},
+    )
+
+    assert response.status == 204
+    assert store.reviews() == {"guest": Review(None, "anna")}
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [pytest.param("2", id="text"), pytest.param(2.5, id="fraction"), pytest.param(True, id="bool")],
+)
+async def test_a_batch_undo_needs_a_whole_number(client: TestClient, batch: object) -> None:
+    response = await client.post(
+        "/api/voices/undo-batch",
+        headers={**signed_in(), "X-Dashboard": "1"},
+        json={"speaker_id": "marcin", "batch": batch},
+    )
+
+    assert (response.status, await response.json()) == (
+        400,
+        {"error": "batch must be a whole number"},
+    )
+
+
+async def test_a_batch_undo_takes_the_voiceprints_out_of_the_profile(client: TestClient) -> None:
+    store = VoiceStore(speakers_path(), model=TITANET_SMALL.name)
+    voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    store.save_utterance(
+        HeardUtterance("guest", "trace", 1, "hello", "unknown-new", voiceprint, pooled=True)
+    )
+    store.move(Speaker("marcin", "Marcin"), [PooledUtterance("guest", 1, voiceprint)])
+
+    response = await client.post(
+        "/api/voices/undo-batch",
+        headers={**signed_in(), "X-Dashboard": "1"},
+        json={"speaker_id": "marcin", "batch": 1},
+    )
+
+    assert response.status == 204
+    assert (store.voiceprints(), [item.key for item in store.pool()]) == ({}, ["guest"])
+
+
+async def test_the_voices_are_served(client: TestClient) -> None:
+    response = await client.get("/api/voices", headers=signed_in())
+    shown = await response.json()
+
+    assert (response.status, shown["people"], shown["messages"]) == (200, [], [])
+
+
+async def test_the_voice_map_is_served(client: TestClient) -> None:
+    response = await client.get("/api/voices/map", headers=signed_in())
+
+    assert (response.status, await response.json()) == (
+        200,
+        {"enabled": True, "problem": None, "names": {}, "points": []},
+    )
 
 
 async def test_the_memory_is_served(client: TestClient, store: ConfigStore) -> None:

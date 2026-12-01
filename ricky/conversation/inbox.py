@@ -7,8 +7,9 @@ from zoneinfo import ZoneInfo
 from opentelemetry.trace import SpanContext
 
 from ricky.config import ConfigView
-from ricky.llm.prompt import system_notice
+from ricky.llm.prompt import system_notice, utterance
 from ricky.llm.types import IncomingMessage, Message, Text
+from ricky.speakers import SpeakerRecognition
 from ricky.tracing import InputKind
 
 
@@ -16,6 +17,7 @@ from ricky.tracing import InputKind
 class UserInput:
     text: str
     span_context: SpanContext
+    speaker_recognition: SpeakerRecognition | None = None
 
 
 class Delivery(Enum):
@@ -64,8 +66,14 @@ class Inbox:
             notice.delivery is Delivery.WAKE for notice in self._notices
         )
 
-    def add_user_input(self, text: str, span_context: SpanContext) -> None:
-        self._user_inputs.append(UserInput(text, span_context))
+    def add_user_input(
+        self,
+        text: str,
+        span_context: SpanContext,
+        *,
+        speaker_recognition: SpeakerRecognition | None = None,
+    ) -> None:
+        self._user_inputs.append(UserInput(text, span_context, speaker_recognition))
 
     def add_notice(
         self, text: str, span_context: SpanContext, *, delivery: Delivery = Delivery.IN_SESSION
@@ -112,7 +120,9 @@ def _source(item: PendingInput) -> InputSource:
 
 def _render(item: PendingInput) -> str:
     match item:
-        case UserInput(text=text):
-            return text
+        case UserInput(text=text, speaker_recognition=speaker_recognition):
+            if speaker_recognition is None:
+                return text
+            return utterance(text, speaker_recognition.utterance_id, speaker_recognition.speaker)
         case SystemNotice(text=text, at=at):
             return system_notice(text, at)

@@ -10,6 +10,7 @@ from aiohttp import hdrs, web
 from aiohttp.typedefs import Handler
 
 from ricky.config import (
+    Config,
     ConfigError,
     ConfigStore,
     DashboardConfig,
@@ -17,7 +18,7 @@ from ricky.config import (
     listening_socket_path,
     telemetry_path,
 )
-from ricky.dashboard import data, logs, pages, queries, system
+from ricky.dashboard import data, logs, pages, queries, system, voices
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,
     LoginLimiter,
@@ -105,6 +106,13 @@ def create_app(config_store: ConfigStore) -> web.Application:
         app.router.add_get(f"/api/{kind}", _recordings(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}", _recording(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}/audio", _recording_audio(kind))
+    app.router.add_get("/api/voices", _voices)
+    app.router.add_get("/api/voices/map", _voice_map)
+    app.router.add_post("/api/voices/check", _voice_action(_check_voice))
+    app.router.add_post("/api/voices/name-group", _voice_action(_name_voice_group))
+    app.router.add_post("/api/voices/rename", _voice_action(_rename_speaker))
+    app.router.add_post("/api/voices/forget", _voice_action(_forget_speaker))
+    app.router.add_post("/api/voices/undo-batch", _voice_action(_undo_voice_batch))
     app.router.add_get("/api/memory", _memory)
     app.router.add_get("/api/jobs", _jobs)
     app.router.add_get("/api/jobs/history", _job_history)
@@ -344,6 +352,66 @@ def _recording_audio(kind: data.RecordingKind) -> Handler:
         return web.FileResponse(path, headers={"Content-Type": "audio/wav"})
 
     return handler
+
+
+async def _voices(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    return web.json_response(await asyncio.to_thread(voices.voices, config))
+
+
+async def _voice_map(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    return web.json_response(await asyncio.to_thread(voices.voice_map, config))
+
+
+def _voice_action(action: Callable[[Config, dict[str, object]], None]) -> Handler:
+    async def handler(request: web.Request) -> web.Response:
+        if request.headers.get("X-Dashboard") != "1":
+            return web.Response(text="missing request header", status=403)
+        try:
+            body = await request.json()
+        except json.JSONDecodeError as error:
+            raise DashboardError("the request body is not JSON") from error
+        if not isinstance(body, dict):
+            raise DashboardError("the request body is not a JSON object")
+        await asyncio.to_thread(action, request.app[_CONFIG_STORE].current, body)
+        return web.Response(status=204)
+
+    return handler
+
+
+def _check_voice(config: Config, body: dict[str, object]) -> None:
+    voices.check(config, _text(body, "key"), _text(body, "name"))
+
+
+def _name_voice_group(config: Config, body: dict[str, object]) -> None:
+    voices.name_group(config, _text(body, "key"), _text(body, "name"))
+
+
+def _rename_speaker(config: Config, body: dict[str, object]) -> None:
+    voices.rename(config, _text(body, "speaker_id"), _text(body, "name"))
+
+
+def _forget_speaker(config: Config, body: dict[str, object]) -> None:
+    voices.forget(config, _text(body, "speaker_id"))
+
+
+def _undo_voice_batch(config: Config, body: dict[str, object]) -> None:
+    voices.undo_batch(config, _text(body, "speaker_id"), _number(body, "batch"))
+
+
+def _text(body: dict[str, object], field: str) -> str:
+    value = body.get(field)
+    if not isinstance(value, str):
+        raise DashboardError(f"{field} must be a string")
+    return value
+
+
+def _number(body: dict[str, object], field: str) -> int:
+    value = body.get(field)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise DashboardError(f"{field} must be a whole number")
+    return value
 
 
 async def _memory(request: web.Request) -> web.Response:

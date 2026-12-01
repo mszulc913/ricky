@@ -23,6 +23,7 @@ from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToTextProvider
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import CHUNK_SAMPLES, VAD, VoiceActivity
+from ricky.voice.voiceprint import EncodingError, SpeakerEncoder, SpeakerModel, Voiceprint
 from ricky.voice.wake.detector import Wake, WakeDetector
 
 if TYPE_CHECKING:
@@ -180,6 +181,41 @@ class FakeVoiceActivityDetector(VAD):
         )
 
     def reset(self) -> None: ...
+
+
+SPEAKER_MODEL = SpeakerModel(
+    name="fake",
+    url="https://example.com/fake.onnx",
+    match_threshold=0.5,
+    join_threshold=0.3,
+    cluster_threshold=0.5,
+    learn_threshold=0.9,
+)
+
+
+# The real model needs real speech to tell voices apart, and takes seconds on the robot.
+class FakeSpeakerEncoder(SpeakerEncoder):
+    def __init__(self, *, fails: bool = False, hold: asyncio.Event | None = None) -> None:
+        self._fails = fails
+        self._hold = hold
+        self.encoded_samples: list[int] = []
+        self.cancelled = 0
+
+    @property
+    def model(self) -> SpeakerModel:
+        return SPEAKER_MODEL
+
+    async def _encode(self, speech: PCM) -> Voiceprint:
+        self.encoded_samples.append(len(speech))
+        if self._hold is not None:
+            try:
+                await self._hold.wait()
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                raise
+        if self._fails:
+            raise EncodingError("fake failure")
+        return np.full(4, len(speech), dtype=np.float32)
 
 
 # The real onnx wake model only fires on recorded speech.
@@ -378,6 +414,7 @@ class FakeConversation(Conversation):
         self.responded = responded
         self.closed = False
         self.submissions: list[tuple[str, SpanContext]] = []
+        self.voiceprints: list[Voiceprint | None] = []
         self.keep_alives: list[SpanContext] = []
         self.interrupts: list[SpanContext] = []
         self.wakes = 0
@@ -395,8 +432,9 @@ class FakeConversation(Conversation):
     def state(self) -> ConversationState:
         return self.current
 
-    def submit(self, text: str) -> None:
+    def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:
         self.submissions.append((text, trace.get_current_span().get_span_context()))
+        self.voiceprints.append(voiceprint)
         self.current = ConversationState.LISTENING
 
     def interrupt(self) -> None:
