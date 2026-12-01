@@ -1,12 +1,14 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+import numpy as np
 import pytest
 from pyrage import x25519
 
 from ricky.backup import BackupError, BackupJob, PartialBackupError, back_up, unpack_backup
 from ricky.backup.rclone import Rclone
-from ricky.config import BackupConfig, Config, settings_path
+from ricky.config import BackupConfig, Config, settings_path, speakers_path
+from ricky.speakers import HeardUtterance, PooledUtterance, Speaker, VoiceStore
 from tests.helpers import build_config, build_config_store
 
 NOW = datetime(2026, 11, 28, 11, 0, tzinfo=UTC)
@@ -44,6 +46,19 @@ def unpacked_files(backup: Path, tmp_path: Path) -> list[str]:
     return sorted(
         str(path.relative_to(destination)) for path in destination.rglob("*") if path.is_file()
     )
+
+
+def write_voices() -> None:
+    store = VoiceStore(speakers_path(), model="titanet")
+    voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    store.save_utterance(
+        HeardUtterance(
+            "a", "trace", 1, "a secret guest sentence", "unknown-new", voiceprint, pooled=True
+        )
+    )
+    store.record_answer("Anna", "a")
+    store.move(Speaker("marcin", "Marcin"), [PooledUtterance("b", 2, voiceprint)])
+    store.close()
 
 
 def test_a_backup_goes_to_every_destination(tmp_path: Path) -> None:
@@ -205,3 +220,53 @@ async def test_the_backup_job_follows_the_current_settings(tmp_path: Path) -> No
         "Its time is the backup.schedule setting."
     )
     assert sorted(path.name for path in (tmp_path / "nas").iterdir()) == [NAME]
+
+
+def test_a_backup_has_the_voice_profiles_but_not_the_utterances(tmp_path: Path) -> None:
+    config = backup_config([tmp_path / "nas"])
+    write_ricky_files(config)
+    write_voices()
+
+    back_up(config, NOW)
+
+    files = unpacked_files(tmp_path / "nas" / NAME, tmp_path)
+    profiles = tmp_path / "unpacked" / "data" / "speakers.db"
+    restored = VoiceStore(profiles, model="titanet")
+    assert files == [
+        "data/conversations/one.jsonl",
+        "data/jobs/jobs.json",
+        "data/memory/memory.md",
+        "data/speakers.db",
+        "settings/RICKY.md",
+        "settings/settings.json",
+    ]
+    assert restored.speakers() == [Speaker("marcin", "Marcin")]
+    assert {
+        speaker_id: [(item.key, item.voiceprint.tolist(), item.batch) for item in items]
+        for speaker_id, items in restored.voiceprints().items()
+    } == {"marcin": [("b", [1.0, 0.0, 0.0], 1)]}
+    assert restored.utterances() == []
+    assert restored.pool() == []
+    assert b"a secret guest sentence" not in profiles.read_bytes()
+    assert b"Anna" not in profiles.read_bytes()
+
+
+def test_a_backup_leaves_out_the_voice_profiles_when_asked(tmp_path: Path) -> None:
+    config = backup_config([tmp_path / "nas"], speakers=False)
+    write_ricky_files(config)
+    write_voices()
+
+    back_up(config, NOW)
+
+    assert "data/speakers.db" not in unpacked_files(tmp_path / "nas" / NAME, tmp_path)
+
+
+def test_an_unreadable_voice_store_fails_the_backup(tmp_path: Path) -> None:
+    config = backup_config([tmp_path / "nas"])
+    write_ricky_files(config)
+    speakers_path().write_bytes(b"this is not a database" * 100)
+
+    with pytest.raises(BackupError, match="could not copy the voice profiles"):
+        back_up(config, NOW)
+
+    assert not (tmp_path / "nas").exists()

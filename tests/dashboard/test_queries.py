@@ -26,6 +26,7 @@ TIMELINE = {
     "other": 0.0,
     "stages": [
         {"stage": "speech_to_text", "ms": 0.0},
+        {"stage": "speaker_embedding", "ms": 0.0},
         {"stage": "chat", "ms": 0.0},
         {"stage": "execute_tool", "ms": 0.0},
         {"stage": "text_to_speech", "ms": 200.0},
@@ -500,6 +501,7 @@ def test_the_timeline_clips_overlapping_stages_at_the_first_audio() -> None:
         "other": 0.0,
         "stages": [
             {"stage": "speech_to_text", "ms": 400.0},
+            {"stage": "speaker_embedding", "ms": 0.0},
             {"stage": "chat", "ms": 1200.0},
             {"stage": "execute_tool", "ms": 100.0},
             {"stage": "text_to_speech", "ms": 300.0},
@@ -574,6 +576,7 @@ def test_a_gap_before_the_first_stage_is_wait() -> None:
         "other": 0.0,
         "stages": [
             {"stage": "speech_to_text", "ms": 500.0},
+            {"stage": "speaker_embedding", "ms": 0.0},
             {"stage": "chat", "ms": 300.0},
             {"stage": "execute_tool", "ms": 0.0},
             {"stage": "text_to_speech", "ms": 200.0},
@@ -646,6 +649,7 @@ def test_the_timeline_handles_repeated_stages_and_in_flight_work() -> None:
             "other": 0.0,
             "stages": [
                 {"stage": "speech_to_text", "ms": 300.0},
+                {"stage": "speaker_embedding", "ms": 0.0},
                 {"stage": "chat", "ms": 400.0},
                 {"stage": "execute_tool", "ms": 100.0},
                 {"stage": "text_to_speech", "ms": 200.0},
@@ -694,6 +698,7 @@ def test_a_typed_turn_waits_from_submit_to_first_sound(
             "other": other,
             "stages": [
                 {"stage": "speech_to_text", "ms": 0.0},
+                {"stage": "speaker_embedding", "ms": 0.0},
                 {"stage": "chat", "ms": 1000.0},
                 {"stage": "execute_tool", "ms": 0.0},
                 {"stage": "text_to_speech", "ms": 200.0},
@@ -735,6 +740,7 @@ def test_the_tts_lane_splits_synthesis_from_playback() -> None:
             "other": 0.0,
             "stages": [
                 {"stage": "speech_to_text", "ms": 0.0},
+                {"stage": "speaker_embedding", "ms": 0.0},
                 {"stage": "chat", "ms": 0.0},
                 {"stage": "execute_tool", "ms": 0.0},
                 {"stage": "text_to_speech", "ms": 1100.0},
@@ -852,4 +858,67 @@ def test_an_input_answered_by_two_turns_counts_once_in_the_session() -> None:
         "p95": 500.0,
         "p99": 500.0,
         "model": None,
+    }
+
+
+def test_the_timeline_counts_the_voiceprint_only_where_it_outlasts_the_transcription() -> None:
+    write_turn(
+        [
+            (
+                "turn",
+                NOW - 10_600_000_000,
+                NOW - 10 * SECOND,
+                {"ricky.turn.request": "hello", "gen_ai.conversation.id": SESSION},
+                None,
+            ),
+            (
+                "chat test/model",
+                NOW - 10_600_000_000,
+                NOW - 10_400_000_000,
+                {"gen_ai.response.time_to_first_chunk": 0.1},
+                None,
+            ),
+            ("text_to_speech test", NOW - 10_400_000_000, NOW - 10 * SECOND, {}, None),
+        ],
+        [
+            [
+                (
+                    "utterance",
+                    NOW - 12 * SECOND,
+                    NOW - 10_600_000_000,
+                    {"ricky.utterance.duration": 1.0, "ricky.utterance.end_ns": NOW - 11 * SECOND},
+                    None,
+                ),
+                ("speech_to_text test", NOW - 11 * SECOND, NOW - 10_800_000_000, {}, "utterance"),
+                (
+                    "speaker_embedding fake",
+                    NOW - 11 * SECOND,
+                    NOW - 10_600_000_000,
+                    {},
+                    "utterance",
+                ),
+                ("input", NOW - 10_600_000_000, NOW - 10_600_000_000, {}, "utterance"),
+            ]
+        ],
+    )
+
+    [turn] = session_turns([TRACE]).summaries
+
+    assert turn["timeline"] == {
+        "total": 1000.0,
+        "other": 0.0,
+        "stages": [
+            {"stage": "speech_to_text", "ms": 200.0},
+            {"stage": "speaker_embedding", "ms": 200.0},
+            {"stage": "chat", "ms": 200.0},
+            {"stage": "execute_tool", "ms": 0.0},
+            {"stage": "text_to_speech", "ms": 400.0},
+        ],
+        "spans": [
+            {"stage": "speech_to_text", "start": 0.0, "ms": 200.0},
+            {"stage": "speaker_embedding", "start": 0.0, "ms": 400.0},
+            {"stage": "chat", "start": 500.0, "ms": 100.0},
+            {"stage": "text_to_speech", "start": 600.0, "ms": 400.0},
+        ],
+        "waits": [{"stage": "chat", "start": 400.0, "ms": 100.0}],
     }

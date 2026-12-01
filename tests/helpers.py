@@ -39,12 +39,17 @@ from ricky.config import (
     SttConfig,
     TtsConfig,
     config_dump,
+    speakers_path,
 )
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
 from ricky.recordings import FalseWake, Recording
 from ricky.robot import SAMPLE_RATE, AudioFrame
+from ricky.speakers import Outcome, Speakers, VoiceStore
+from ricky.speakers.speakers import GROUP_SIZE
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
+from ricky.voice.speaker import Voiceprint
+from tests.fakes import SPEAKER_MODEL
 
 POLL_LIMIT = 2000
 POLL_INTERVAL = 0.001
@@ -124,6 +129,20 @@ def llm_config(**fields: Any) -> ConfigView[LlmConfig]:
 
 
 TIMEZONE: ConfigView[ZoneInfo] = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
+
+
+def build_speakers() -> Speakers:
+    return Speakers(VoiceStore(speakers_path(), model=SPEAKER_MODEL.name), SPEAKER_MODEL)
+
+
+def teach_voice(speakers: Speakers, name: str, voiceprint: Voiceprint) -> None:
+    heard = [
+        speakers.recognize(voiceprint, transcript="it is me", trace_id="earlier")
+        for _ in range(GROUP_SIZE)
+    ]
+    outcomes = [speakers.answer(item.utterance_id, name).outcome for item in heard[:2]]
+    assert outcomes[-1] in (Outcome.NEW_SPEAKER, Outcome.ADDED), outcomes
+    speakers.end_session()
 
 
 def write_session_header(root: Path, name: str, timestamp: datetime) -> SessionID:

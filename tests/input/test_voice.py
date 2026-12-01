@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import ANY
 
+import numpy as np
 import pytest
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 from structlog.testing import capture_logs
@@ -15,9 +16,11 @@ from ricky.conversation import ConversationState
 from ricky.failures import TranscriptionFailed
 from ricky.input import VoiceInput
 from ricky.recordings import Recorder, Recording, RecordingStore
-from ricky.robot import AudioFrame, Doa
+from ricky.robot import SAMPLE_RATE, AudioFrame, Doa
+from ricky.voice.speaker import MAX_SPEECH_SECONDS, SpeakerEncoder, Voiceprint
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_recording import RecordingSpeechToText
+from ricky.voice.vad import CHUNK_SAMPLES
 from ricky.voice.wake.detector import WakeDetector
 from ricky.voice.wake.engines import HEY_RICKY_MODEL
 from ricky.voice.wake.openwakeword import FeatureModels, OpenWakeWordDetector, WakeScorer
@@ -29,6 +32,7 @@ from tests.fakes import (
     FakeConversation,
     FakeFailures,
     FakeMotionDevice,
+    FakeSpeakerEncoder,
     FakeSpeechToText,
     FakeVoiceActivityDetector,
     FakeWakeDetector,
@@ -87,6 +91,7 @@ def build(
     conversation: FakeConversation | None = None,
     motion: FakeMotionDevice | None = None,
     wake_detector: WakeDetector | None = None,
+    speaker_encoder: SpeakerEncoder | None = None,
 ) -> Harness:
     audio = FakeAudioDevice(frames) if audio is None else audio
     stt = FakeSpeechToText(transcripts) if stt is None else stt
@@ -111,6 +116,7 @@ def build(
         conversation,
         wake_detector=wake_detector,
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
+        speaker_encoder=speaker_encoder,
         config=config_store.stt,
         failures=failures,
     )
@@ -146,6 +152,12 @@ class StalledSpeechToText(FakeSpeechToText):
         return ""
 
 
+class YieldingSpeechToText(FakeSpeechToText):
+    async def _attempt(self, frames: Sequence[AudioFrame]) -> str:
+        await asyncio.sleep(0)
+        return await super()._attempt(frames)
+
+
 class StuckMotionDevice(FakeMotionDevice):
     def track_speaker(self, doa: Doa) -> None:  # noqa: ARG002
         raise RuntimeError("motion stuck")
@@ -157,7 +169,7 @@ class ExpiredConversation(FakeConversation):
 
 
 class RejectingConversation(FakeConversation):
-    def submit(self, text: str) -> None:  # noqa: ARG002
+    def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:  # noqa: ARG002
         raise RuntimeError("submission rejected")
 
 
@@ -452,6 +464,7 @@ async def test_an_applied_edit_reaches_a_running_voice_input() -> None:
         conversation,
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
+        speaker_encoder=None,
         config=config_store.stt,
         failures=FakeFailures(),
     )
@@ -741,6 +754,7 @@ async def test_a_recording_shares_the_trace_of_its_submission(
         conversation,
         wake_detector=TranscriptWakeDetector(stt, WakePhrases(PHRASES, min_remainder_len=2)),
         wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
+        speaker_encoder=None,
         config=config_store.stt,
         failures=FakeFailures(),
     )
@@ -785,6 +799,7 @@ async def test_the_verified_engine_wakes_on_the_window_and_submits_the_words_aft
                     failures=FakeFailures(),
                 ),
                 wake_phrases=WakePhrases(PHRASES, min_remainder_len=2),
+                speaker_encoder=None,
                 config=config_store.stt,
                 failures=FakeFailures(),
             )
@@ -890,3 +905,166 @@ async def test_a_failure_while_recording_fails_the_utterance(
     assert utterance.status.status_code is StatusCode.ERROR
     assert utterance.status.description == message
     assert [event.name for event in utterance.events] == ["exception"]
+
+
+def fake_voiceprint(speech_frames: int) -> Voiceprint:
+    return np.full(4, speech_frames * CHUNK_SAMPLES, dtype=np.float32)
+
+
+async def test_a_submitted_utterance_carries_the_voiceprint_of_its_speech_frames() -> None:
+    encoder = FakeSpeakerEncoder()
+    frames = [speech_frame()] * 2 + [silence_frame()] * 2 + [speech_frame()]
+    harness = build(
+        frames=frames,
+        transcripts=["and the weather?"],
+        state=ConversationState.LISTENING,
+        speaker_encoder=encoder,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert encoder.encoded_samples == [3 * CHUNK_SAMPLES]
+    [voiceprint] = harness.conversation.voiceprints
+    assert voiceprint is not None
+    assert np.array_equal(voiceprint, fake_voiceprint(3))
+
+
+async def test_a_command_in_the_wake_utterance_carries_its_voiceprint() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["Hey Ricky what time is it?"],
+        speaker_encoder=FakeSpeakerEncoder(),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.interactions == Interactions(
+        submitted=("what time is it?",), wakes=1
+    )
+    [voiceprint] = harness.conversation.voiceprints
+    assert voiceprint is not None
+    assert np.array_equal(voiceprint, fake_voiceprint(3))
+
+
+async def test_without_an_encoder_an_utterance_has_no_voiceprint() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["and the weather?"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.voiceprints == [None]
+
+
+async def test_long_speech_is_encoded_from_its_first_seconds_while_it_goes_on() -> None:
+    speech_frames = round(2 * MAX_SPEECH_SECONDS / FRAME_SECONDS)
+    encoder = FakeSpeakerEncoder()
+    harness = build(
+        frames=[speech_frame()] * speech_frames,
+        transcripts=["a long story"],
+        state=ConversationState.LISTENING,
+        max_utterance=(speech_frames + 10) * FRAME_SECONDS,
+        speaker_encoder=encoder,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    [encoded] = encoder.encoded_samples
+    assert MAX_SPEECH_SECONDS * SAMPLE_RATE <= encoded < speech_frames * CHUNK_SAMPLES
+    [voiceprint] = harness.conversation.voiceprints
+    assert voiceprint is not None
+    assert np.array_equal(voiceprint, np.full(4, encoded, dtype=np.float32))
+
+
+async def test_the_voiceprint_is_a_span_inside_the_utterance(otel: RecordedTelemetry) -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["go on"],
+        state=ConversationState.LISTENING,
+        speaker_encoder=FakeSpeakerEncoder(),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    [utterance] = spans_named(otel, "utterance")
+    [embedding] = spans_named(otel, "speaker_embedding fake")
+    assert embedding.parent == utterance.context
+    assert embedding.status.status_code is StatusCode.UNSET
+    assert dict(embedding.attributes or {}) == {
+        "gen_ai.request.model": "fake",
+        "ricky.speaker.speech_duration": pytest.approx(3 * FRAME_SECONDS),
+    }
+
+
+async def test_a_failed_encoding_submits_without_a_voiceprint_and_fails_its_span(
+    otel: RecordedTelemetry,
+) -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["go on"],
+        state=ConversationState.LISTENING,
+        speaker_encoder=FakeSpeakerEncoder(fails=True),
+    )
+
+    with capture_logs() as logs:
+        await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.interactions == Interactions(submitted=("go on",), keep_alives=2)
+    assert harness.conversation.voiceprints == [None]
+    assert harness.failures.reported == []
+    [embedding] = spans_named(otel, "speaker_embedding fake")
+    assert embedding.status.status_code is StatusCode.ERROR
+    assert embedding.status.description == "fake failure"
+    assert [log["event"] for log in logs if log["log_level"] == "warning"] == [
+        "no voiceprint for the utterance"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("state", "transcript", "wake_detector"),
+    [
+        pytest.param(
+            ConversationState.LISTENING, TranscriptionError("stt down"), None, id="stt-failed"
+        ),
+        pytest.param(ConversationState.LISTENING, "", None, id="nothing-heard"),
+        pytest.param(
+            ConversationState.IDLE,
+            "hey ricky",
+            FakeWakeDetector(heard_at={0}),
+            id="no-sentence-after-the-wake-word",
+        ),
+    ],
+)
+async def test_a_voiceprint_for_nothing_to_submit_is_cancelled(
+    state: ConversationState, transcript: str | Exception, wake_detector: WakeDetector | None
+) -> None:
+    encoder = FakeSpeakerEncoder(hold=asyncio.Event())
+    harness = build(
+        frames=[speech_frame()] * 3,
+        state=state,
+        stt=YieldingSpeechToText([transcript]),
+        wake_detector=wake_detector,
+        speaker_encoder=encoder,
+    )
+
+    await run_until(harness.voice, lambda: encoder.cancelled == 1)
+
+    assert harness.conversation.submissions == []
+
+
+async def test_a_command_after_a_wake_heard_mid_utterance_carries_its_voiceprint() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["hey ricky go"],
+        wake_detector=FakeWakeDetector(heard_at={0}),
+        speaker_encoder=FakeSpeakerEncoder(),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.interactions.submitted == ("go",)
+    [voiceprint] = harness.conversation.voiceprints
+    assert voiceprint is not None
+    assert np.array_equal(voiceprint, fake_voiceprint(3))

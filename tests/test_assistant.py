@@ -50,6 +50,7 @@ from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
 from ricky.tasks import BackgroundTasks
+from ricky.voice.speaker import SpeakerEncoder
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FakeAudioDevice,
@@ -58,12 +59,20 @@ from tests.fakes import (
     FakeMotionDevice,
     FakePageFetcher,
     FakeSearchEngine,
+    FakeSpeakerEncoder,
     FakeSpeechToText,
     FakeTextToSpeech,
     FakeVoiceActivityDetector,
     speech_frame,
 )
-from tests.helpers import TIMEZONE, build_config_store, stream, until, write_summarized_session
+from tests.helpers import (
+    TIMEZONE,
+    build_config_store,
+    build_speakers,
+    stream,
+    until,
+    write_summarized_session,
+)
 
 RUN_TIMEOUT = 0.2
 RECIPIENT = str(x25519.Identity.generate().to_public())
@@ -131,6 +140,7 @@ def build(
     transcripts: Sequence[str | Exception] = (),
     lines: Sequence[str] | None = None,
     tts: TtsConfig | None = None,
+    speaker_encoder: SpeakerEncoder | None = None,
 ) -> SpokenHarness:
     audio = FakeAudioDevice(frames)
     completion = FakeCompletion(turns)
@@ -140,6 +150,7 @@ def build(
     config_store = build_config_store(
         tts=tts if tts is not None else TtsConfig(emotion_tags=()), timezone=TIMEZONE.read()
     )
+    speakers = None if speaker_encoder is None else build_speakers()
     assistant = build_assistant(
         config_store=config_store,
         completion=completion,
@@ -155,9 +166,11 @@ def build(
             wake_detector=TranscriptWakeDetector(
                 stt, WakePhrases(["hey ricky"], min_remainder_len=2)
             ),
+            speaker_encoder=speaker_encoder,
         ),
         lines=None if lines is None else stream(lines),
         inbox=Inbox(TIMEZONE),
+        speakers=speakers,
         failures=FakeFailures(),
         now=lambda: NOW,
     )
@@ -193,6 +206,7 @@ def build_typed(
         voice_io=None,
         lines=stream(lines),
         inbox=Inbox(TIMEZONE),
+        speakers=None,
         failures=FakeFailures(),
         now=lambda: NOW,
     )
@@ -398,6 +412,52 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
         (system, Message(role="user", content=[Text(content="how are you")])),
     ]
     assert harness.tts.synthesized == ["hi there."]
+
+
+async def test_with_an_encoder_the_model_hears_who_speaks_and_gets_the_speaker_tool() -> None:
+    harness = build(
+        [[TextDelta(content="hi there.")]],
+        frames=[speech_frame()] * SPEECH_FRAMES,
+        transcripts=["hey ricky how are you"],
+        speaker_encoder=FakeSpeakerEncoder(),
+    )
+    speakers = await build_speakers().render()
+
+    await run(harness.assistant)
+
+    [request] = agent_requests(harness.completion)
+    assert request.messages == (
+        Message(
+            role="system",
+            content=[
+                Text(
+                    content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                    f"{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n{speakers}\n\n"
+                    f"{start_time_line('13:00')}"
+                )
+            ],
+        ),
+        Message(
+            role="user",
+            content=[
+                Text(content='<utterance id="u1" speaker="unknown-new">how are you</utterance>')
+            ],
+        ),
+    )
+    assert "recognize_speaker" in {tool.name for tool in request.tools}
+
+
+async def test_without_an_encoder_the_model_gets_no_speaker_tool() -> None:
+    harness = build(
+        [[TextDelta(content="hi there.")]],
+        frames=[speech_frame()] * SPEECH_FRAMES,
+        transcripts=["hey ricky how are you"],
+    )
+
+    await run(harness.assistant)
+
+    [request] = agent_requests(harness.completion)
+    assert "recognize_speaker" not in {tool.name for tool in request.tools}
 
 
 async def test_a_typed_line_reaches_the_model() -> None:
@@ -937,6 +997,7 @@ def build_scheduled(
         voice_io=None,
         lines=silent_lines(),
         inbox=Inbox(TIMEZONE, now=lambda: NOW),
+        speakers=None,
         failures=FakeFailures(),
         now=lambda: NOW,
     )

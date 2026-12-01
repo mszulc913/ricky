@@ -150,6 +150,10 @@ def system_notice(text: str, at: datetime) -> str:
     return f'<system-notice at="{at:%Y-%m-%d %H:%M}">{text}</system-notice>'
 
 
+def utterance(text: str, utterance_id: str, speaker: str) -> str:
+    return f'<utterance id="{utterance_id}" speaker="{speaker}">{text}</utterance>'
+
+
 class PromptSection(Protocol):
     async def render(self) -> str: ...
 

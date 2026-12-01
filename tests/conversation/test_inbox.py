@@ -4,6 +4,7 @@ from opentelemetry.trace import SpanContext
 
 from ricky.conversation.inbox import Delivery, Inbox, InputSource, TakenInputs
 from ricky.llm.types import IncomingMessage, Message, Text
+from ricky.speakers import SpeakerRecognition
 from ricky.tracing import InputKind
 from tests.helpers import TIMEZONE
 
@@ -180,3 +181,32 @@ def test_a_non_waking_notice_does_not_trigger_a_turn() -> None:
     inbox.add_notice("Speech output failed.", FAILURE)
 
     assert not inbox.has_turn_trigger
+
+
+def test_a_spoken_input_is_tagged_with_its_utterance_and_speaker() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_user_input(
+        "turn off", TURN_OFF, speaker_recognition=SpeakerRecognition("u1", "marcin", 0.8)
+    )
+    inbox.add_user_input("the lights", LIGHTS)
+    inbox.add_user_input(
+        "all of them", RESULT, speaker_recognition=SpeakerRecognition("u2", "unknown-1", None)
+    )
+
+    taken = inbox.take()
+
+    assert taken == TakenInputs(
+        IncomingMessage(
+            user_message(
+                '<utterance id="u1" speaker="marcin">turn off</utterance>\n'
+                "the lights\n"
+                '<utterance id="u2" speaker="unknown-1">all of them</utterance>'
+            ),
+            session_name="turn off\nthe lights\nall of them",
+        ),
+        [
+            InputSource(TURN_OFF, InputKind.USER),
+            InputSource(LIGHTS, InputKind.USER),
+            InputSource(RESULT, InputKind.USER),
+        ],
+    )

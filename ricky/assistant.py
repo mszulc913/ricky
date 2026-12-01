@@ -30,6 +30,7 @@ from ricky.llm.prompt import (
     EmotionTagsSection,
     LanguageSection,
     PersonaSection,
+    PromptSection,
     StartTimeSection,
     StaticSection,
 )
@@ -58,8 +59,10 @@ from ricky.schedule import (
     SystemJob,
     SystemScheduler,
 )
+from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
+from ricky.voice.speaker import SpeakerEncoder
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
@@ -74,6 +77,7 @@ class VoiceIO:
     tts: TextToSpeech
     vad: VAD
     wake_detector: WakeDetector
+    speaker_encoder: SpeakerEncoder | None
 
 
 class Service(Protocol):
@@ -112,6 +116,7 @@ def build_assistant(
     voice_io: VoiceIO | None,
     tasks: BackgroundTasks,
     inbox: Inbox,
+    speakers: Speakers | None,
     failures: Failures,
     lines: AsyncIterable[str] | None = None,
     system_jobs: Sequence[SystemJob] = (),
@@ -147,20 +152,23 @@ def build_assistant(
         else ()
     )
     store = JsonlSessionStore(storage.directory(CONVERSATIONS))
-    sections = [
-        StaticSection(SYSTEM_PROMPT),
-        LanguageSection(config_store.language),
-        EmotionTagsSection(emotion_tags),
-        PersonaSection(config.persona.path),
-        StaticSection(MEMORY_GUIDE),
-        memory,
-        notes,
-        topics,
-        jobs,
-        system_scheduler,
-        SessionHistory(store, config_store.timezone),
-        StartTimeSection(config_store.timezone, now),
-    ]
+
+    def prompt_sections(conversation_only: Sequence[PromptSection]) -> list[PromptSection]:
+        return [
+            StaticSection(SYSTEM_PROMPT),
+            LanguageSection(config_store.language),
+            EmotionTagsSection(emotion_tags),
+            PersonaSection(config.persona.path),
+            StaticSection(MEMORY_GUIDE),
+            memory,
+            notes,
+            topics,
+            jobs,
+            system_scheduler,
+            *conversation_only,
+            SessionHistory(store, config_store.timezone),
+            StartTimeSection(config_store.timezone, now),
+        ]
 
     def agent_tools(urls: UrlAllowlist) -> list[Tool]:
         return [
@@ -180,8 +188,13 @@ def build_assistant(
         ]
 
     urls = UrlAllowlist()
-    tools = [*agent_tools(urls), Sleep(), Wait()]
-    context = AgentContext(sections=sections, tools=tools, urls=urls, storage=store)
+    tools = [*agent_tools(urls), *(speakers.tools if speakers is not None else ()), Sleep(), Wait()]
+    context = AgentContext(
+        sections=prompt_sections([speakers] if speakers is not None else []),
+        tools=tools,
+        urls=urls,
+        storage=store,
+    )
     agent = Agent(completion, tools, config_store.llm)
     summarizer = SessionSummarizer(completion, store, tasks, tools=tools)
     summarizer.schedule_sweep()
@@ -193,12 +206,15 @@ def build_assistant(
         config=config_store.conversation,
         summarizer=summarizer,
         inbox=inbox,
+        speakers=speakers,
         failures=failures,
     )
 
     def background_context() -> AgentContext:
         urls = UrlAllowlist()
-        return AgentContext(sections, agent_tools(urls), urls=urls, storage=store, background=True)
+        return AgentContext(
+            prompt_sections([]), agent_tools(urls), urls=urls, storage=store, background=True
+        )
 
     background = BackgroundJobRunner(
         completion,
@@ -250,6 +266,7 @@ def _build_inputs(
                 motion,
                 conversation,
                 wake_detector=voice_io.wake_detector,
+                speaker_encoder=voice_io.speaker_encoder,
                 wake_phrases=WakePhrases.from_config(config_store.current.wake),
                 config=config_store.stt,
                 failures=failures,

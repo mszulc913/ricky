@@ -748,6 +748,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "backup.schedule",
         "backup.keep",
         "backup.recordings",
+        "backup.speakers",
     ]
 
 

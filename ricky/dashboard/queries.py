@@ -16,6 +16,7 @@ _IDLE_GAP_NS = 15 * 60 * 1_000_000_000
 _STAGES = (
     "turn",
     "speech_to_text",
+    "speaker_embedding",
     "chat",
     "text_to_speech",
     "execute_tool",
@@ -24,6 +25,7 @@ _STAGES = (
 
 _TIMELINE_PRIORITY = {
     "speech_to_text": 1,
+    "speaker_embedding": 0,
     "chat": 2,
     "execute_tool": 3,
     "text_to_speech": 4,
@@ -435,6 +437,9 @@ def _timeline(
         add(waits, tracing.SPEECH_TO_TEXT, previous_end_ns, span.start_ns)
         add(spans, tracing.SPEECH_TO_TEXT, span.start_ns, span_end_ns)
         previous_end_ns = max(previous_end_ns, span_end_ns)
+    for span in _stage_spans(turn_spans, tracing.SPEAKER_EMBEDDING):
+        if span.end_ns is not None:
+            add(spans, tracing.SPEAKER_EMBEDDING, span.start_ns, span.end_ns)
     for span in _stage_spans(turn_spans, tracing.CHAT):
         span_end_ns = span.end_ns
         if span_end_ns is None:
@@ -507,6 +512,7 @@ def _stage(name: str) -> str | None:
         case (
             tracing.TURN
             | tracing.SPEECH_TO_TEXT
+            | tracing.SPEAKER_EMBEDDING
             | tracing.CHAT
             | tracing.TEXT_TO_SPEECH
             | tracing.EXECUTE_TOOL
