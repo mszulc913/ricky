@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -6,8 +7,9 @@ from tempfile import TemporaryDirectory
 
 from ricky.backup.archive import BackupError, backup_name, backup_sources, write_backup
 from ricky.backup.rclone import Rclone
-from ricky.config import Config, ConfigStore
+from ricky.config import Config, ConfigStore, speakers_path
 from ricky.logging import get_logger
+from ricky.speakers import copy_profiles
 
 logger = get_logger()
 
@@ -29,7 +31,12 @@ def back_up(config: Config, now: datetime) -> None:
     uploaded = 0
     with TemporaryDirectory() as directory:
         backup = Path(directory) / name
-        write_backup(backup_sources(config), backup_config.recipients, backup)
+        sources = backup_sources(config)
+        if backup_config.speakers and speakers_path().exists():
+            profiles = Path(directory) / "speakers.db"
+            _copy_profiles(profiles)
+            sources["speakers.db"] = profiles
+        write_backup(sources, backup_config.recipients, backup)
         size = backup.stat().st_size
         for destination in backup_config.destinations:
             try:
@@ -76,6 +83,13 @@ class BackupJob:
 
     async def run(self) -> None:
         await asyncio.to_thread(back_up, self._config_store.current, self._now())
+
+
+def _copy_profiles(destination: Path) -> None:
+    try:
+        copy_profiles(speakers_path(), destination)
+    except sqlite3.Error as e:
+        raise BackupError(f"could not copy the voice profiles: {e}") from None
 
 
 def _prune(rclone: Rclone, destination: str, keep: int) -> None:

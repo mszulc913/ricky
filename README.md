@@ -57,6 +57,7 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 - [Wake word](docs/wake-word.md): choose how ricky hears "hey ricky", or train another phrase.
 - [Text to speech](docs/text-to-speech.md): choose a provider and a voice.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
+- [Speakers](docs/speakers.md): how ricky learns who speaks, and what it keeps about voices.
 - [Backups](docs/backups.md): back up ricky's memory and conversations, encrypted, and restore them.
 
 ## What ricky keeps and sends
@@ -68,11 +69,12 @@ ricky keeps these files on the machine that runs it. The paths are the defaults 
 | `~/.local/share/ricky/sessions` | The transcript of each conversation | Always |
 | `~/.local/share/ricky/memory` | What ricky remembers, and its scheduled jobs | Until ricky or you delete it |
 | `~/.local/share/ricky/recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
+| `~/.local/share/ricky/speakers.db` | [Voiceprints](docs/speakers.md) of the people that ricky knows and of the voices that it heard. A voiceprint is a vector of 192 numbers, not audio | Unknown voices 30 days, the rest until a new speaker model |
 | `~/.local/share/ricky/telemetry.db` | Spans for the dashboard | 14 days |
 | `~/.local/state/ricky/logs` | Logs | The last 4 MB |
 | `~/.local/state/ricky/job-history.jsonl` | When each reminder and background job ran, and its result | 90 days |
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
-| `~/.cache/ricky` | Voice activity, wake word and Piper models, downloaded at first start | Always |
+| `~/.cache/ricky` | Voice activity, wake word, speaker and Piper models, downloaded at first start | Always |
 
 ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `web.search_provider` and `web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
 

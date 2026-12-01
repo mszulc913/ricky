@@ -883,6 +883,7 @@ function doaDial(direction, fresh) {
 
 const timelineLabels = {
   speech_to_text: "Speech-to-text",
+  speaker_embedding: "Voiceprint",
   chat: "LLM",
   execute_tool: "Tools",
   text_to_speech: "Text-to-speech",
@@ -890,6 +891,7 @@ const timelineLabels = {
 
 const timelineColors = {
   speech_to_text: "#83a598",
+  speaker_embedding: "#fe8019",
   chat: "#fabd2f",
   execute_tool: "#a89984",
   text_to_speech: "#d3869b",
@@ -899,7 +901,7 @@ function timelineMarkup(timeline) {
   const total = timeline?.total || 0;
   const spans = timeline?.spans || [];
   const waits = timeline?.waits || [];
-  const rows = ["speech_to_text", "chat", "execute_tool", "text_to_speech"]
+  const rows = ["speech_to_text", "speaker_embedding", "chat", "execute_tool", "text_to_speech"]
     .map((stage) => {
       const lane = {
         key: stage,

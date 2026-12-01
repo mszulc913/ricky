@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import override
 
+import numpy as np
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
@@ -40,20 +41,25 @@ from ricky.llm.types import (
 )
 from ricky.llm.urls import UrlAllowlist
 from ricky.robot import Activity
+from ricky.speakers import Speakers
 from tests.fakes import FakeCompletion, FakeFailures, FakeMotionDevice
 from tests.helpers import (
     TIMEZONE,
     RecordedTelemetry,
     build_config_store,
+    build_speakers,
     llm_config,
     logged_errors,
     spans_named,
+    teach_voice,
     until,
 )
 
 TIMEOUT = 0.05
 NOW = datetime(2026, 11, 5, 14, 2, tzinfo=UTC)
 WAKE_UP = "Reminder job 1 was due at 2026-11-05 15:00: Wake the human up."
+VOICE = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+OTHER_VOICE = np.array([0.0, 1.0, 0.0], dtype=np.float32)
 
 
 RECORDED_INPUT = Message(role="user", content=[Text(content="recorded")])
@@ -264,6 +270,7 @@ def build(
     max_turn_duration: float = 100 * TIMEOUT,
     stop_after: int | None = None,
     context: AgentContext | None = None,
+    speakers: Speakers | None = None,
 ) -> Harness:
     if context is None:
         context = AgentContext(sections=(), urls=UrlAllowlist())
@@ -286,6 +293,7 @@ def build(
         config=config_store.conversation,
         summarizer=summarizer,
         inbox=inbox,
+        speakers=speakers,
         failures=failures,
     )
     return Harness(
@@ -862,6 +870,7 @@ async def test_closing_mid_turn_saves_the_turn_before_the_session_closes(
         config=build_config_store().conversation,
         summarizer=summarizer,
         inbox=Inbox(TIMEZONE),
+        speakers=None,
         failures=FakeFailures(),
     )
     conversation.submit("will it rain?")
@@ -982,6 +991,7 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
         ).conversation,
         summarizer=summarizer,
         inbox=Inbox(TIMEZONE),
+        speakers=None,
         failures=FakeFailures(),
     )
 
@@ -1038,6 +1048,7 @@ async def test_an_interrupted_turn_keeps_what_the_user_heard(
         config=build_config_store().conversation,
         summarizer=RecordingSummarizer(),
         inbox=Inbox(TIMEZONE),
+        speakers=None,
         failures=FakeFailures(),
     )
 
@@ -1068,6 +1079,7 @@ async def test_an_interrupted_answer_still_being_spoken_keeps_what_the_user_hear
         config=build_config_store().conversation,
         summarizer=RecordingSummarizer(),
         inbox=Inbox(TIMEZONE),
+        speakers=None,
         failures=FakeFailures(),
     )
 
@@ -1375,6 +1387,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
         config=build_config_store().conversation,
         summarizer=RecordingSummarizer(),
         inbox=Inbox(TIMEZONE),
+        speakers=None,
         failures=FakeFailures(),
     )
 
@@ -1468,5 +1481,67 @@ async def test_a_notice_left_outside_any_span_is_not_linked(otel: RecordedTeleme
     [submitted] = spans_named(otel, "input")
     [turn] = spans_named(otel, "turn")
     assert linked_inputs(turn) == [(submitted.context, "user")]
+
+    await harness.conversation.aclose()
+
+
+async def test_a_known_voice_is_tagged_and_its_input_records_the_speaker_and_score(
+    otel: RecordedTelemetry,
+) -> None:
+    speakers = build_speakers()
+    teach_voice(speakers, "Marcin", VOICE)
+    harness = build(speakers=speakers)
+
+    harness.conversation.submit("hello", voiceprint=VOICE)
+    await harness.conversation.wait_until_responded()
+
+    [submitted] = spans_named(otel, "input")
+    assert dict(submitted.attributes or {}) == {
+        "ricky.speaker.id": "marcin",
+        "ricky.speaker.best_score": pytest.approx(1.0),
+    }
+    assert harness.agent.texts == ['<utterance id="u1" speaker="marcin">hello</utterance>']
+
+    await harness.conversation.aclose()
+
+
+async def test_a_new_voice_is_unknown_and_its_input_has_no_score(otel: RecordedTelemetry) -> None:
+    harness = build(speakers=build_speakers())
+
+    harness.conversation.submit("hello", voiceprint=VOICE)
+    await harness.conversation.wait_until_responded()
+
+    [submitted] = spans_named(otel, "input")
+    assert dict(submitted.attributes or {}) == {"ricky.speaker.id": "unknown-new"}
+    assert harness.agent.texts == ['<utterance id="u1" speaker="unknown-new">hello</utterance>']
+
+    await harness.conversation.aclose()
+
+
+async def test_a_new_session_counts_utterances_from_one_again() -> None:
+    harness = build(turns=[[EndSession()], []], speakers=build_speakers())
+    harness.conversation.submit("go to sleep", voiceprint=VOICE)
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+
+    harness.conversation.submit("hello again", voiceprint=OTHER_VOICE)
+    await harness.conversation.wait_until_responded()
+
+    assert harness.agent.texts == [
+        '<utterance id="u1" speaker="unknown-new">go to sleep</utterance>',
+        '<utterance id="u1" speaker="unknown-new">hello again</utterance>',
+    ]
+
+    await harness.conversation.aclose()
+
+
+async def test_without_speakers_a_voiceprint_gives_no_tag(otel: RecordedTelemetry) -> None:
+    harness = build()
+
+    harness.conversation.submit("hello", voiceprint=VOICE)
+    await harness.conversation.wait_until_responded()
+
+    [submitted] = spans_named(otel, "input")
+    assert dict(submitted.attributes or {}) == {}
+    assert harness.agent.texts == ["hello"]
 
     await harness.conversation.aclose()

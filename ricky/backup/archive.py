@@ -12,7 +12,7 @@ from ricky.config import Config, settings_path
 
 BACKUP_SUFFIX = ".tar.gz.age"
 BACKUP_GLOB = f"ricky-*{BACKUP_SUFFIX}"
-DATA_ITEMS = frozenset({"sessions", "memory", "recordings"})
+DATA_ITEMS = frozenset({"sessions", "memory", "recordings", "speakers.db"})
 SETTINGS_ITEMS = frozenset({"settings.json", "RICKY.md"})
 
 

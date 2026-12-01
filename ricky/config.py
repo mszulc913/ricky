@@ -543,6 +543,16 @@ class MemoryConfig(_Model):
     )
 
 
+class SpeakersConfig(_Model):
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "Recognize who speaks each utterance from its voiceprint, a vector that a model "
+            "on the robot computes from the speech."
+        ),
+    )
+
+
 class WakeConfig(_Model):
     engine: Literal["transcript", "openwakeword", "openwakeword+transcript"] = Field(
         default="openwakeword+transcript",
@@ -636,6 +646,13 @@ class BackupConfig(_Model):
     recordings: Annotated[bool, ModelVisible()] = Field(
         default=False,
         description="Put the recordings in the backup. They can make it about 100 MB larger.",
+    )
+    speakers: Annotated[bool, ModelVisible()] = Field(
+        default=True,
+        description=(
+            "Put the voice profiles in the backup: the voiceprints of the people that ricky "
+            "knows by voice. The voiceprints of the other utterances stay on the robot."
+        ),
     )
     rclone_config: Annotated[Path, Detected()] = Field(
         default_factory=_rclone_config_path,
@@ -793,6 +810,9 @@ class Config(_Model):
         default_factory=MemoryConfig, description="Memory the assistant keeps across conversations."
     )
     wake: WakeConfig = Field(default_factory=WakeConfig, description="Wake word detection.")
+    speakers: SpeakersConfig = Field(
+        default_factory=SpeakersConfig, description="Speaker recognition."
+    )
     backup: BackupConfig = Field(
         default_factory=BackupConfig, description="Encrypted backups of what ricky keeps."
     )
@@ -918,6 +938,10 @@ def job_history_path() -> Path:
 
 def telemetry_path() -> Path:
     return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "telemetry.db"
+
+
+def speakers_path() -> Path:
+    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "speakers.db"
 
 
 def dashboard_dir() -> Path:
