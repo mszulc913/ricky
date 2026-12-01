@@ -6,6 +6,18 @@ A home buddy living on a [Reachy Mini](https://pollen-robotics.com/reachy-mini/)
 
 > Work in progress.
 
+## What ricky does
+
+Say "hey ricky", and ricky wakes. A wake word model on the robot listens while ricky sleeps. The robot's microphones find the direction of your voice, and ricky turns toward you.
+
+A voice activity model on the robot finds the end of each sentence. A speech-to-text model on OpenRouter writes down the sentence. ricky also knows who spoke it, from a voice that it [learned](docs/speakers.md). The chat model answers, and a text-to-speech voice speaks the answer. Speak while ricky answers to interrupt it.
+
+> **Anna:** Hey ricky, remind me to take the pizza out in ten minutes.
+>
+> **ricky:** OK Anna, I will tell you at 18:40.
+
+ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
+
 ## Setup
 
 Install the dependencies:
@@ -26,8 +38,6 @@ Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/
 ```
 
 Run `ricky config` to see all settings. You can also override some with environment variables, such as `RICKY_API_KEY`.
-
-You can ask ricky to change some settings, such as `language` ("speak Polish"). ricky saves them to `settings.json`.
 
 ## Running on the robot
 
