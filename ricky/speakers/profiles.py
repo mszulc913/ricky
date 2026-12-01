@@ -15,9 +15,7 @@ class ProfileMatch:
 class Profiles:
     def __init__(self, voiceprints: Mapping[str, Sequence[Voiceprint]]) -> None:
         self._means = {
-            speaker_id: _unit_mean(vectors)
-            for speaker_id, vectors in voiceprints.items()
-            if vectors
+            speaker_id: unit_mean(vectors) for speaker_id, vectors in voiceprints.items() if vectors
         }
 
     def best_match(self, voiceprint: Voiceprint) -> ProfileMatch | None:
@@ -31,6 +29,6 @@ class Profiles:
         return None if mean is None else float(mean @ voiceprint)
 
 
-def _unit_mean(voiceprints: Sequence[Voiceprint]) -> Voiceprint:
+def unit_mean(voiceprints: Sequence[Voiceprint]) -> Voiceprint:
     mean = np.mean(voiceprints, axis=0)
     return mean / np.linalg.norm(mean)

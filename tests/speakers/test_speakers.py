@@ -12,6 +12,7 @@ from ricky.speakers import (
     AnswerResult,
     Outcome,
     PooledUtterance,
+    Review,
     Speaker,
     SpeakerError,
     SpeakerRecognition,
@@ -267,7 +268,7 @@ def test_a_known_voice_with_its_own_name_changes_nothing() -> None:
     answered = speakers.answer("u1", "Marcin")
 
     assert answered == AnswerResult(Outcome.UNCHANGED, MARCIN, "Marcin", [])
-    assert profile_sizes(store) == {"marcin": 3}
+    assert profile_sizes(store) == {"marcin": 4}
     assert store.pool() == []
 
 
@@ -305,6 +306,60 @@ def test_a_correction_of_a_voice_matched_only_by_score_keeps_the_profile() -> No
     ]
 
 
+@pytest.mark.parametrize(
+    ("voiceprint", "sizes"),
+    [
+        (MARCIN_VOICE, [4, 5, 6, 6, 7]),
+        (direction(1, 1, 0), [3, 3, 3, 3, 3]),
+    ],
+)
+def test_a_close_match_teaches_the_profile_up_to_three_times_in_a_conversation(
+    voiceprint: Voiceprint, sizes: list[int]
+) -> None:
+    store = open_store()
+    speakers = Speakers(store, SPEAKER_MODEL)
+    teach_voice(speakers, "Marcin", MARCIN_VOICE)
+
+    grown = []
+    for _ in range(4):
+        hear(speakers, voiceprint)
+        grown.append(profile_sizes(store)["marcin"])
+    speakers.end_session()
+    hear(speakers, voiceprint)
+    grown.append(profile_sizes(store)["marcin"])
+
+    assert grown == sizes
+
+
+def test_a_correction_takes_a_learned_voice_out_of_the_profile() -> None:
+    store = open_store()
+    speakers = Speakers(store, SPEAKER_MODEL)
+    teach_voice(speakers, "Marcin", MARCIN_VOICE)
+    hear(speakers, MARCIN_VOICE)
+
+    corrected = speakers.answer("u1", "Anna")
+
+    assert corrected == AnswerResult(Outcome.SAVED, None, "Anna", [], corrected=True)
+    assert profile_sizes(store) == {"marcin": 3}
+    assert [(item.key, item.answer is not None) for item in store.pool()] == [
+        (store.utterances()[-1].key, True)
+    ]
+
+
+def test_a_failed_learning_keeps_the_name_and_logs_it() -> None:
+    store = MoveFailingStore(speakers_path(), model=SPEAKER_MODEL.name)
+    speakers = Speakers(store, SPEAKER_MODEL)
+    teach_voice(speakers, "Marcin", MARCIN_VOICE)
+    store.failing = True
+
+    with capture_logs() as logs:
+        heard = hear(speakers, MARCIN_VOICE)
+
+    assert heard == ["marcin"]
+    assert logged_errors(logs) == ["could not learn the voice"]
+    assert profile_sizes(store) == {"marcin": 3}
+
+
 def test_a_voice_pushed_out_of_the_pool_cannot_be_answered() -> None:
     speakers = Speakers(open_store(), SPEAKER_MODEL, now=Clock(step=1))
     hear(speakers, GUEST_VOICE)
@@ -337,21 +392,48 @@ def test_given_names_survive_a_restart() -> None:
     assert heard == ["anna"]
 
 
-def test_an_utterance_is_saved_with_the_speaker_it_got() -> None:
+def test_an_utterance_is_saved_with_the_speaker_and_the_score_it_got() -> None:
     store = open_store()
     speakers = Speakers(store, SPEAKER_MODEL, now=Clock(step=1))
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
 
-    hear(speakers, MARCIN_VOICE)
-    hear(speakers, GUEST_VOICE)
+    known = speakers.recognize(MARCIN_VOICE, transcript="hello", trace_id="trace")
+    guest = speakers.recognize(GUEST_VOICE, transcript="hello", trace_id="trace")
 
-    assert [(item.speaker, item.pooled) for item in store.utterances()] == [
-        ("marcin", False),
-        ("marcin", False),
-        ("marcin", False),
-        ("marcin", False),
-        ("unknown-new", True),
+    assert [(item.speaker, item.pooled, item.score) for item in store.utterances()] == [
+        ("unknown-new", False, None),
+        ("unknown-new", False, None),
+        ("unknown-1", False, None),
+        ("marcin", False, known.best_score),
+        ("unknown-new", True, guest.best_score),
     ]
+
+
+def test_an_answer_is_saved_with_the_name_of_the_known_speaker() -> None:
+    store = open_store()
+    speakers = Speakers(store, SPEAKER_MODEL)
+    teach_voice(speakers, "Marcin", MARCIN_VOICE)
+    hear(speakers, MARCIN_VOICE)
+
+    speakers.answer("u1", "marcin")
+
+    taught_first, taught_second, _, answered = store.utterances()
+    assert store.reviews() == {
+        taught_first.key: Review("Marcin", None),
+        taught_second.key: Review("Marcin", None),
+        answered.key: Review("Marcin", None),
+    }
+
+
+def test_a_profile_forgotten_by_another_connection_is_no_longer_matched() -> None:
+    speakers = Speakers(open_store(), SPEAKER_MODEL)
+    teach_voice(speakers, "Marcin", MARCIN_VOICE)
+    before = hear(speakers, MARCIN_VOICE)
+
+    open_store().forget("marcin")
+    after = hear(speakers, MARCIN_VOICE)
+
+    assert (before, after) == (["marcin"], ["unknown-new"])
 
 
 @pytest.mark.parametrize("answer", ["anna-maria", "Anna Maria", "ANNA MARIA"])
@@ -419,6 +501,7 @@ def test_a_broken_store_still_recognizes_the_voice_and_logs_the_error() -> None:
 
     assert heard == SpeakerRecognition("u1", "unknown-new", None)
     assert logged_errors(logs) == [
+        "could not read the version of the voice store",
         "could not read the voice profiles",
         "could not read the voice pool",
         "could not save the utterance",

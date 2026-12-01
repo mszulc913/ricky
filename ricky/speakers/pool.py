@@ -64,6 +64,9 @@ class VoicePool:
             self._next_number += 1
         return group
 
+    def groups(self) -> list[Group]:
+        return [group for group in self._rows if group is not None]
+
     def group_of(self, key: str) -> Group | None:
         return self._group_of.get(key)
 

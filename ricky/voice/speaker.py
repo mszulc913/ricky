@@ -38,6 +38,7 @@ class SpeakerModel:
     match_threshold: float
     join_threshold: float
     cluster_threshold: float
+    learn_threshold: float
 
 
 TITANET_SMALL = SpeakerModel(
@@ -49,6 +50,7 @@ TITANET_SMALL = SpeakerModel(
     match_threshold=0.40,
     join_threshold=0.35,
     cluster_threshold=0.30,
+    learn_threshold=0.60,
 )
 
 

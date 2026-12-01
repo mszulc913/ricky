@@ -7,15 +7,24 @@ from pathlib import Path
 import numpy as np
 
 from ricky.speakers.pool import Answer, PooledUtterance
-from ricky.speakers.session import NEW_VOICE
 from ricky.voice.speaker import Voiceprint
 
 PROFILE_LIMIT = 50
 UTTERANCE_LIMIT = 1000
 POOL_LIMIT = 1000
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 _TABLES = ("speakers", "voiceprints", "utterances", "answers")
+_UPGRADES = {
+    "2": (
+        "3",
+        (
+            "ALTER TABLE utterances ADD COLUMN score REAL",
+            "ALTER TABLE utterances ADD COLUMN answered_name TEXT",
+            "ALTER TABLE utterances ADD COLUMN checked TEXT",
+        ),
+    ),
+}
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS speakers (id TEXT PRIMARY KEY, name TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS voiceprints (
@@ -33,13 +42,19 @@ _SCHEMA = (
   speaker TEXT NOT NULL,
   vector BLOB NOT NULL,
   pooled INTEGER NOT NULL,
-  answer INTEGER
+  score REAL,
+  answer INTEGER,
+  answered_name TEXT,
+  checked TEXT
 )""",
     "CREATE TABLE IF NOT EXISTS answers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS utterances_at ON utterances (pooled, at_ns)",
     "CREATE INDEX IF NOT EXISTS voiceprints_speaker_at ON voiceprints (speaker_id, at_ns)",
     "CREATE INDEX IF NOT EXISTS voiceprints_batch ON voiceprints (batch)",
 )
+
+
+class ForeignVoiceStoreError(Exception): ...
 
 
 @dataclass(frozen=True)
@@ -57,6 +72,13 @@ class HeardUtterance:
     speaker: str
     voiceprint: Voiceprint
     pooled: bool
+    score: float | None = None
+
+
+@dataclass(frozen=True)
+class Review:
+    answered_name: str | None
+    checked: str | None
 
 
 @dataclass(frozen=True)
@@ -74,9 +96,10 @@ class Placement:
 
 
 class VoiceStore:
-    def __init__(self, path: Path, *, model: str) -> None:
+    def __init__(self, path: Path, *, model: str, owner: bool = True) -> None:
         self._path = path
         self._model = model
+        self._owner = owner
         self._connection: sqlite3.Connection | None = None
 
     def speakers(self) -> list[Speaker]:
@@ -105,15 +128,22 @@ class VoiceStore:
 
     def utterances(self) -> list[HeardUtterance]:
         rows = self._open().execute(
-            "SELECT key, trace_id, at_ns, transcript, speaker, vector, pooled FROM utterances "
-            "ORDER BY at_ns"
+            "SELECT key, trace_id, at_ns, transcript, speaker, vector, pooled, score "
+            "FROM utterances ORDER BY at_ns"
         )
         return [
             HeardUtterance(
-                key, trace_id, at_ns, transcript, speaker, _voiceprint(vector), bool(pooled)
+                key, trace_id, at_ns, transcript, speaker, _voiceprint(vector), bool(pooled), score
             )
-            for key, trace_id, at_ns, transcript, speaker, vector, pooled in rows
+            for key, trace_id, at_ns, transcript, speaker, vector, pooled, score in rows
         ]
+
+    def reviews(self) -> dict[str, Review]:
+        rows = self._open().execute(
+            "SELECT key, answered_name, checked FROM utterances "
+            "WHERE answered_name IS NOT NULL OR checked IS NOT NULL"
+        )
+        return {key: Review(answered_name, checked) for key, answered_name, checked in rows}
 
     def pool(self) -> list[PooledUtterance]:
         rows = self._open().execute(
@@ -136,8 +166,8 @@ class VoiceStore:
         with connection:
             connection.execute(
                 "INSERT OR REPLACE INTO utterances "
-                "(key, trace_id, at_ns, transcript, speaker, vector, pooled) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(key, trace_id, at_ns, transcript, speaker, vector, pooled, score) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     utterance.key,
                     utterance.trace_id,
@@ -146,6 +176,7 @@ class VoiceStore:
                     utterance.speaker,
                     _blob(utterance.voiceprint),
                     int(utterance.pooled),
+                    utterance.score,
                 ),
             )
             connection.execute(
@@ -167,6 +198,16 @@ class VoiceStore:
             connection.execute("UPDATE utterances SET answer = ? WHERE key = ?", (answer.id, key))
         return answer
 
+    def save_answered_name(self, key: str, name: str) -> None:
+        connection = self._open()
+        with connection:
+            connection.execute("UPDATE utterances SET answered_name = ? WHERE key = ?", (name, key))
+
+    def save_check(self, key: str, speaker_id: str) -> None:
+        connection = self._open()
+        with connection:
+            connection.execute("UPDATE utterances SET checked = ? WHERE key = ?", (speaker_id, key))
+
     def clear_answers(self, keys: Collection[str]) -> None:
         connection = self._open()
         with connection:
@@ -177,9 +218,7 @@ class VoiceStore:
     def return_to_pool(self, key: str) -> None:
         connection = self._open()
         with connection:
-            connection.execute(
-                "UPDATE utterances SET pooled = 1, speaker = ? WHERE key = ?", (NEW_VOICE, key)
-            )
+            connection.execute("UPDATE utterances SET pooled = 1 WHERE key = ?", (key,))
 
     def move(self, speaker: Speaker, utterances: Sequence[PooledUtterance]) -> None:
         connection = self._open()
@@ -200,8 +239,8 @@ class VoiceStore:
                 ],
             )
             connection.executemany(
-                "UPDATE utterances SET speaker = ?, pooled = 0, answer = NULL WHERE key = ?",
-                [(speaker.id, utterance.key) for utterance in utterances],
+                "UPDATE utterances SET pooled = 0, answer = NULL WHERE key = ?",
+                [(utterance.key,) for utterance in utterances],
             )
             connection.execute(
                 "DELETE FROM voiceprints WHERE speaker_id = ? AND key NOT IN "
@@ -221,13 +260,28 @@ class VoiceStore:
             ).fetchall()
             connection.execute("DELETE FROM voiceprints WHERE batch = ?", (batch,))
             connection.executemany(
-                "UPDATE utterances SET speaker = ?, pooled = 1, answer = NULL WHERE key = ?",
-                [(NEW_VOICE, key) for key, _, _ in rows],
+                "UPDATE utterances SET pooled = 1, answer = NULL WHERE key = ?",
+                [(key,) for key, _, _ in rows],
             )
             connection.execute(
                 "DELETE FROM speakers WHERE id NOT IN (SELECT speaker_id FROM voiceprints)"
             )
         return [PooledUtterance(key, at_ns, _voiceprint(vector)) for key, at_ns, vector in rows]
+
+    def rename(self, speaker_id: str, name: str) -> None:
+        connection = self._open()
+        with connection:
+            connection.execute("UPDATE speakers SET name = ? WHERE id = ?", (name, speaker_id))
+
+    def forget(self, speaker_id: str) -> None:
+        connection = self._open()
+        with connection:
+            connection.execute("DELETE FROM voiceprints WHERE speaker_id = ?", (speaker_id,))
+            connection.execute("DELETE FROM speakers WHERE id = ?", (speaker_id,))
+
+    def data_version(self) -> int:
+        (version,) = self._open().execute("PRAGMA data_version").fetchone()
+        return version
 
     def close(self) -> None:
         if self._connection is not None:
@@ -242,19 +296,34 @@ class VoiceStore:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("PRAGMA busy_timeout=5000")
-        with connection:
-            _create_meta(connection)
-            if _meta(connection) != {"model": self._model, "schema": SCHEMA_VERSION}:
-                _drop_tables(connection)
-                connection.execute("DELETE FROM meta")
-                connection.executemany(
-                    "INSERT INTO meta (key, value) VALUES (?, ?)",
-                    [("model", self._model), ("schema", SCHEMA_VERSION)],
-                )
-            for statement in _SCHEMA:
-                connection.execute(statement)
+        try:
+            with connection:
+                self._prepare(connection)
+        except BaseException:
+            connection.close()
+            raise
         self._connection = connection
         return connection
+
+    def _prepare(self, connection: sqlite3.Connection) -> None:
+        _create_meta(connection)
+        meta = _meta(connection)
+        if meta.get("model") == self._model and _upgradable(meta.get("schema")):
+            _upgrade(connection, meta["schema"])
+        elif self._owner:
+            _drop_tables(connection)
+            connection.execute("DELETE FROM meta")
+            connection.executemany(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                [("model", self._model), ("schema", SCHEMA_VERSION)],
+            )
+        else:
+            raise ForeignVoiceStoreError(
+                f"the voice store has model {meta.get('model')} and schema "
+                f"{meta.get('schema')}; ricky opens it first"
+            )
+        for statement in _SCHEMA:
+            connection.execute(statement)
 
 
 def copy_profiles(source: Path, destination: Path) -> None:
@@ -266,7 +335,7 @@ def copy_profiles(source: Path, destination: Path) -> None:
         copy.execute("PRAGMA journal_mode=DELETE")
         with copy:
             _create_meta(copy)
-            if _meta(copy).get("schema") == SCHEMA_VERSION:
+            if _upgradable(_meta(copy).get("schema")):
                 copy.execute("DELETE FROM utterances")
                 copy.execute("DELETE FROM answers")
             else:
@@ -282,6 +351,19 @@ def _create_meta(connection: sqlite3.Connection) -> None:
 
 def _meta(connection: sqlite3.Connection) -> dict[str, str]:
     return dict(connection.execute("SELECT key, value FROM meta").fetchall())
+
+
+def _upgradable(schema: str | None) -> bool:
+    return schema == SCHEMA_VERSION or schema in _UPGRADES
+
+
+def _upgrade(connection: sqlite3.Connection, schema: str) -> None:
+    current = schema
+    while current in _UPGRADES:
+        current, statements = _UPGRADES[current]
+        for statement in statements:
+            connection.execute(statement)
+    connection.execute("UPDATE meta SET value = ? WHERE key = 'schema'", (current,))
 
 
 def _drop_tables(connection: sqlite3.Connection) -> None:

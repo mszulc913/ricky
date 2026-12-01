@@ -2,6 +2,7 @@ import json
 import re
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -29,6 +30,7 @@ from ricky.voice.speaker import SpeakerModel, Voiceprint
 
 GROUP_SIZE = 3
 ANSWERS_TO_NAME = 2
+LEARNED_PER_CONVERSATION = 3
 
 logger = get_logger()
 
@@ -66,13 +68,16 @@ class Speakers:
         self._model = model
         self._now = now
         self._utterances: dict[str, SessionUtterance] = {}
+        self._learned: Counter[str] = Counter()
         self._profiles: Profiles | None = None
         self._pool: VoicePool | None = None
+        self._data_version: int | None = None
         self.tools = (RecognizeSpeaker(self),)
 
     def recognize(
         self, voiceprint: Voiceprint, *, transcript: str, trace_id: str
     ) -> SpeakerRecognition:
+        self._drop_stale_caches()
         key = uuid4().hex
         at_ns = self._now()
         match = self._current_profiles().best_match(voiceprint)
@@ -82,21 +87,26 @@ class Speakers:
             if match is not None and match.score >= self._model.match_threshold
             else None
         )
+        teaches = match is not None and match.score >= self._model.learn_threshold
         utterance_id = f"u{len(self._utterances) + 1}"
         utterance = SessionUtterance(utterance_id, key, at_ns, voiceprint, matched)
         self._utterances[utterance.id] = utterance
         if matched is not None:
-            self._save_utterance(utterance, transcript, trace_id, matched, pooled=False)
+            self._save_utterance(utterance, transcript, trace_id, matched, best_score, pooled=False)
+            if teaches:
+                self._learn(utterance, matched)
             return SpeakerRecognition(utterance.id, matched, best_score)
         try:
             pool = self._current_pool()
         except sqlite3.Error:
             logger.exception("could not read the voice pool")
-            self._save_utterance(utterance, transcript, trace_id, NEW_VOICE, pooled=True)
+            self._save_utterance(
+                utterance, transcript, trace_id, NEW_VOICE, best_score, pooled=True
+            )
             return SpeakerRecognition(utterance.id, NEW_VOICE, best_score)
         group = pool.add(PooledUtterance(key, at_ns, voiceprint))
         speaker = _group_name(group)
-        self._save_utterance(utterance, transcript, trace_id, speaker, pooled=True)
+        self._save_utterance(utterance, transcript, trace_id, speaker, best_score, pooled=True)
         try:
             named = self._name_group(pool, group)
         except sqlite3.Error:
@@ -108,6 +118,7 @@ class Speakers:
 
     def end_session(self) -> None:
         self._utterances = {}
+        self._learned = Counter()
 
     def answer(self, utterance_id: str, name: str) -> AnswerResult:
         given = name.strip()
@@ -120,6 +131,7 @@ class Speakers:
         utterance = self._utterances.get(utterance_id)
         if utterance is None:
             raise SpeakerError(f"{utterance_id} is not an utterance of this conversation")
+        self._drop_stale_caches()
         try:
             return self._answer(self._current_pool(), utterance, given)
         except sqlite3.Error as error:
@@ -161,6 +173,7 @@ class Speakers:
     def _answer(self, pool: VoicePool, utterance: SessionUtterance, name: str) -> AnswerResult:
         target = _speaker_named(self._store.speakers(), name)
         given = name if target is None else target.name
+        self._store.save_answered_name(utterance.key, given)
         placement = self._store.placement(utterance.key)
         corrected = False
         if placement is not None:
@@ -230,9 +243,24 @@ class Speakers:
         if len(answers) < ANSWERS_TO_NAME:
             return None
         name = max(answers, key=lambda answer: answer.id).name
-        known = self._store.speakers()
-        speaker = _speaker_named(known, name) or Speaker(_free_id(name, known), name)
+        speaker = speaker_for(name, self._store.speakers())
         return _NamedGroup(speaker, self._move(pool, speaker, list(group.utterances)))
+
+    def _learn(self, utterance: SessionUtterance, speaker_id: str) -> None:
+        if self._learned[speaker_id] >= LEARNED_PER_CONVERSATION:
+            return
+        try:
+            speaker = _speaker_named(self._store.speakers(), speaker_id)
+            if speaker is None:
+                return
+            self._store.move(
+                speaker, [PooledUtterance(utterance.key, utterance.at_ns, utterance.voiceprint)]
+            )
+        except sqlite3.Error:
+            logger.exception("could not learn the voice", speaker=speaker_id)
+            return
+        self._profiles = None
+        self._learned[speaker_id] += 1
 
     def _move(
         self, pool: VoicePool, speaker: Speaker, utterances: Sequence[PooledUtterance]
@@ -267,6 +295,7 @@ class Speakers:
         transcript: str,
         trace_id: str,
         speaker: str,
+        score: float | None,
         *,
         pooled: bool,
     ) -> None:
@@ -280,10 +309,23 @@ class Speakers:
                     speaker,
                     utterance.voiceprint,
                     pooled,
+                    score,
                 )
             )
         except sqlite3.Error:
             logger.exception("could not save the utterance")
+
+    def _drop_stale_caches(self) -> None:
+        try:
+            version = self._store.data_version()
+        except sqlite3.Error:
+            logger.exception("could not read the version of the voice store")
+            return
+        if version == self._data_version:
+            return
+        self._data_version = version
+        self._profiles = None
+        self._pool = None
 
     def _current_profiles(self) -> Profiles:
         if self._profiles is not None:
@@ -354,6 +396,10 @@ class RecognizeSpeaker(Tool[RecognizeSpeakerArgs]):
                 }
             )
         )
+
+
+def speaker_for(name: str, known: list[Speaker]) -> Speaker:
+    return _speaker_named(known, name) or Speaker(_free_id(name, known), name)
 
 
 def _group_name(group: Group) -> str:
