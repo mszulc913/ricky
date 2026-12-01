@@ -17,6 +17,7 @@ from ricky.fs.mount import (
     PathNotFoundError,
     RefusedError,
     first_line,
+    refuse_on,
 )
 
 __all__ = [
@@ -36,4 +37,5 @@ __all__ = [
     "RefusedError",
     "Search",
     "first_line",
+    "refuse_on",
 ]

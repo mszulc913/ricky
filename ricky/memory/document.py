@@ -1,7 +1,6 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from ricky.files import write_atomic
 from ricky.memory.edit import MemoryRefusedError, apply_edit
@@ -28,7 +27,7 @@ class Document:
     def usage(self, text: str) -> str:
         return f"Used {len(text)} of {self._max_length} characters."
 
-    def modified(self, timezone: ZoneInfo) -> datetime:
+    def modified(self, timezone: tzinfo) -> datetime:
         return datetime.fromtimestamp(self.path.stat().st_mtime, tz=timezone)
 
     def edit(self, text_to_replace: str, new_text: str) -> str:

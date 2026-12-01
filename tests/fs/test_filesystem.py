@@ -1,6 +1,5 @@
-import asyncio
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
@@ -16,7 +15,6 @@ from ricky.fs import (
     FsError,
     Hit,
     InvalidPatternError,
-    Mount,
     PathIsADirectoryError,
     PathIsAFileError,
     PathNotFoundError,
@@ -24,6 +22,7 @@ from ricky.fs import (
     Search,
     first_line,
 )
+from tests.fakes import FakeMount, FakeWritableMount
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
@@ -32,49 +31,6 @@ TALK = {
     "2026/11/28.md": ("Dentist on Friday\nbuy milk", NOON - timedelta(days=1)),
     "2026/11/29.md": ("no dentist today\nthe DENTIST called\nfine", NOON),
 }
-
-
-class FakeMount(Mount):
-    def __init__(
-        self,
-        texts: Mapping[str, tuple[str, datetime]],
-        *,
-        read_delay: float = 0.0,
-        failures: Mapping[str, Exception] | None = None,
-    ) -> None:
-        self.texts = {PurePosixPath(name): text for name, text in texts.items()}
-        self.reads: list[PurePosixPath] = []
-        self._read_delay = read_delay
-        self._failures = {PurePosixPath(name): error for name, error in (failures or {}).items()}
-
-    async def files(self) -> list[File]:
-        return [
-            File(path, size=len(text), modified=modified, summary=first_line(text))
-            for path, (text, modified) in self.texts.items()
-        ]
-
-    async def read(self, path: PurePosixPath) -> str:
-        self.reads.append(path)
-        if path in self._failures:
-            raise self._failures[path]
-        if path not in self.texts:
-            raise PathNotFoundError(path)
-        await asyncio.sleep(self._read_delay)
-        return self.texts[path][0]
-
-
-class WritableMount(FakeMount):
-    async def edit(self, path: PurePosixPath, text_to_replace: str, new_text: str) -> str:
-        if path not in self.texts:
-            raise PathNotFoundError(path)
-        text, modified = self.texts[path]
-        self.texts[path] = (text.replace(text_to_replace, new_text), modified)
-        return f"edited {path}"
-
-    async def delete(self, path: PurePosixPath) -> None:
-        if path not in self.texts:
-            raise PathNotFoundError(path)
-        del self.texts[path]
 
 
 def talk_filesystem() -> FileSystem:
@@ -251,7 +207,7 @@ async def test_an_error_names_the_full_path(
 
 
 async def test_an_edit_and_a_delete_reach_the_mount_with_its_own_path() -> None:
-    mount = WritableMount({"tea.md": ("green tea", NOON), "coffee.md": ("black", NOON)})
+    mount = FakeWritableMount({"tea.md": ("green tea", NOON), "coffee.md": ("black", NOON)})
     filesystem = FileSystem({"/memory/topics": mount})
 
     report = await filesystem.edit("/memory/topics/tea.md", "green", "white")
@@ -279,6 +235,20 @@ async def test_a_file_view_shows_the_text_of_its_function() -> None:
     assert text == "1 note\n[1] buy milk"
     assert error_of(below.value) == (PathNotFoundError, "/memory/notes.md/more", "")
     assert error_of(edited.value) == (RefusedError, "/memory/notes.md", "read-only")
+
+
+async def test_a_file_view_that_cannot_be_read_is_listed_without_details_and_refused() -> None:
+    async def notes() -> str:
+        raise OSError("disk error")
+
+    filesystem = FileSystem({"/memory/notes.md": FileView(notes)})
+
+    entries = await filesystem.list_directory("/memory")
+    with pytest.raises(RefusedError) as error:
+        await filesystem.read("/memory/notes.md")
+
+    assert entries == [Entry("notes.md", is_dir=False)]
+    assert error_of(error.value) == (RefusedError, "/memory/notes.md", "disk error")
 
 
 @pytest.mark.parametrize(

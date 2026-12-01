@@ -6,9 +6,10 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from ricky.config import LANGUAGE_NAMES, ConfigView, Language
+from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
 from ricky.llm.tools import CurrentTime, Sleep, Wait
 from ricky.logging import get_logger
-from ricky.memory.topics import ReadTopic
+from ricky.memory.notes import AddNote, CompleteNote
 
 logger = get_logger()
 
@@ -51,17 +52,23 @@ DEFAULT_PERSONA = (files("ricky.llm") / "RICKY.md").read_text(encoding="utf-8").
 MEMORY_GUIDE = f"""\
 <memory-guide>
 You keep three stores. A change shows in your prompt from the next conversation on.
-Pinned memory: what is true for good and shapes every reply.
-Notes: things to follow up on or do, and anything else that matters for a while. A note \
-can have a due day and can expire. Notes that are due now come first: bring them up early. \
-When a note is due or the conversation touches it, act on it without being asked: ask the \
+Pinned memory, in /memory/pinned.md: what is true for good and shapes every reply. Your \
+prompt shows it in full.
+Notes: things to follow up on or do, and anything else that matters for a while. Your prompt \
+shows them in full. Change them with `{AddNote.name}` and `{CompleteNote.name}`. A note can \
+have a due day and can expire. Notes that are due now come first: bring them up early. When \
+a note is due or the conversation touches it, act on it without being asked: ask the \
 follow-up, give the reminder, or do the task. Complete a note in the same turn it is done or \
 no longer applies.
-Topics: anything you want to keep and look up later. Listed by name and first line; read \
-one in full with `{ReadTopic.name}`.
-Your scheduled jobs are listed too, but they are not memory. Use a note to bring something \
-up the next time you talk, and a reminder job when it must be said at a set time, even when \
-you are asleep.
+Topics, in /memory/topics/: one file for each topic, for anything you want to keep and look \
+up later, such as what you know about a person or a project. Name a topic in lowercase words \
+joined by hyphens, such as shopping-list.md. Start it with one line that summarizes it: your \
+prompt lists each topic with that line.
+Your scheduled jobs are listed too, and /jobs/history.md lists the jobs that ran, newest \
+first. Jobs are not memory. Use a note to bring something up the next time you talk, and a \
+reminder job when it must be said at a set time, even when you are asleep.
+Find things with `{ListFiles.name}`, `{GrepFiles.name}` and `{ReadFile.name}`. Change pinned \
+memory and topics with `{EditFile.name}`, and delete a topic with `{DeleteFile.name}`.
 When you learn something worth keeping, save it at once, in the same turn, without being \
 asked. Use the smallest store that fits, and move a note that keeps mattering to a topic or \
 to your pinned memory.

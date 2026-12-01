@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from structlog.testing import capture_logs
@@ -290,6 +291,31 @@ def test_a_run_that_cannot_be_saved_is_kept_in_memory(tmp_path: Path) -> None:
         "could not save job history",
         "could not save job history",
     ]
+
+
+async def test_the_text_lists_the_runs_newest_first_in_local_time(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    failed = job_run(NOW - timedelta(days=1), RunStatus.FAILED).model_copy(
+        update={"error": "dropbox is down"}
+    )
+    reminder = JobRun(
+        id=uuid4(),
+        job="3",
+        kind=RunKind.REMINDER,
+        text="Water the plants.",
+        status=RunStatus.OK,
+        started=NOW,
+        finished=NOW,
+    )
+    write_runs(path, failed, reminder)
+    history = JobHistory.open(path, Clock())
+
+    text = await history.text(ZoneInfo("Europe/Warsaw"))
+
+    assert text == (
+        "2026-11-28 12:00 reminder 3, ok: Water the plants.\n"
+        "2026-11-27 12:00 system backup, failed (dropbox is down): a backup to dropbox:ricky."
+    )
 
 
 def test_job_runs_of_a_missing_file_are_empty(tmp_path: Path) -> None:

@@ -3,7 +3,8 @@ import time
 from collections import deque
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from datetime import datetime
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -11,6 +12,7 @@ from opentelemetry import trace
 
 from ricky.conversation import Conversation, ConversationState
 from ricky.failures import Failure
+from ricky.fs import File, Mount, PathNotFoundError, first_line
 from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
@@ -414,3 +416,46 @@ class FakeConversation(Conversation):
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+class FakeMount(Mount):
+    def __init__(
+        self,
+        texts: Mapping[str, tuple[str, datetime]],
+        *,
+        read_delay: float = 0.0,
+        failures: Mapping[str, Exception] | None = None,
+    ) -> None:
+        self.texts = {PurePosixPath(name): text for name, text in texts.items()}
+        self.reads: list[PurePosixPath] = []
+        self._read_delay = read_delay
+        self._failures = {PurePosixPath(name): error for name, error in (failures or {}).items()}
+
+    async def files(self) -> list[File]:
+        return [
+            File(path, size=len(text), modified=modified, summary=first_line(text))
+            for path, (text, modified) in self.texts.items()
+        ]
+
+    async def read(self, path: PurePosixPath) -> str:
+        self.reads.append(path)
+        if path in self._failures:
+            raise self._failures[path]
+        if path not in self.texts:
+            raise PathNotFoundError(path)
+        await asyncio.sleep(self._read_delay)
+        return self.texts[path][0]
+
+
+class FakeWritableMount(FakeMount):
+    async def edit(self, path: PurePosixPath, text_to_replace: str, new_text: str) -> str:
+        if path not in self.texts:
+            raise PathNotFoundError(path)
+        text, modified = self.texts[path]
+        self.texts[path] = (text.replace(text_to_replace, new_text), modified)
+        return f"edited {path}"
+
+    async def delete(self, path: PurePosixPath) -> None:
+        if path not in self.texts:
+            raise PathNotFoundError(path)
+        del self.texts[path]

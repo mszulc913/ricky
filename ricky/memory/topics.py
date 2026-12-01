@@ -1,11 +1,13 @@
 import re
-from pathlib import Path
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
-from pydantic import Field
-
 from ricky.config import ConfigView
-from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.files import READ_ERRORS
+from ricky.fs import File, Mount, PathNotFoundError, RefusedError, first_line
 from ricky.logging import get_logger
 from ricky.memory.document import Document
 from ricky.memory.edit import MemoryRefusedError
@@ -14,10 +16,14 @@ logger = get_logger()
 
 _MAX_LENGTH = 4_000
 _MAX_TOPICS = 50
-_MAX_SUMMARY_LENGTH = 200
 _MAX_TOPIC_LENGTH = 60
 _TOPIC_PATTERN = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
-_TOOL_ERRORS = (MemoryRefusedError, OSError, UnicodeDecodeError)
+
+
+class TopicNotFoundError(Exception): ...
+
+
+_STORE_ERRORS = (MemoryRefusedError, TopicNotFoundError, *READ_ERRORS)
 
 
 class Topics:
@@ -32,7 +38,6 @@ class Topics:
         self._timezone = timezone
         self._max_length = max_length
         self._max_topics = max_topics
-        self.tools = (ReadTopic(self), EditTopic(self), DeleteTopic(self))
 
     def topics(self) -> list[str]:
         return sorted(
@@ -41,6 +46,9 @@ class Topics:
 
     def read(self, topic: str) -> str:
         return self._open_existing_document(topic).read()
+
+    def modified(self, topic: str) -> datetime:
+        return self._open_existing_document(topic).modified(self._timezone.read())
 
     def usage(self, topic: str, text: str) -> str:
         return self._open_document(topic).usage(text)
@@ -83,9 +91,9 @@ class Topics:
             text = document.read()
         except (OSError, UnicodeDecodeError) as e:
             logger.warning("could not read topic", path=str(document.path), error=str(e))
-            return f"- {topic} (could not be read: {e})"
-        entry = f"- {topic} (updated {modified.date().isoformat()})"
-        summary = _summary(text)
+            return f"- {topic}.md (could not be read: {e})"
+        entry = f"- {topic}.md (updated {modified.date().isoformat()})"
+        summary = first_line(text)
         if summary is None:
             return entry
         return f"{entry}\n  {summary}"
@@ -93,7 +101,7 @@ class Topics:
     def _open_existing_document(self, topic: str) -> Document:
         document = self._open_document(topic)
         if not document.exists():
-            raise MemoryRefusedError(f"topic {topic} does not exist")
+            raise TopicNotFoundError(f"topic {topic} does not exist")
         return document
 
     def _open_document(self, topic: str) -> Document:
@@ -102,11 +110,58 @@ class Topics:
         return Document(self._root / f"{topic}.md", f"topic {topic}", self._max_length)
 
 
-def _summary(text: str) -> str | None:
-    summary = next((line.strip() for line in text.splitlines() if line.strip()), None)
-    if summary is None or len(summary) <= _MAX_SUMMARY_LENGTH:
-        return summary
-    return summary[: _MAX_SUMMARY_LENGTH - 1] + "…"
+class TopicsMount(Mount):
+    def __init__(self, topics: Topics) -> None:
+        self._topics = topics
+
+    async def files(self) -> list[File]:
+        files = []
+        for topic in self._topics.topics():
+            path = PurePosixPath(f"{topic}.md")
+            try:
+                text = self._topics.read(topic)
+                modified = self._topics.modified(topic)
+            except _STORE_ERRORS:
+                files.append(File(path))
+                continue
+            files.append(File(path, len(text), modified, first_line(text)))
+        return files
+
+    async def read(self, path: PurePosixPath) -> str:
+        topic = _topic_of(path)
+        if topic is None:
+            raise PathNotFoundError(path)
+        with _store_errors_as_fs_errors(path):
+            return self._topics.read(topic)
+
+    async def edit(self, path: PurePosixPath, text_to_replace: str, new_text: str) -> str:
+        topic = _topic_of(path)
+        if topic is None:
+            raise RefusedError(path, "a topic is one .md file, such as shopping-list.md")
+        with _store_errors_as_fs_errors(path):
+            text = self._topics.edit(topic, text_to_replace, new_text)
+            return self._topics.usage(topic, text)
+
+    async def delete(self, path: PurePosixPath) -> None:
+        topic = _topic_of(path)
+        if topic is None:
+            raise PathNotFoundError(path)
+        with _store_errors_as_fs_errors(path):
+            self._topics.delete(topic)
+
+
+def _topic_of(path: PurePosixPath) -> str | None:
+    return path.stem if len(path.parts) == 1 and path.suffix == ".md" else None
+
+
+@contextmanager
+def _store_errors_as_fs_errors(path: PurePosixPath) -> Iterator[None]:
+    try:
+        yield
+    except TopicNotFoundError as e:
+        raise PathNotFoundError(path) from e
+    except _STORE_ERRORS as e:
+        raise RefusedError(path, str(e)) from e
 
 
 def _find_topic_problem(topic: str) -> str | None:
@@ -115,89 +170,3 @@ def _find_topic_problem(topic: str) -> str | None:
     if not _TOPIC_PATTERN.fullmatch(topic):
         return "is not lowercase words joined by hyphens"
     return None
-
-
-class ReadTopicArgs(ToolArgs):
-    topic: str
-
-
-class ReadTopic(Tool[ReadTopicArgs]):
-    name = "read_topic"
-
-    def __init__(self, topics: Topics) -> None:
-        self._topics = topics
-
-    @property
-    def description(self) -> str:
-        return (
-            "Read one of your topics in full. "
-            "The first line says how much of the topic is used; the topic follows it."
-        )
-
-    async def _run(self, args: ReadTopicArgs) -> ToolResult:
-        try:
-            text = self._topics.read(args.topic)
-        except _TOOL_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(f"{self._topics.usage(args.topic, text)}\n{text}")
-
-
-class EditTopicArgs(ToolArgs):
-    topic: str = Field(
-        description=(
-            "Lowercase words joined by hyphens, such as shopping-list. "
-            "A new name creates the topic."
-        )
-    )
-    text_to_replace: str = Field(
-        default="",
-        description=(
-            "Text that occurs exactly once in the topic; it is replaced with new_text. "
-            "Leave it empty to add new_text as a new line, or to create the topic."
-        ),
-    )
-    new_text: str = Field(description="The new text. Leave it empty to delete text_to_replace.")
-
-
-class EditTopic(Tool[EditTopicArgs]):
-    name = "edit_topic"
-
-    def __init__(self, topics: Topics) -> None:
-        self._topics = topics
-
-    @property
-    def description(self) -> str:
-        return (
-            "Create or edit one of your topics, such as what you know about a person or a "
-            "project. Start each topic with one sentence that summarizes it: your prompt lists "
-            "that sentence under the name."
-        )
-
-    async def _run(self, args: EditTopicArgs) -> ToolResult:
-        try:
-            text = self._topics.edit(args.topic, args.text_to_replace, args.new_text)
-        except _TOOL_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(self._topics.usage(args.topic, text))
-
-
-class DeleteTopicArgs(ToolArgs):
-    topic: str
-
-
-class DeleteTopic(Tool[DeleteTopicArgs]):
-    name = "delete_topic"
-
-    def __init__(self, topics: Topics) -> None:
-        self._topics = topics
-
-    @property
-    def description(self) -> str:
-        return "Delete one of your topics that you no longer need."
-
-    async def _run(self, args: DeleteTopicArgs) -> ToolResult:
-        try:
-            self._topics.delete(args.topic)
-        except _TOOL_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(f"Deleted {args.topic}.")
