@@ -3,9 +3,10 @@ import base64
 import numpy as np
 import pytest
 
-from ricky.config import Config, speakers_path
+from ricky.config import Config
 from ricky.dashboard import voices
 from ricky.dashboard.errors import DashboardError
+from ricky.paths import speakers_path
 from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
 from ricky.speakers.store import Placement
 from ricky.voice.voiceprint import TITANET_SMALL, Voiceprint

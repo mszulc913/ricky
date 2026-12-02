@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.files import READ_ERRORS
 from ricky.fs import File, Mount, PathNotFoundError, RefusedError, first_line
 from ricky.logging import get_logger

@@ -6,7 +6,7 @@ from ricky.llm.completion import Completion, CompletionError, Request
 from ricky.llm.context import ClosedSession
 from ricky.llm.prompt import STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
 from ricky.llm.storage import SessionStore, SummaryEntry
-from ricky.llm.tools import Tool
+from ricky.llm.tool import Tool
 from ricky.llm.types import Message, Text, ToolCall, Usage
 from ricky.logging import get_logger
 from ricky.tasks import BackgroundTasks

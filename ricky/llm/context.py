@@ -12,7 +12,7 @@ from ricky.llm.storage import (
     SessionStore,
     ToolsEntry,
 )
-from ricky.llm.tools import Tool
+from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
 from ricky.llm.urls import UrlAllowlist
 from ricky.tracing import current_trace_id

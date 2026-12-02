@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 
-from ricky.config import Config, ConfigError, settings_path
+from ricky.config import Config, ConfigError
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
+from ricky.paths import settings_path
 from ricky.remote import RemoteError
 from tests.fakes import FakeRobotHost
 

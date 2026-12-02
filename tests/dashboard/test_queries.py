@@ -2,8 +2,8 @@ from collections.abc import Sequence
 
 import pytest
 
-from ricky.config import telemetry_path
 from ricky.dashboard.queries import SessionTurns, _percentile, overview, session_turns
+from ricky.paths import telemetry_path
 from ricky.span_store import Span, SpanLink, SpanStore
 from ricky.tracing import (
     INPUT_KIND,

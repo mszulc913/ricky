@@ -5,7 +5,8 @@ from collections.abc import Iterator
 import pytest
 from reachy_mini.apps.app import ReachyMiniApp
 
-from ricky.config import open_config_store, settings_path
+from ricky.config import open_config_store
+from ricky.paths import settings_path
 from ricky.reachy import RickyApp
 
 

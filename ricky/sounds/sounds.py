@@ -4,7 +4,8 @@ from pathlib import Path
 import miniaudio
 import numpy as np
 
-from ricky.config import AlertsConfig, ConfigView
+from ricky.config import AlertsConfig
+from ricky.config_types import ConfigView
 from ricky.logging import get_logger
 from ricky.robot import Audio, AudioDevice
 

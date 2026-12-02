@@ -12,7 +12,7 @@ from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, StaticSection
 from ricky.llm.storage import JsonlSessionStore, Session
-from ricky.llm.tools import CurrentTime
+from ricky.llm.tools import current_time_tool
 from ricky.llm.types import Event, IncomingMessage, Message, Text, TextDelta, ToolCall
 from ricky.llm.urls import UrlAllowlist
 from ricky.schedule import (
@@ -85,7 +85,7 @@ def build_runner(
         urls = UrlAllowlist()
         return AgentContext(
             [StaticSection("You are Ricky.")],
-            [CurrentTime(TIMEZONE)],
+            [current_time_tool(TIMEZONE)],
             urls=urls,
             storage=store,
             background=True,

@@ -10,7 +10,7 @@ from opentelemetry.trace import SpanKind
 from pydantic import BaseModel
 
 from ricky.llm import metrics
-from ricky.llm.tools import Tool
+from ricky.llm.tool import Tool
 from ricky.llm.types import (
     Delta,
     Event,

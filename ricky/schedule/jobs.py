@@ -9,10 +9,10 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.cron import CronExpression, is_cron, next_fire
 from ricky.files import READ_ERRORS, write_atomic
-from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 
 logger = get_logger()

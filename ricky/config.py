@@ -3,63 +3,50 @@ import fcntl
 import json
 import os
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
-from typing import Annotated, Literal, NamedTuple, Protocol, Self, get_args, get_origin
+from typing import Annotated, Any, Literal, NamedTuple, Self, get_args, get_origin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     AfterValidator,
     BaseModel,
     BeforeValidator,
-    ConfigDict,
     Field,
     ValidationError,
+    create_model,
     field_validator,
     model_validator,
 )
 from pydantic.fields import FieldInfo
 from pyrage import RecipientError, x25519
 
+from ricky.config_types import (
+    ConfigView,
+    Detected,
+    EnvVar,
+    ModelVisible,
+    Required,
+    Secret,
+    SettingsModel,
+    View,
+)
 from ricky.cron import CronExpression
 from ricky.files import write_atomic
 from ricky.llm.types import ReasoningEffort
+from ricky.paths import (
+    backups_dir,
+    persona_path,
+    rclone_config_path,
+    settings_path,
+    storage_root,
+)
+from ricky.plugins import PLUGINS
 
 
 class ConfigError(Exception): ...
-
-
-# a credential: report it as set, never show the value
-@dataclass(frozen=True)
-class Secret: ...
-
-
-# the default is resolved from this machine, so it is not worth writing to a file
-@dataclass(frozen=True)
-class Detected: ...
-
-
-# a session cannot start without it; voice_only limits it to spoken sessions
-@dataclass(frozen=True)
-class Required:
-    voice_only: bool = False
-    when: tuple[str, str] | None = None
-
-
-# this environment variable beats the settings file
-@dataclass(frozen=True)
-class EnvVar:
-    variable: str
-
-
-# the model may read it; mark editable only settings the running code reads live
-@dataclass(frozen=True)
-class ModelVisible:
-    editable: bool = False
-    locked_when: tuple[str, str] | None = None
 
 
 def _split_phrases(raw: str | Sequence[str]) -> tuple[str, ...]:
@@ -79,24 +66,8 @@ def _split_tags(raw: str | Sequence[str]) -> tuple[str, ...]:
         raise ValueError(f"invalid tag list: {raw!r}") from e
 
 
-def _xdg_root(env_var: str, default: str) -> Path:
-    return Path(os.environ.get(env_var) or Path.home() / default)
-
-
-def _storage_root() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky"
-
-
-def _persona_path() -> Path:
-    return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "RICKY.md"
-
-
-def _rclone_config_path() -> Path:
-    return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "rclone.conf"
-
-
 def _backup_destinations() -> tuple[str, ...]:
-    return (str(_xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "backups"),)
+    return (str(backups_dir()),)
 
 
 def _detect_timezone() -> ZoneInfo:
@@ -147,11 +118,7 @@ LANGUAGE_NAMES: Mapping[Language, str] = {
 }
 
 
-class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class ApiConfig(_Model):
+class ApiConfig(SettingsModel):
     url: Annotated[str, Required(), EnvVar("RICKY_API_URL")] = Field(
         default="",
         description="Base URL of the OpenAI-compatible API, for example https://api.openai.com/v1.",
@@ -162,7 +129,7 @@ class ApiConfig(_Model):
     )
 
 
-class LlmConfig(_Model):
+class LlmConfig(SettingsModel):
     model: Annotated[str, Required(), ModelVisible()] = Field(
         default="",
         description="Chat model identifier sent to the API, for example openai/gpt-5.6-luna.",
@@ -189,7 +156,7 @@ class LlmConfig(_Model):
     )
 
 
-class FalseWakesConfig(_Model):
+class FalseWakesConfig(SettingsModel):
     max_megabytes: float = Field(
         default=20.0,
         gt=0,
@@ -206,7 +173,7 @@ class FalseWakesConfig(_Model):
         return round(self.max_megabytes * 1_000_000)
 
 
-class RecordingsConfig(_Model):
+class RecordingsConfig(SettingsModel):
     enabled: bool = Field(
         default=False,
         description=(
@@ -234,7 +201,7 @@ class RecordingsConfig(_Model):
         return round(self.max_megabytes * 1_000_000)
 
 
-class SttConfig(_Model):
+class SttConfig(SettingsModel):
     model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
         default="",
         description="Speech-to-text model identifier.",
@@ -294,7 +261,7 @@ class SttConfig(_Model):
         return self
 
 
-class PiperTtsConfig(_Model):
+class PiperTtsConfig(SettingsModel):
     voice: Annotated[
         str, Required(voice_only=True, when=("tts.provider", "piper")), ModelVisible()
     ] = Field(
@@ -315,7 +282,7 @@ class PiperTtsConfig(_Model):
         return Path(self.voice).expanduser() if self.voice.endswith(".onnx") else None
 
 
-class OpenRouterTtsConfig(_Model):
+class OpenRouterTtsConfig(SettingsModel):
     model: Annotated[
         str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
     ] = Field(
@@ -337,7 +304,7 @@ class OpenRouterTtsConfig(_Model):
     )
 
 
-class TtsConfig(_Model):
+class TtsConfig(SettingsModel):
     provider: Annotated[Literal["piper", "openrouter"], ModelVisible()] = Field(
         default="openrouter",
         description="Text-to-speech provider: openrouter is paid, piper runs on device.",
@@ -418,7 +385,7 @@ _PROCESSOR_TUNING: Mapping[str, tuple[int | float, ...]] = {
 }
 
 
-class AudioConfig(_Model):
+class AudioConfig(SettingsModel):
     input_device: Annotated[str, ModelVisible()] = Field(
         default="",
         description=(
@@ -442,7 +409,7 @@ class AudioConfig(_Model):
     )
 
 
-class WebConfig(_Model):
+class WebConfig(SettingsModel):
     exa_api_key: Annotated[str, Secret()] = Field(
         default="",
         description=(
@@ -465,7 +432,7 @@ class WebConfig(_Model):
     )
 
 
-class ConversationConfig(_Model):
+class ConversationConfig(SettingsModel):
     tick_interval: Annotated[float, ModelVisible(editable=True)] = Field(
         default=30.0,
         gt=0,
@@ -491,9 +458,9 @@ class ConversationConfig(_Model):
     )
 
 
-class PersonaConfig(_Model):
+class PersonaConfig(SettingsModel):
     path: Annotated[Path, Detected()] = Field(
-        default_factory=_persona_path,
+        default_factory=persona_path,
         description=(
             "Persona file whose contents are appended to the system prompt at the start of "
             "each conversation. Defaults to $XDG_CONFIG_HOME/ricky/RICKY.md, or "
@@ -503,9 +470,9 @@ class PersonaConfig(_Model):
     )
 
 
-class StorageConfig(_Model):
+class StorageConfig(SettingsModel):
     root: Annotated[Path, Detected()] = Field(
-        default_factory=_storage_root,
+        default_factory=storage_root,
         description=(
             "Directory where ricky keeps its conversations, memory, jobs and recordings, each "
             "in its own subdirectory. Defaults to $XDG_DATA_HOME/ricky, or ~/.local/share/ricky "
@@ -514,7 +481,7 @@ class StorageConfig(_Model):
     )
 
 
-class SpeakersConfig(_Model):
+class SpeakersConfig(SettingsModel):
     enabled: bool = Field(
         default=True,
         description=(
@@ -524,7 +491,7 @@ class SpeakersConfig(_Model):
     )
 
 
-class WakeConfig(_Model):
+class WakeConfig(SettingsModel):
     engine: Literal["transcript", "openwakeword", "openwakeword+transcript"] = Field(
         default="openwakeword+transcript",
         description=(
@@ -584,7 +551,7 @@ class WakeConfig(_Model):
         return self
 
 
-class BackupConfig(_Model):
+class BackupConfig(SettingsModel):
     recipients: Annotated[tuple[AgeRecipient, ...], ModelVisible()] = Field(
         default=(),
         description=(
@@ -626,7 +593,7 @@ class BackupConfig(_Model):
         ),
     )
     rclone_config: Annotated[Path, Detected()] = Field(
-        default_factory=_rclone_config_path,
+        default_factory=rclone_config_path,
         description=(
             "rclone config file with the remotes of the destinations. Defaults to "
             "$XDG_CONFIG_HOME/ricky/rclone.conf, or ~/.config/ricky/rclone.conf when unset. "
@@ -639,7 +606,7 @@ class BackupConfig(_Model):
         return bool(self.recipients and self.destinations)
 
 
-class AlertsConfig(_Model):
+class AlertsConfig(SettingsModel):
     enabled: bool = Field(
         default=True,
         description="Play the sounds for starting, stopping and failing.",
@@ -649,7 +616,7 @@ class AlertsConfig(_Model):
 TelemetrySignal = Literal["traces", "metrics", "logs"]
 
 
-class TelemetryExporterConfig(_Model):
+class TelemetryExporterConfig(SettingsModel):
     endpoint: str = Field(
         min_length=1,
         description=(
@@ -689,7 +656,7 @@ class TelemetryExporterConfig(_Model):
         return headers
 
 
-class TelemetryConfig(_Model):
+class TelemetryConfig(SettingsModel):
     service_name: str = Field(
         default="ricky", description="service.name resource attribute reported to the backends."
     )
@@ -712,7 +679,7 @@ class TelemetryConfig(_Model):
     )
 
 
-class DashboardConfig(_Model):
+class DashboardConfig(SettingsModel):
     enabled: bool = Field(default=True, description="Install and start the dashboard.")
     host: str = Field(default="0.0.0.0", description="Address the dashboard listens on.")
     port: int = Field(default=8080, ge=1, le=65535, description="Port the dashboard listens on.")
@@ -735,7 +702,20 @@ class DashboardConfig(_Model):
     key: Path | None = Field(default=None, description="TLS key path; generated when empty.")
 
 
-class Config(_Model):
+_PLUGIN_SECTIONS: dict[str, Any] = {
+    plugin.name: (
+        plugin.settings_type,
+        Field(default_factory=plugin.settings_type, description=plugin.description),
+    )
+    for plugin in PLUGINS
+}
+
+
+class PluginsConfig(create_model("PluginsConfig", __base__=SettingsModel, **_PLUGIN_SECTIONS)):  # ty: ignore[unsupported-base]
+    pass
+
+
+class Config(SettingsModel):
     log_level: Literal["debug", "info", "warning", "error"] = Field(
         default="info",
         description="Logging level: debug, info, warning or error.",
@@ -793,6 +773,9 @@ class Config(_Model):
     )
     dashboard: DashboardConfig = Field(
         default_factory=DashboardConfig, description="Local dashboard."
+    )
+    plugins: PluginsConfig = Field(
+        default_factory=PluginsConfig, description="Settings of each plugin."
     )
 
 
@@ -897,42 +880,6 @@ def format_settings(config: Config | None) -> str:
     return "\n".join(lines) + "\n"
 
 
-def settings_path() -> Path:
-    return _xdg_root("XDG_CONFIG_HOME", ".config") / "ricky" / "settings.json"
-
-
-def job_history_path() -> Path:
-    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "job-history.jsonl"
-
-
-def telemetry_path() -> Path:
-    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "telemetry.db"
-
-
-def speakers_path() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "speakers.db"
-
-
-def dashboard_dir() -> Path:
-    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "dashboard"
-
-
-def listening_socket_path() -> Path:
-    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "listening.sock"
-
-
-LOG_BACKUPS = 3
-
-
-def log_path(service: str) -> Path:
-    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "logs" / f"{service}.jsonl"
-
-
-def log_paths(service: str) -> list[Path]:
-    path = log_path(service)
-    return [path, *(Path(f"{path}.{index}") for index in range(1, LOG_BACKUPS + 1))]
-
-
 def check_config(config: Config, *, voice: bool) -> None:
     dump = config.model_dump(mode="json")
     missing = [
@@ -951,15 +898,6 @@ def _unconfigured(path: str, field: FieldInfo) -> str:
     if variable := _marker_of(field, EnvVar):
         return f"{path} (or {variable.variable})"
     return path
-
-
-class ConfigView[T](Protocol):
-    def read(self) -> T: ...
-
-
-@dataclass(frozen=True)
-class _View[T]:
-    read: Callable[[], T]
 
 
 class ConfigStore:
@@ -982,43 +920,47 @@ class ConfigStore:
 
     @property
     def timezone(self) -> ConfigView[ZoneInfo]:
-        return _View(lambda: self._current.timezone)
+        return View(lambda: self._current.timezone)
 
     @property
     def language(self) -> ConfigView[Language]:
-        return _View(lambda: self._current.language)
+        return View(lambda: self._current.language)
 
     @property
     def api(self) -> ConfigView[ApiConfig]:
-        return _View(lambda: self._current.api)
+        return View(lambda: self._current.api)
 
     @property
     def llm(self) -> ConfigView[LlmConfig]:
-        return _View(lambda: self._current.llm)
+        return View(lambda: self._current.llm)
 
     @property
     def stt(self) -> ConfigView[SttConfig]:
-        return _View(lambda: self._current.stt)
+        return View(lambda: self._current.stt)
 
     @property
     def tts(self) -> ConfigView[TtsConfig]:
-        return _View(lambda: self._current.tts)
+        return View(lambda: self._current.tts)
 
     @property
     def audio(self) -> ConfigView[AudioConfig]:
-        return _View(lambda: self._current.audio)
+        return View(lambda: self._current.audio)
 
     @property
     def web(self) -> ConfigView[WebConfig]:
-        return _View(lambda: self._current.web)
+        return View(lambda: self._current.web)
 
     @property
     def conversation(self) -> ConfigView[ConversationConfig]:
-        return _View(lambda: self._current.conversation)
+        return View(lambda: self._current.conversation)
 
     @property
     def alerts(self) -> ConfigView[AlertsConfig]:
-        return _View(lambda: self._current.alerts)
+        return View(lambda: self._current.alerts)
+
+    @property
+    def plugins(self) -> ConfigView[PluginsConfig]:
+        return View(lambda: self._current.plugins)
 
     def apply(self, edits: Mapping[str, object]) -> None:
         unknown = sorted(path for path in edits if path not in _paths())

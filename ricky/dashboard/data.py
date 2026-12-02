@@ -8,7 +8,7 @@ from typing import Literal, Self, Union, get_args, get_origin
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from ricky.config import Config, ConfigOption, ConfigStore, config_options, job_history_path
+from ricky.config import Config, ConfigOption, ConfigStore, config_options
 from ricky.dashboard import queries
 from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
 from ricky.files import READ_ERRORS
@@ -23,6 +23,7 @@ from ricky.llm.storage import (
     SummaryEntry,
 )
 from ricky.memory import MEMORY, NotesFile
+from ricky.paths import job_history_path
 from ricky.recordings import RECORDINGS, FalseWake, Recording, RecordingStore
 from ricky.schedule import (
     JOBS,

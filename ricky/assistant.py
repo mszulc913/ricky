@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from ricky.config import ConfigStore, ConfigView, TtsConfig, job_history_path
+from ricky.config import ConfigStore, TtsConfig
+from ricky.config_types import ConfigView
 from ricky.conversation import Conversation
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import (
@@ -37,19 +38,20 @@ from ricky.llm.prompt import (
 )
 from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
+from ricky.llm.tool import Tool
 from ricky.llm.tools import (
-    CurrentTime,
     InspectLogs,
     Settings,
     Sleep,
-    Tool,
     Wait,
-    Weather,
     WebFetch,
     WebSearch,
+    current_time_tool,
 )
 from ricky.llm.urls import UrlAllowlist
 from ricky.memory import MEMORY, Memory, Notes, PinnedMemoryMount, Topics, TopicsMount
+from ricky.paths import job_history_path
+from ricky.plugins import PLUGINS
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import (
     JOBS,
@@ -172,12 +174,17 @@ def build_assistant(
             StartTimeSection(config_store.timezone, now),
         ]
 
+    plugin_tools = [
+        tool
+        for plugin in PLUGINS
+        for tool in plugin.load(config_store.plugins, config_store.timezone)
+    ]
+
     def agent_tools(urls: UrlAllowlist) -> list[Tool]:
         return [
             WebSearch(search, urls),
             WebFetch(fetch, urls),
-            Weather(config_store.timezone),
-            CurrentTime(config_store.timezone),
+            current_time_tool(config_store.timezone),
             Settings(config_store),
             InspectLogs(config_store.timezone),
             ListFiles(filesystem, config_store.timezone),
@@ -187,6 +194,7 @@ def build_assistant(
             DeleteFile(filesystem),
             *notes.tools,
             *jobs.tools,
+            *plugin_tools,
         ]
 
     urls = UrlAllowlist()

@@ -10,10 +10,11 @@ import pytest
 from pyrage import x25519
 from reachy_mini.apps.app import ReachyMiniApp
 
-from ricky.config import Config, config_options, open_config_store, settings_path
+from ricky.config import Config, config_options, open_config_store
 from ricky.deploy import SettingOverride
 from ricky.log_reader import log_tail
 from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
+from ricky.paths import settings_path
 from ricky.remote import ShellHost
 from ricky.robot import AudioDevice
 from tests.fakes import FakeAudioDevice, FakeVoiceActivityDetector, silence_frame, speech_frame

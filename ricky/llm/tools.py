@@ -1,29 +1,21 @@
 import asyncio
 import json
 import re
-from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from typing import ClassVar, Self, get_args, get_origin
+from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
-from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
-from pydantic_core import CoreSchema
+from pydantic import Field, JsonValue
 
-from ricky.config import (
-    ConfigError,
-    ConfigOption,
-    ConfigStore,
-    ConfigView,
-    config_options,
-)
-from ricky.integrations.meteo_gate import MeteoGate, StationObservations, WeatherError
+from ricky.config import ConfigError, ConfigOption, ConfigStore, config_options
+from ricky.config_types import ConfigView
 from ricky.integrations.web.fetch import FetchError, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchError
-from ricky.llm.types import Effect, EndSession, PerformMove, StayQuiet, ToolSpec
+from ricky.llm.tool import FunctionTool, Tool, ToolArgs, ToolError, ToolResult
+from ricky.llm.types import EndSession, PerformMove, StayQuiet
 from ricky.llm.urls import UrlAllowlist
 from ricky.log_reader import Level, LogEntry, LogsUnavailableError, log_history
 
@@ -31,54 +23,11 @@ from ricky.log_reader import Level, LogEntry, LogsUnavailableError, log_history
 # result must not eat the context budget. ≈1K tokens.
 _MAX_CHARACTERS = 4_000
 
-_WARSAW_WIGOS_ID = "0-20000-0-12375"
-
 _TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
 _LOG_TIME_FORMAT = "%a %d %b %Y, %H:%M:%S"
 
 _TRUNCATION_MARK = "...[truncated]"
-
-
-@dataclass
-class ToolResult:
-    result: str
-    is_error: bool = False
-    effects: Sequence[Effect] = ()
-
-    @classmethod
-    def error(cls, message: str) -> Self:
-        return cls(json.dumps({"error": message}), is_error=True)
-
-
-class ToolArgs(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-
-class Tool[ArgsT: ToolArgs](ABC):
-    name: ClassVar[str]
-
-    @property
-    @abstractmethod
-    def description(self) -> str: ...
-
-    @property
-    def parameters(self) -> dict[str, JsonValue]:
-        return _get_args_type(type(self)).model_json_schema(schema_generator=_UntitledSchema)
-
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(name=self.name, description=self.description, parameters=self.parameters)
-
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        try:
-            args_parsed = _get_args_type(type(self)).model_validate(args)
-        except ValidationError as e:
-            return ToolResult.error(f"Invalid arguments: {e}")
-        return await self._run(args_parsed)
-
-    @abstractmethod
-    async def _run(self, args: ArgsT) -> ToolResult: ...
 
 
 class MoveArgs(ToolArgs):
@@ -148,62 +97,28 @@ class Wait(Tool[WaitArgs]):
         return ToolResult("Waiting.", effects=(StayQuiet(args.seconds),))
 
 
-class CurrentTimeArgs(ToolArgs):
-    timezone: str | None = Field(
-        default=None,
-        description="IANA timezone name, such as Asia/Tokyo. Leave it out for the time here.",
-    )
-
-
-class CurrentTime(Tool[CurrentTimeArgs]):
-    name = "current_time"
-
-    def __init__(self, timezone: ConfigView[ZoneInfo]) -> None:
-        self._timezone = timezone
-
-    @property
-    def description(self) -> str:
-        return "Get the current time, on a 24-hour clock, and its IANA timezone."
-
-    async def _run(self, args: CurrentTimeArgs) -> ToolResult:
-        if args.timezone is None:
-            timezone = self._timezone.read()
+def current_time_tool(home: ConfigView[ZoneInfo]) -> Tool:
+    async def current_time(
+        timezone: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "IANA timezone name, such as Asia/Tokyo. Leave it out for the time here."
+                )
+            ),
+        ] = None,
+    ) -> str:
+        """Get the current time, on a 24-hour clock, and its IANA timezone."""
+        if timezone is None:
+            zone = home.read()
         else:
             try:
-                timezone = ZoneInfo(args.timezone)
+                zone = ZoneInfo(timezone)
             except (ZoneInfoNotFoundError, ValueError):
-                return ToolResult.error(f"Unknown timezone '{args.timezone}'")
-        return ToolResult(f"{datetime.now(tz=timezone).strftime(_TIME_FORMAT)} ({timezone.key})")
+                raise ToolError(f"Unknown timezone '{timezone}'") from None
+        return f"{datetime.now(tz=zone).strftime(_TIME_FORMAT)} ({zone.key})"
 
-
-class WeatherArgs(ToolArgs):
-    station_id: str = Field(
-        default=_WARSAW_WIGOS_ID, description="WIGOS station id. The default is Warsaw."
-    )
-
-
-class Weather(Tool[WeatherArgs]):
-    name = "weather"
-
-    def __init__(self, timezone: ConfigView[ZoneInfo], gate: MeteoGate | None = None) -> None:
-        self._timezone = timezone
-        self._gate = gate or MeteoGate()
-
-    @property
-    def description(self) -> str:
-        return (
-            "Get the latest real readings from a WIGOS weather station. "
-            "Use Warsaw unless the conversation is about another place."
-        )
-
-    async def _run(self, args: WeatherArgs) -> ToolResult:
-        try:
-            observations = await self._gate.fetch_weather(args.station_id)
-        except WeatherError as e:
-            return ToolResult.error(f"Weather request failed: {e}")
-        return ToolResult(
-            json.dumps(_localize(observations, self._timezone.read()).model_dump(mode="json"))
-        )
+    return FunctionTool(current_time)
 
 
 class WebSearchArgs(ToolArgs):
@@ -444,35 +359,6 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _localize(observations: StationObservations, timezone: ZoneInfo) -> StationObservations:
-    readings = {
-        parameter_id: reading.model_copy(update={"time": reading.time.astimezone(timezone)})
-        for parameter_id, reading in observations.readings.items()
-    }
-    return observations.model_copy(update={"readings": readings})
-
-
 @cache
 def _editable_options() -> Mapping[str, ConfigOption]:
     return {option.path: option for option in config_options() if option.editable}
-
-
-class _UntitledSchema(GenerateJsonSchema):
-    def field_title_should_be_set(self, schema: object) -> bool:  # noqa: ARG002
-        return False
-
-    def generate(self, schema: CoreSchema, mode: JsonSchemaMode = "validation") -> JsonSchemaValue:
-        json_schema = super().generate(schema, mode)
-        json_schema.pop("title", None)
-        for definition in json_schema.get("$defs", {}).values():
-            definition.pop("title", None)
-        return json_schema
-
-
-def _get_args_type[ArgsT: ToolArgs](tool_cls: type[Tool[ArgsT]]) -> type[ArgsT]:
-    for base in tool_cls.__mro__:
-        for orig_base in getattr(base, "__orig_bases__", ()):
-            if get_origin(orig_base) is Tool:
-                (args_type,) = get_args(orig_base)
-                return args_type
-    raise TypeError(f"no concrete ArgsT on {tool_cls}")

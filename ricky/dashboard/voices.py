@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ricky.config import Config, speakers_path
+from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
+from ricky.paths import speakers_path
 from ricky.recordings import RECORDINGS, RecordingStore
 from ricky.speakers import (
     GROUP_SIZE,

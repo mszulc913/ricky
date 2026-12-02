@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 from pydantic import Field
 
-from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 from ricky.speakers.pool import Group, PooledUtterance, VoicePool
 from ricky.speakers.store import (

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ricky.llm.tools import ToolResult
+from ricky.llm.tool import ToolResult
 from ricky.memory import MemoryRefusedError, Notes
 from ricky.memory.notes import Note, NotesFile
 from tests.helpers import TIMEZONE

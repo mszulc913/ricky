@@ -1,14 +1,16 @@
 import asyncio
 import json
+from collections import Counter
 from collections.abc import AsyncGenerator, Sequence
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
-from ricky.config import ConfigView, LlmConfig
+from ricky.config import LlmConfig
+from ricky.config_types import ConfigView
 from ricky.llm.completion import Completion, Reasoning, Request
 from ricky.llm.context import Draft
-from ricky.llm.tools import Tool, ToolResult
+from ricky.llm.tool import Tool, ToolResult
 from ricky.llm.types import (
     Effect,
     EndSession,
@@ -32,6 +34,10 @@ class Agent:
     ) -> None:
         self._completion = completion
         self._tools = tuple(tools)
+        counts = Counter(tool.name for tool in tools)
+        duplicates = sorted(name for name, count in counts.items() if count > 1)
+        if duplicates:
+            raise ValueError(f"tool names are not unique: {', '.join(duplicates)}")
         self._tools_by_name = {tool.name: tool for tool in tools}
         self._config = config
 

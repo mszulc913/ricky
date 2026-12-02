@@ -6,9 +6,9 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.files import READ_ERRORS, write_atomic
-from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 from ricky.memory.edit import MemoryRefusedError
 

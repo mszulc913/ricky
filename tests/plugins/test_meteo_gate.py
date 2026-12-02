@@ -7,7 +7,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from ricky.integrations.meteo_gate import (
+from ricky.plugins.weather.meteo_gate import (
     MeteoGate,
     Reading,
     StationObservations,

@@ -14,7 +14,8 @@ import numpy as np
 import soundfile
 from reachy_mini import ReachyMini
 
-from ricky.config import ConfigStore, ConfigView, SttConfig
+from ricky.config import ConfigStore, SttConfig
+from ricky.config_types import ConfigView
 from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
