@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from ricky.files import READ_ERRORS
-from ricky.fs import HERE, File, Mount, PathNotFoundError, RefusedError, first_line, refuse_on
+from ricky.fs import HERE, File, Mount, PathNotFoundError, RefusedError, refuse_on
 from ricky.logging import get_logger
 from ricky.memory.document import Document
 from ricky.memory.edit import MemoryRefusedError
@@ -60,7 +60,7 @@ class PinnedMemoryMount(Mount):
             modified = self._memory.modified()
         except READ_ERRORS:
             return [File(HERE)]
-        return [File(HERE, len(text), modified, first_line(text))]
+        return [File.from_text(HERE, text, modified)]
 
     async def read(self, path: PurePosixPath) -> str:
         if path != HERE:

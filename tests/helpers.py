@@ -144,7 +144,9 @@ def teach_voice(speakers: Speakers, name: str, voiceprint: Voiceprint) -> None:
     speakers.end_session()
 
 
-def write_session_header(root: Path, name: str, timestamp: datetime) -> SessionID:
+def write_session_header(
+    root: Path, name: str, timestamp: datetime, *, background: bool = False
+) -> SessionID:
     session_id = SessionID(uuid4())
     header = {
         "type": "session",
@@ -153,6 +155,7 @@ def write_session_header(root: Path, name: str, timestamp: datetime) -> SessionI
         "session_id": str(session_id),
         "id": str(uuid4()),
         "timestamp": timestamp.isoformat(),
+        "background": background,
     }
     root.mkdir(parents=True, exist_ok=True)
     (root / f"{session_id}.jsonl").write_text(json.dumps(header) + "\n", encoding="utf-8")

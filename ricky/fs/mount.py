@@ -15,9 +15,13 @@ _MAX_SUMMARY_LENGTH = 200
 @dataclass(frozen=True)
 class File:
     path: PurePosixPath
-    size: int | None = None
+    lines: int | None = None
     modified: datetime | None = None
     summary: str | None = None
+
+    @classmethod
+    def from_text(cls, path: PurePosixPath, text: str, modified: datetime | None = None) -> "File":
+        return cls(path, len(text.splitlines()), modified, first_line(text))
 
 
 class FsError(Exception):
@@ -65,7 +69,7 @@ class FileView(Mount):
             text = await self._render()
         except READ_ERRORS:
             return [File(HERE)]
-        return [File(HERE, size=len(text), summary=first_line(text))]
+        return [File.from_text(HERE, text)]
 
     async def read(self, path: PurePosixPath) -> str:
         if path != HERE:

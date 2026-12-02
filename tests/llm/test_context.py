@@ -339,6 +339,7 @@ async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -
     [metadata] = await store.list_sessions()
     assert closed == ClosedSession(metadata.id, (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE))
     assert context.session_id is None
+    assert store.is_open(metadata.id) is False
 
 
 async def test_closing_an_unstored_session_returns_nothing() -> None:

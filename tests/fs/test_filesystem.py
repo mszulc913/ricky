@@ -118,10 +118,10 @@ async def test_the_directories_above_the_mounts_are_listed() -> None:
 
     assert root == [
         Entry("memory", is_dir=True, modified=NOON, file_count=1),
-        Entry("jobs.md", is_dir=False, size=23, summary="2 jobs"),
+        Entry("jobs.md", is_dir=False, lines=2, summary="2 jobs"),
     ]
     assert memory == [
-        Entry("pinned.md", is_dir=False, size=9, modified=NOON, summary="Likes tea"),
+        Entry("pinned.md", is_dir=False, lines=1, modified=NOON, summary="Likes tea"),
         Entry("topics", is_dir=True, file_count=0),
     ]
     assert topics == []
@@ -148,11 +148,11 @@ async def test_the_directories_inside_a_mount_come_from_its_paths_newest_first()
         Entry("10", is_dir=True, modified=NOON - timedelta(days=59), file_count=1),
     ]
     assert month == [
-        Entry("29.md", is_dir=False, size=40, modified=NOON, summary="no dentist today"),
+        Entry("29.md", is_dir=False, lines=3, modified=NOON, summary="no dentist today"),
         Entry(
             "28.md",
             is_dir=False,
-            size=26,
+            lines=2,
             modified=NOON - timedelta(days=1),
             summary="Dentist on Friday",
         ),
@@ -277,14 +277,14 @@ async def test_grep_gives_each_hit_newest_file_first() -> None:
 
     assert found == [
         FileHits(
-            File(PurePosixPath("/talk/2026/11/29.md"), 40, NOON, "no dentist today"),
+            File(PurePosixPath("/talk/2026/11/29.md"), 3, NOON, "no dentist today"),
             ["no dentist today", "the DENTIST called", "fine"],
             [Hit(1, 3, 10), Hit(2, 4, 11)],
         ),
         FileHits(
             File(
                 PurePosixPath("/talk/2026/11/28.md"),
-                26,
+                2,
                 NOON - timedelta(days=1),
                 "Dentist on Friday",
             ),
@@ -329,7 +329,7 @@ async def test_grep_reads_only_the_files_its_reader_asks_for() -> None:
     first = await anext(aiter(search))
 
     assert first == FileHits(
-        File(PurePosixPath("/talk/2026/11/29.md"), 40, NOON, "no dentist today"),
+        File(PurePosixPath("/talk/2026/11/29.md"), 3, NOON, "no dentist today"),
         ["no dentist today", "the DENTIST called", "fine"],
         [Hit(1, 3, 10), Hit(2, 4, 11)],
     )
@@ -388,6 +388,16 @@ async def test_grep_stops_at_its_time_limit_and_keeps_the_newest_hits() -> None:
     found = found_lines(await collected(search))
 
     assert (found, search.stopped_at) == (["/slow/f3.md:1"], PurePosixPath("/slow/f2.md"))
+
+
+async def test_grep_time_starts_after_the_files_are_listed() -> None:
+    texts = {"f1.md": ("dentist", NOON)}
+    filesystem = FileSystem({"/slow": FakeMount(texts, files_delay=0.2)}, grep_seconds=0.1)
+
+    search = await filesystem.grep("dentist")
+    found = found_lines(await collected(search))
+
+    assert (found, search.stopped_at) == (["/slow/f1.md:1"], None)
 
 
 async def test_grep_with_no_time_reads_nothing() -> None:

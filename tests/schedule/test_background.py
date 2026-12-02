@@ -135,9 +135,7 @@ async def test_a_background_job_runs_a_headless_turn_stored_as_a_background_sess
     assert request.messages == (SYSTEM, NOTICE)
     assert [tool.name for tool in request.tools] == ["current_time"]
     assert session.metadata.background
-    assert session.metadata.name == (
-        "Background job 4 was due at 2026-11-04 07:00: Check if it rains today."
-    )
+    assert session.metadata.name == "Check if it rains today."
     assert session.messages == [
         SYSTEM,
         NOTICE,

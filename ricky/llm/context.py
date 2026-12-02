@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from ricky.llm.completion import CompletionStream
-from ricky.llm.prompt import PromptSection
+from ricky.llm.prompt import CUT_OFF_NOTE, PromptSection
 from ricky.llm.storage import (
     MessageEntry,
     SessionEntry,
@@ -19,7 +19,6 @@ from ricky.tracing import current_trace_id
 
 _NAME_LENGTH = 100
 _INTERRUPTED_TOOL_RESULT = "Interrupted."
-_CUT_OFF_NOTE = "<system>You were cut off here; the user did not get the rest.</system>"
 _PARTIAL_WORD = re.compile(r"\S+$")
 
 
@@ -82,6 +81,7 @@ class AgentContext:
         self._urls.clear()
         if session is None or session.stored_id is None:
             return None
+        await session.close()
         return ClosedSession(session.stored_id, session.messages())
 
 
@@ -147,7 +147,7 @@ class Draft:
             for call in unanswered
         )
         if cut_off:
-            note = Message(role="user", content=[Text(content=_CUT_OFF_NOTE)])
+            note = Message(role="user", content=[Text(content=CUT_OFF_NOTE)])
             entries.append(MessageEntry(message=note, trace_id=current_trace_id()))
         return entries
 
@@ -179,6 +179,10 @@ class _Session:
             self.stored_id = metadata.id
         await self._store.append(self.stored_id, self._unsaved)
         self._unsaved = []
+
+    async def close(self) -> None:
+        if self._store is not None and self.stored_id is not None:
+            await self._store.close_session(self.stored_id)
 
 
 @dataclass(frozen=True)

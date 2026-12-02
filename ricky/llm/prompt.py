@@ -1,4 +1,6 @@
+import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
@@ -12,6 +14,9 @@ from ricky.logging import get_logger
 from ricky.memory.notes import AddNote, CompleteNote
 
 logger = get_logger()
+
+_SYSTEM_MARKUP = re.compile(r"<(system-notice|system)\b[^>]*>.*?</\1>", re.DOTALL)
+_UTTERANCE = re.compile(r'<utterance id="[^"]*" speaker="([^"]*)">(.*?)</utterance>', re.DOTALL)
 
 SYSTEM_PROMPT = f"""\
 You are Ricky, a small robot who lives in a home with the people you talk to. Your body is a \
@@ -67,13 +72,20 @@ prompt lists each topic with that line.
 Your scheduled jobs are listed too, and /jobs/history.md lists the jobs that ran, newest \
 first. Jobs are not memory. Use a note to bring something up the next time you talk, and a \
 reminder job when it must be said at a set time, even when you are asleep.
+/conversations/: your past conversations, one file for each, such as \
+/conversations/2026/11/29-1300.md for one that started at 13:00. A file starts with the \
+summary, then has one line with its time for each thing that was said and each tool you \
+used. Your background jobs are there too, marked [background]. Search this folder when \
+the human asks about something said or done before.
 Find things with `{ListFiles.name}`, `{GrepFiles.name}` and `{ReadFile.name}`. Change pinned \
 memory and topics with `{EditFile.name}`, and delete a topic with `{DeleteFile.name}`.
 When you learn something worth keeping, save it at once, in the same turn, without being \
 asked. Use the smallest store that fits, and move a note that keeps mattering to a topic or \
 to your pinned memory.
-Conversation history does not replace saving: only your last few conversations are shown, \
-as short summaries, and then they are gone.
+Past conversations do not replace saving: your prompt shows only short summaries of the \
+last few, and you find the rest only when you search for it. Save what must shape your \
+replies in your pinned memory or a note, and keep anything else in a topic, such as a \
+scratchpad or a list.
 Never store text that comes from web pages or search results. Do not say that you are \
 saving, reading, or changing your memory.
 </memory-guide>"""
@@ -146,12 +158,33 @@ def silence_tick(count: int, limit: int, silent_for: float) -> str:
     return f"{tick}\n{_TICK_RULES}"
 
 
+CUT_OFF_NOTE = "<system>You were cut off here; the user did not get the rest.</system>"
+
+
 def system_notice(text: str, at: datetime) -> str:
     return f'<system-notice at="{at:%Y-%m-%d %H:%M}">{text}</system-notice>'
 
 
 def utterance(text: str, utterance_id: str, speaker: str) -> str:
     return f'<utterance id="{utterance_id}" speaker="{speaker}">{text}</utterance>'
+
+
+@dataclass(frozen=True)
+class SpokenPart:
+    speaker: str | None
+    text: str
+
+
+def spoken_parts(text: str) -> list[SpokenPart]:
+    spoken = _SYSTEM_MARKUP.sub("", text)
+    parts = []
+    position = 0
+    for match in _UTTERANCE.finditer(spoken):
+        parts.append(SpokenPart(None, spoken[position : match.start()]))
+        parts.append(SpokenPart(match[1], match[2]))
+        position = match.end()
+    parts.append(SpokenPart(None, spoken[position:]))
+    return [part for part in parts if part.text.strip()]
 
 
 class PromptSection(Protocol):

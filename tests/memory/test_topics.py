@@ -281,7 +281,7 @@ async def test_the_mount_lists_each_topic_as_a_file(tmp_path: Path) -> None:
 
     files = await mount.files()
 
-    assert files == [File(PurePosixPath("shopping-list.md"), 15, NOON, "Groceries.")]
+    assert files == [File(PurePosixPath("shopping-list.md"), 2, NOON, "Groceries.")]
 
 
 async def test_the_mount_creates_reads_and_deletes_a_topic(tmp_path: Path) -> None:

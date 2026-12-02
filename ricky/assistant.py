@@ -23,6 +23,7 @@ from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
+from ricky.llm.conversations import ConversationsMount
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import (
     MEMORY_GUIDE,
@@ -132,11 +133,13 @@ def build_assistant(
     topics = Topics(storage.directory(MEMORY), config_store.timezone)
     jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
+    store = JsonlSessionStore(storage.directory(CONVERSATIONS))
     filesystem = FileSystem(
         {
             "/memory/pinned.md": PinnedMemoryMount(memory),
             "/memory/topics": TopicsMount(topics),
             "/jobs/history.md": FileView(lambda: history.text(config_store.timezone.read())),
+            "/conversations": ConversationsMount(store, config_store.timezone),
         }
     )
     system_scheduler = SystemScheduler(
@@ -151,7 +154,6 @@ def build_assistant(
         if voice_io is not None and config.tts.provider == "openrouter"
         else ()
     )
-    store = JsonlSessionStore(storage.directory(CONVERSATIONS))
 
     def prompt_sections(conversation_only: Sequence[PromptSection]) -> list[PromptSection]:
         return [

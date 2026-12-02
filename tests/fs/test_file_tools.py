@@ -34,11 +34,13 @@ async def test_a_listing_shows_each_entry_newest_first_with_its_details() -> Non
     month = await tool.run({"path": "/talk/2026/11"})
 
     assert root == ToolResult(
-        "talk/ (3 files, 2026-11-29 13:00)\njobs.md (23 characters): 2 jobs\n[2 entries in total.]"
+        "3 files  2026-11-29 13:00  talk/\n"
+        "2 lines                    jobs.md  2 jobs\n"
+        "[2 entries in total.]"
     )
     assert month == ToolResult(
-        "29.md (40 characters, 2026-11-29 13:00): no dentist today\n"
-        "28.md (26 characters, 2026-11-28 13:00): Dentist on Friday\n"
+        "3 lines  2026-11-29 13:00  29.md  no dentist today\n"
+        "2 lines  2026-11-28 13:00  28.md  Dentist on Friday\n"
         "[2 entries in total.]"
     )
 
@@ -50,10 +52,25 @@ async def test_a_listing_that_does_not_fit_tells_how_to_see_the_rest() -> None:
     rest = await tool.run({"path": "/talk/2026/11", "skip": 1})
 
     assert first == ToolResult(
-        "29.md (40 characters, 2026-11-29 13:00): no dentist today\n[1 more entry. Use skip=1.]"
+        "3 lines  2026-11-29 13:00  29.md  no dentist today\n[1 more entry. Use skip=1.]"
     )
     assert rest == ToolResult(
-        "28.md (26 characters, 2026-11-28 13:00): Dentist on Friday\n[2 entries in total.]"
+        "2 lines  2026-11-28 13:00  28.md  Dentist on Friday\n[2 entries in total.]"
+    )
+
+
+async def test_a_listing_lines_up_its_columns() -> None:
+    plans = "\n".join(["Plans for the trip", *(f"day {day}" for day in range(1, 12))])
+    filesystem = talk_filesystem(**{"2026/11/trip-plans.md": (plans, NOON + timedelta(hours=1))})
+    tool = ListFiles(filesystem, TIMEZONE)
+
+    result = await tool.run({"path": "/talk/2026/11"})
+
+    assert result == ToolResult(
+        "12 lines  2026-11-29 14:00  trip-plans.md  Plans for the trip\n"
+        " 3 lines  2026-11-29 13:00  29.md          no dentist today\n"
+        " 2 lines  2026-11-28 13:00  28.md          Dentist on Friday\n"
+        "[3 entries in total.]"
     )
 
 
@@ -136,21 +153,21 @@ async def test_a_read_marks_an_empty_file_and_cuts_only_a_line_that_does_not_fit
     [
         pytest.param(
             {},
-            "/talk/2026/11/29.md (2026-11-29 13:00)\n"
+            "2026-11-29 13:00  /talk/2026/11/29.md\n"
             "1: no dentist today\n"
             "2: the DENTIST called\n"
-            "/talk/2026/11/28.md (2026-11-28 13:00)\n"
+            "2026-11-28 13:00  /talk/2026/11/28.md\n"
             "1: Dentist on Friday\n"
             "[3 matching lines in 2 files.]",
             id="lines",
         ),
         pytest.param(
             {"context": 1},
-            "/talk/2026/11/29.md (2026-11-29 13:00)\n"
+            "2026-11-29 13:00  /talk/2026/11/29.md\n"
             "1: no dentist today\n"
             "2: the DENTIST called\n"
             "3- fine\n"
-            "/talk/2026/11/28.md (2026-11-28 13:00)\n"
+            "2026-11-28 13:00  /talk/2026/11/28.md\n"
             "1: Dentist on Friday\n"
             "2- buy milk\n"
             "[3 matching lines in 2 files.]",
@@ -158,11 +175,11 @@ async def test_a_read_marks_an_empty_file_and_cuts_only_a_line_that_does_not_fit
         ),
         pytest.param(
             {"context": 1, "skip": 1},
-            "/talk/2026/11/29.md (2026-11-29 13:00)\n"
+            "2026-11-29 13:00  /talk/2026/11/29.md\n"
             "1: no dentist today\n"
             "2: the DENTIST called\n"
             "3- fine\n"
-            "/talk/2026/11/28.md (2026-11-28 13:00)\n"
+            "2026-11-28 13:00  /talk/2026/11/28.md\n"
             "1: Dentist on Friday\n"
             "2- buy milk\n"
             "[3 matching lines in 2 files.]",
@@ -170,8 +187,8 @@ async def test_a_read_marks_an_empty_file_and_cuts_only_a_line_that_does_not_fit
         ),
         pytest.param(
             {"mode": "files"},
-            "/talk/2026/11/29.md (2 matching lines, 2026-11-29 13:00): no dentist today\n"
-            "/talk/2026/11/28.md (1 matching line, 2026-11-28 13:00): Dentist on Friday\n"
+            "2 matching lines  2026-11-29 13:00  /talk/2026/11/29.md  no dentist today\n"
+            "1 matching line  2026-11-28 13:00  /talk/2026/11/28.md  Dentist on Friday\n"
             "[3 matching lines in 2 files.]",
             id="files",
         ),
@@ -183,7 +200,7 @@ async def test_a_read_marks_an_empty_file_and_cuts_only_a_line_that_does_not_fit
         pytest.param(
             {"ignore_case": False, "pattern": "Dentist"},
             (
-                "/talk/2026/11/28.md (2026-11-28 13:00)\n"
+                "2026-11-28 13:00  /talk/2026/11/28.md\n"
                 "1: Dentist on Friday\n"
                 "[1 matching line in 1 file.]"
             ),
@@ -211,17 +228,17 @@ async def test_a_search_that_does_not_fit_pages_by_matching_line() -> None:
 
     assert pages == [
         ToolResult(
-            "/talk/2026/11/29.md (2026-11-29 13:00)\n"
+            "2026-11-29 13:00  /talk/2026/11/29.md\n"
             "1: no dentist today\n"
             "[More results. Use skip=1.]"
         ),
         ToolResult(
-            "/talk/2026/11/29.md (2026-11-29 13:00)\n"
+            "2026-11-29 13:00  /talk/2026/11/29.md\n"
             "2: the DENTIST called\n"
             "[More results. Use skip=2.]"
         ),
         ToolResult(
-            "/talk/2026/11/28.md (2026-11-28 13:00)\n"
+            "2026-11-28 13:00  /talk/2026/11/28.md\n"
             "1: Dentist on Friday\n"
             "[3 matching lines in 2 files.]"
         ),
@@ -238,11 +255,11 @@ async def test_a_search_for_files_that_does_not_fit_pages_by_file() -> None:
 
     assert pages == [
         ToolResult(
-            "/talk/2026/11/29.md (2 matching lines, 2026-11-29 13:00): no dentist today\n"
+            "2 matching lines  2026-11-29 13:00  /talk/2026/11/29.md  no dentist today\n"
             "[More results. Use skip=1.]"
         ),
         ToolResult(
-            "/talk/2026/11/28.md (1 matching line, 2026-11-28 13:00): Dentist on Friday\n"
+            "1 matching line  2026-11-28 13:00  /talk/2026/11/28.md  Dentist on Friday\n"
             "[3 matching lines in 2 files.]"
         ),
     ]
@@ -256,7 +273,7 @@ async def test_a_search_cuts_a_long_line_around_its_match() -> None:
     result = await tool.run({"pattern": "dentist"})
 
     assert result == ToolResult(
-        "/long.md (2026-11-29 13:00)\n"
+        "2026-11-29 13:00  /long.md\n"
         f"1: …{'a' * 100}dentist{'b' * 193}…\n"
         "[1 matching line in 1 file.]"
     )

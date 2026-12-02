@@ -29,7 +29,7 @@ _OLDEST = datetime.min.replace(tzinfo=UTC)
 class Entry:
     name: str
     is_dir: bool
-    size: int | None = None
+    lines: int | None = None
     modified: datetime | None = None
     summary: str | None = None
     file_count: int | None = None
@@ -138,14 +138,13 @@ class FileSystem:
             compiled = regex.compile(pattern, regex.IGNORECASE if ignore_case else 0)
         except regex.error as e:
             raise InvalidPatternError(pattern, str(e)) from None
-        deadline = time.monotonic() + self._grep_seconds
         target = _parse_path(path)
         located = await self._files_under(target)
         if not located and not self._is_mount_point_or_above(target):
             raise PathNotFoundError(target)
         by_path = sorted(located, key=lambda item: str(item.file.path))
         newest_first = sorted(by_path, key=lambda item: item.file.modified or _OLDEST, reverse=True)
-        return Search(newest_first, compiled, deadline)
+        return Search(newest_first, compiled, time.monotonic() + self._grep_seconds)
 
     async def _on_file[T](
         self, path: PurePosixPath, operation: Callable[[Mount, PurePosixPath], Awaitable[T]]
@@ -191,7 +190,7 @@ class FileSystem:
 def _entry(path: PurePosixPath, files: Sequence[File]) -> Entry:
     if len(files) == 1 and files[0].path == path:
         file = files[0]
-        return Entry(path.name, False, file.size, file.modified, file.summary)
+        return Entry(path.name, False, file.lines, file.modified, file.summary)
     times = [file.modified for file in files if file.modified is not None]
     return Entry(path.name, True, modified=max(times, default=None), file_count=len(files))
 

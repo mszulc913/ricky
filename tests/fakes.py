@@ -12,7 +12,7 @@ from opentelemetry import trace
 
 from ricky.conversation import Conversation, ConversationState
 from ricky.failures import Failure
-from ricky.fs import File, Mount, PathNotFoundError, first_line
+from ricky.fs import File, Mount, PathNotFoundError
 from ricky.integrations.web.fetch import Page, PageFetcher
 from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
@@ -461,18 +461,20 @@ class FakeMount(Mount):
         self,
         texts: Mapping[str, tuple[str, datetime]],
         *,
+        files_delay: float = 0.0,
         read_delay: float = 0.0,
         failures: Mapping[str, Exception] | None = None,
     ) -> None:
         self.texts = {PurePosixPath(name): text for name, text in texts.items()}
         self.reads: list[PurePosixPath] = []
+        self._files_delay = files_delay
         self._read_delay = read_delay
         self._failures = {PurePosixPath(name): error for name, error in (failures or {}).items()}
 
     async def files(self) -> list[File]:
+        await asyncio.sleep(self._files_delay)
         return [
-            File(path, size=len(text), modified=modified, summary=first_line(text))
-            for path, (text, modified) in self.texts.items()
+            File.from_text(path, text, modified) for path, (text, modified) in self.texts.items()
         ]
 
     async def read(self, path: PurePosixPath) -> str:

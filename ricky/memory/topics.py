@@ -124,7 +124,7 @@ class TopicsMount(Mount):
             except _STORE_ERRORS:
                 files.append(File(path))
                 continue
-            files.append(File(path, len(text), modified, first_line(text)))
+            files.append(File.from_text(path, text, modified))
         return files
 
     async def read(self, path: PurePosixPath) -> str:
