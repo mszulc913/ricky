@@ -167,7 +167,7 @@ async def test_the_mount_shows_the_memory_as_one_file(tmp_path: Path) -> None:
     files = await mount.files()
     text = await mount.read(HERE)
 
-    assert files == [File(HERE, 35, NOON, "Marcin lives in Warsaw.")]
+    assert files == [File(HERE, 3, NOON, "Marcin lives in Warsaw.")]
     assert text == "\nMarcin lives in Warsaw.\nLikes tea."
 
 

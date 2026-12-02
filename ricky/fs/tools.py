@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from enum import StrEnum
 from zoneinfo import ZoneInfo
@@ -14,6 +14,7 @@ _MAX_CHARACTERS = 4_000
 _FOOTER_ROOM = 200
 _HIT_MARGIN = 100
 _TIME_FORMAT = "%Y-%m-%d %H:%M"
+_COLUMN_GAP = "  "
 
 
 class GrepMode(StrEnum):
@@ -45,8 +46,9 @@ class ListFiles(Tool[ListFilesArgs]):
     @property
     def description(self) -> str:
         return (
-            "List a directory, newest first. A file shows its size, its last change and its "
-            "first line; a directory shows how many files it holds."
+            "List a directory, newest first, like ls -l. Each row shows the size (lines in a "
+            "file, files in a directory), the last change, the name and the file's first line. "
+            "A directory name ends with /."
         )
 
     async def _run(self, args: ListFilesArgs) -> ToolResult:
@@ -57,7 +59,7 @@ class ListFiles(Tool[ListFilesArgs]):
         if not entries:
             return ToolResult("[The directory is empty.]")
         timezone = self._timezone.read()
-        rows = [_entry_row(entry, timezone) for entry in entries[args.skip :]]
+        rows = _aligned([_entry_cells(entry, timezone) for entry in entries[args.skip :]])
         shown = _fitting(rows, self._max_characters - _FOOTER_ROOM)
         rest = len(rows) - shown
         footer = (
@@ -279,11 +281,15 @@ def _result_blocks(
 ) -> list[str]:
     match mode:
         case GrepMode.FILES:
-            details = [
-                _count(len(found.hits), "matching line", "matching lines"),
-                *_time(found.file.modified, timezone),
-            ]
-            return [_row(str(found.file.path), details, found.file.summary)][skip:]
+            row = _joined(
+                [
+                    _count(len(found.hits), "matching line", "matching lines"),
+                    _time(found.file.modified, timezone),
+                    str(found.file.path),
+                    found.file.summary or "",
+                ]
+            )
+            return [row][skip:]
         case GrepMode.COUNT:
             return [f"{found.file.path}: {len(found.hits)}"][skip:]
         case GrepMode.LINES:
@@ -307,7 +313,7 @@ def _line_blocks(
         )
         printed = max(printed, last)
     if blocks:
-        header = _row(str(found.file.path), _time(found.file.modified, timezone), None)
+        header = _joined([_time(found.file.modified, timezone), str(found.file.path)])
         blocks[0] = f"{header}\n{blocks[0]}"
     return blocks
 
@@ -320,21 +326,33 @@ def _line_row(number: int, line: str, hit: Hit | None) -> str:
     return f"{number}: {before}{_cut(line[start:], 3 * _HIT_MARGIN)}"
 
 
-def _entry_row(entry: Entry, timezone: ZoneInfo) -> str:
+def _entry_cells(entry: Entry, timezone: ZoneInfo) -> list[str]:
+    time = _time(entry.modified, timezone)
     if entry.is_dir:
-        size = [] if entry.file_count is None else [_count(entry.file_count, "file", "files")]
-        return _row(f"{entry.name}/", [*size, *_time(entry.modified, timezone)], entry.summary)
-    size = [] if entry.size is None else [_count(entry.size, "character", "characters")]
-    return _row(entry.name, [*size, *_time(entry.modified, timezone)], entry.summary)
+        files = "" if entry.file_count is None else _count(entry.file_count, "file", "files")
+        return [files, time, f"{entry.name}/", ""]
+    lines = "" if entry.lines is None else _count(entry.lines, "line", "lines")
+    return [lines, time, entry.name, entry.summary or ""]
 
 
-def _row(name: str, details: Sequence[str], summary: str | None) -> str:
-    row = f"{name} ({', '.join(details)})" if details else name
-    return row if summary is None else f"{row}: {summary}"
+def _aligned(rows: Sequence[Sequence[str]]) -> list[str]:
+    widths = [max(len(cell) for cell in column) for column in zip(*rows, strict=True)]
+    return [
+        _joined(
+            cell.rjust(width) if column == 0 else cell.ljust(width)
+            for column, (cell, width) in enumerate(zip(row, widths, strict=True))
+            if width
+        ).rstrip()
+        for row in rows
+    ]
 
 
-def _time(modified: datetime | None, timezone: ZoneInfo) -> list[str]:
-    return [] if modified is None else [f"{modified.astimezone(timezone):{_TIME_FORMAT}}"]
+def _joined(cells: Iterable[str]) -> str:
+    return _COLUMN_GAP.join(cell for cell in cells if cell)
+
+
+def _time(modified: datetime | None, timezone: ZoneInfo) -> str:
+    return "" if modified is None else f"{modified.astimezone(timezone):{_TIME_FORMAT}}"
 
 
 def _fitting(rows: Sequence[str], budget: int) -> int:

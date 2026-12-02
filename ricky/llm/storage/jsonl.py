@@ -56,25 +56,33 @@ CONVERSATIONS = "conversations"
 
 class JsonlSessionStore(SessionStore):
     def __init__(self, root: Path) -> None:
-        self._root = root
+        self.root = root
+        self._open: set[SessionID] = set()
 
     async def create_session(
         self, name: str, *, trace_id: str | None = None, background: bool = False
     ) -> SessionMetadata:
-        self._root.mkdir(parents=True, exist_ok=True)
+        self.root.mkdir(parents=True, exist_ok=True)
 
         header = _SessionHeader(name=name, trace_id=trace_id, background=background)
         with self.session_path(header.session_id).open("w", encoding="utf-8") as file:
             file.write(_RecordAdapter.dump_json(header, exclude_none=True).decode() + "\n")
+        self._open.add(header.session_id)
         return header.metadata
 
+    async def close_session(self, session_id: SessionID) -> None:
+        self._open.discard(session_id)
+
+    def is_open(self, session_id: SessionID) -> bool:
+        return session_id in self._open
+
     async def list_sessions(self) -> list[SessionMetadata]:
-        if not self._root.is_dir():
+        if not self.root.is_dir():
             return []
 
         sessions = [
             header.metadata
-            for path in self._root.iterdir()
+            for path in self.root.iterdir()
             if path.suffix == ".jsonl"
             if (header := self._read_header(path)) is not None
         ]
@@ -118,7 +126,7 @@ class JsonlSessionStore(SessionStore):
                 file.write(_RecordAdapter.dump_json(entry).decode() + "\n")
 
     def session_path(self, session_id: SessionID) -> Path:
-        return self._root / f"{session_id}.jsonl"
+        return self.root / f"{session_id}.jsonl"
 
     def _read_header(self, path: Path) -> "_SessionHeader | None":
         parsed = _parse_header(path)

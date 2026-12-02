@@ -127,6 +127,25 @@ async def test_a_created_session_reads_back(tmp_path: Path) -> None:
     assert session.entries == []
 
 
+async def test_a_created_session_is_open_until_it_is_closed(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+
+    while_open = store.is_open(metadata.id)
+    await store.close_session(metadata.id)
+    after_close = store.is_open(metadata.id)
+
+    assert (while_open, after_close) == (True, False)
+
+
+async def test_a_session_from_an_earlier_run_is_not_open(tmp_path: Path) -> None:
+    metadata = await JsonlSessionStore(tmp_path).create_session("errands")
+
+    is_open = JsonlSessionStore(tmp_path).is_open(metadata.id)
+
+    assert is_open is False
+
+
 async def test_listing_sessions_reports_every_created_one(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     first = await store.create_session("errands")

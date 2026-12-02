@@ -1,7 +1,19 @@
+from datetime import UTC, datetime
+
 import pytest
 
 from ricky.config import ConfigStore, Language
-from ricky.llm.prompt import LanguageSection, silence_tick
+from ricky.llm.prompt import (
+    CUT_OFF_NOTE,
+    LanguageSection,
+    SpokenPart,
+    silence_tick,
+    spoken_parts,
+    system_notice,
+    utterance,
+)
+
+NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
 TICK_RULES = (
     "Follow up in one short sentence: ask if the human is still there, or pick up the open "
@@ -33,6 +45,49 @@ def test_a_silence_tick_tells_the_silence_the_ticks_left_and_what_to_do(
     text = silence_tick(count, limit, silent_for)
 
     assert text == f"{expected}\n{TICK_RULES}"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("buy milk", [SpokenPart(None, "buy milk")], id="plain"),
+        pytest.param(
+            "<laugh>Good morning.", [SpokenPart(None, "<laugh>Good morning.")], id="emotion tag"
+        ),
+        pytest.param(
+            f"{system_notice('Tick.\nStay quiet.', NOON)}\nhi",
+            [SpokenPart(None, "\nhi")],
+            id="notice",
+        ),
+        pytest.param(CUT_OFF_NOTE, [], id="cut off"),
+        pytest.param(
+            f"a {CUT_OFF_NOTE} b {system_notice('Job.', NOON)} c",
+            [SpokenPart(None, "a  b  c")],
+            id="two blocks",
+        ),
+        pytest.param(
+            utterance("buy milk", "u-1", "anna"), [SpokenPart("anna", "buy milk")], id="utterance"
+        ),
+        pytest.param(
+            f"{system_notice('Job.', NOON)}\n"
+            f"{utterance('buy milk', 'u-1', 'anna')}\n"
+            f"{utterance('and eggs\nplease', 'u-2', 'unknown-3')}",
+            [SpokenPart("anna", "buy milk"), SpokenPart("unknown-3", "and eggs\nplease")],
+            id="notice and two speakers",
+        ),
+        pytest.param(
+            f"hi {utterance('buy milk', 'u-1', 'anna')} bye",
+            [SpokenPart(None, "hi "), SpokenPart("anna", "buy milk"), SpokenPart(None, " bye")],
+            id="text around an utterance",
+        ),
+    ],
+)
+def test_a_message_splits_into_what_each_speaker_said_without_system_markup(
+    text: str, expected: list[SpokenPart]
+) -> None:
+    result = spoken_parts(text)
+
+    assert result == expected
 
 
 @pytest.mark.parametrize(

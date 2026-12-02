@@ -71,6 +71,7 @@ from tests.helpers import (
     build_speakers,
     stream,
     until,
+    write_session_header,
     write_summarized_session,
 )
 
@@ -700,6 +701,51 @@ async def test_the_model_can_write_a_topic(tmp_path: Path) -> None:
     ]
     topic_path = tmp_path / "ricky" / "memory" / "topics" / "shopping-list.md"
     assert topic_path.read_text(encoding="utf-8") == "milk"
+
+
+async def test_the_model_can_search_its_past_conversations() -> None:
+    root = Config().storage.root / "conversations"
+    yesterday = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+    session_id = write_session_header(root, "Check the calendar.", yesterday, background=True)
+    await JsonlSessionStore(root).append(
+        session_id,
+        MessageEntry(
+            message=Message(role="assistant", content=[Text(content="The dentist is on Friday.")]),
+            timestamp=yesterday,
+        ),
+    )
+    system = await system_message()
+    tool_call = ToolCall(
+        name="grep_files",
+        id="call-1",
+        arguments='{"pattern": "dentist", "path": "/conversations"}',
+    )
+    harness = build_typed(
+        [[tool_call], [TextDelta(content="on Friday.")]], lines=["when is the dentist\n"]
+    )
+
+    await run(harness.assistant)
+
+    user_message = Message(role="user", content=[Text(content="when is the dentist")])
+    assert [request.messages for request in agent_requests(harness.completion)] == [
+        (system, user_message),
+        (
+            system,
+            user_message,
+            Message(role="assistant", content=[tool_call]),
+            Message(
+                role="tool",
+                content=[
+                    Text(
+                        content="2026-11-02 13:00  /conversations/2026/11/02-1300.md\n"
+                        "3: 13:00 you: The dentist is on Friday.\n"
+                        "[1 matching line in 1 file.]"
+                    )
+                ],
+                tool_call_id="call-1",
+            ),
+        ),
+    ]
 
 
 async def test_a_search_finds_the_job_history_and_leaves_notes_and_jobs_to_the_prompt() -> None:
