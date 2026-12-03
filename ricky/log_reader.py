@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from ricky.config import log_path, log_paths
+from ricky.paths import log_path, log_paths
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 
 type Level = Literal["info", "warn", "error"]

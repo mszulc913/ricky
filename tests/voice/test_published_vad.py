@@ -3,8 +3,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from ricky.config import listening_socket_path
 from ricky.listening import ListeningPublisher, ListeningSample
+from ricky.paths import listening_socket_path
 from ricky.robot import AudioFrame, Doa
 from ricky.voice.vad import PublishedVAD, VoiceActivity
 from tests.fakes import FakeVoiceActivityDetector, silence_frame, speech_frame

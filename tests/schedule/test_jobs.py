@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ricky.llm.tools import ToolResult
+from ricky.llm.tool import ToolResult
 from ricky.schedule import DueJob, Job, JobKind, JobRefusedError, Jobs
 from tests.helpers import TIMEZONE
 

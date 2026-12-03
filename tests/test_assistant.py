@@ -22,7 +22,6 @@ from ricky.config import (
     ConfigError,
     ConfigStore,
     TtsConfig,
-    job_history_path,
     open_config_store,
 )
 from ricky.conversation.inbox import Inbox
@@ -46,6 +45,7 @@ from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.memory.memory import Memory
 from ricky.memory.notes import Note, Notes, NotesFile
 from ricky.memory.topics import Topics
+from ricky.paths import job_history_path
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
@@ -188,6 +188,7 @@ def build_typed(
     tasks: BackgroundTasks | None = None,
     timezone: ZoneInfo | None = None,
     backup: BackupConfig | None = None,
+    plugins: dict[str, object] | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
@@ -195,6 +196,7 @@ def build_typed(
         tts=tts if tts is not None else TtsConfig(emotion_tags=()),
         timezone=timezone if timezone is not None else TIMEZONE.read(),
         backup=backup or BackupConfig(),
+        plugins=plugins or {},
     )
     assistant = build_assistant(
         config_store=config_store,
@@ -470,6 +472,24 @@ async def test_a_typed_line_reaches_the_model() -> None:
     assert [request.messages for request in agent_requests(harness.completion)] == [
         (system, Message(role="user", content=[Text(content="how are you")])),
     ]
+
+
+@pytest.mark.parametrize(
+    ("plugins", "offered"),
+    [
+        pytest.param({}, {"weather"}, id="enabled"),
+        pytest.param({"weather": {"enabled": False}}, set(), id="disabled"),
+    ],
+)
+async def test_the_model_gets_the_tools_of_each_enabled_plugin(
+    plugins: dict[str, object], offered: set[str]
+) -> None:
+    harness = build_typed([[TextDelta(content="hi there.")]], lines=["hi\n"], plugins=plugins)
+
+    await run(harness.assistant)
+
+    [request] = agent_requests(harness.completion)
+    assert {tool.name for tool in request.tools} & {"weather"} == offered
 
 
 async def test_the_emotion_tags_follow_the_system_prompt() -> None:
@@ -1106,6 +1126,7 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
         ),
     )
     assert "sleep" not in [tool.name for tool in request.tools]
+    assert {tool.name for tool in request.tools} >= {"current_time", "weather"}
     assert session.metadata.background
 
 

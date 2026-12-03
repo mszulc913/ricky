@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from ricky.config import ConfigStore, settings_path
+from ricky.config import ConfigStore
 from ricky.dashboard.auth import (
     LoginLimiter,
     ensure_token,
@@ -14,6 +14,7 @@ from ricky.dashboard.auth import (
     valid_session,
 )
 from ricky.dashboard.errors import DashboardError
+from ricky.paths import settings_path
 
 
 def test_a_session_cookie_is_valid_for_the_same_token() -> None:

@@ -10,7 +10,7 @@ import structlog
 from opentelemetry.trace import format_span_id, format_trace_id, get_current_span
 from structlog.typing import EventDict, WrappedLogger
 
-from ricky.config import LOG_BACKUPS, log_path
+from ricky.paths import LOG_BACKUPS, log_path
 
 LOG_MAX_BYTES = 1_000_000
 

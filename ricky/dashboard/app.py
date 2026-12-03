@@ -9,15 +9,7 @@ from pathlib import Path
 from aiohttp import hdrs, web
 from aiohttp.typedefs import Handler
 
-from ricky.config import (
-    Config,
-    ConfigError,
-    ConfigStore,
-    DashboardConfig,
-    dashboard_dir,
-    listening_socket_path,
-    telemetry_path,
-)
+from ricky.config import Config, ConfigError, ConfigStore, DashboardConfig
 from ricky.dashboard import data, logs, pages, queries, system, voices
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,
@@ -34,6 +26,7 @@ from ricky.dashboard.tls import ensure_certificate, server_context
 from ricky.dashboard.transcripts import EntriesEvent, SessionEvent, TranscriptFeed
 from ricky.llm.storage import CONVERSATIONS
 from ricky.logging import get_logger
+from ricky.paths import dashboard_dir, listening_socket_path, telemetry_path
 from ricky.storage import Storage
 
 logger = get_logger()

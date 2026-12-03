@@ -10,7 +10,8 @@ import numpy as np
 from opentelemetry import trace
 from opentelemetry.trace import Span
 
-from ricky.config import ConfigView, TtsConfig
+from ricky.config import TtsConfig
+from ricky.config_types import ConfigView
 from ricky.conversation.render.base import Renderer, TurnOutput
 from ricky.llm.types import EndSession, TextDelta, ToolCall, TurnEvent
 from ricky.robot import PCM, Activity, ActivitySwitch, Audio, AudioDevice, MotionDevice

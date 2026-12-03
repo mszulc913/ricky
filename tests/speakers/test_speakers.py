@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from structlog.testing import capture_logs
 
-from ricky.config import speakers_path
+from ricky.paths import speakers_path
 from ricky.speakers import (
     AnswerResult,
     Outcome,

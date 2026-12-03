@@ -15,14 +15,10 @@ from ricky.config import (
     ConfigError,
     ConfigOption,
     ConfigStore,
-    EnvVar,
     Language,
     LlmConfig,
-    ModelVisible,
     OpenRouterTtsConfig,
     PiperTtsConfig,
-    Required,
-    Secret,
     StorageConfig,
     SttConfig,
     TelemetryConfig,
@@ -35,9 +31,10 @@ from ricky.config import (
     format_settings,
     open_config_store,
     overridden_paths,
-    settings_path,
     walk,
 )
+from ricky.config_types import EnvVar, ModelVisible, Required, Secret
+from ricky.paths import settings_path
 from tests.helpers import build_config
 
 RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
@@ -288,6 +285,42 @@ def test_a_bad_value_is_rejected() -> None:
     write_settings({"conversation": {"tick_interval": "soon"}})
 
     with pytest.raises(ConfigError, match="tick_interval"):
+        _ = open_config_store().current
+
+
+def test_a_plugin_reads_its_settings_from_its_section() -> None:
+    write_settings({"plugins": {"weather": {"enabled": False, "station_id": "0-0-0-115"}}})
+
+    plugins = open_config_store().current.plugins
+
+    assert plugins.model_dump() == {"weather": {"enabled": False, "station_id": "0-0-0-115"}}
+
+
+@pytest.mark.parametrize(
+    ("plugins", "message"),
+    [
+        pytest.param({"wether": {}}, r"plugins\.wether: Extra inputs", id="unknown-plugin"),
+        pytest.param(
+            {"weather": {"station": "x"}},
+            r"plugins\.weather\.station: Extra inputs",
+            id="unknown-setting",
+        ),
+        pytest.param(
+            {"weather": {"enabled": "maybe"}},
+            r"plugins\.weather\.enabled: Input should be a valid boolean",
+            id="bad-value",
+        ),
+        pytest.param(
+            {"weather": {"station_id": ""}},
+            r"plugins\.weather\.station_id: String should have at least 1 character",
+            id="empty-station",
+        ),
+    ],
+)
+def test_a_bad_plugin_section_is_rejected(plugins: dict[str, object], message: str) -> None:
+    write_settings({"plugins": plugins})
+
+    with pytest.raises(ConfigError, match=message):
         _ = open_config_store().current
 
 
@@ -749,6 +782,8 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "backup.keep",
         "backup.recordings",
         "backup.speakers",
+        "plugins.weather.enabled",
+        "plugins.weather.station_id",
     ]
 
 
@@ -767,6 +802,7 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
         "conversation.max_ticks",
         "conversation.max_turn_duration",
         "backup.schedule",
+        "plugins.weather.station_id",
     ]
 
 

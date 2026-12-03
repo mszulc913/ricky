@@ -12,7 +12,7 @@ from ricky.llm.completion import (
     Request,
     RetryableCompletionError,
 )
-from ricky.llm.tools import Tool
+from ricky.llm.tool import Tool
 from ricky.llm.types import (
     Event,
     Image,

@@ -4,13 +4,7 @@ from collections.abc import AsyncIterable, Awaitable, Callable, Iterator, Sequen
 from contextlib import AsyncExitStack, contextmanager, suppress
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import (
-    ConfigError,
-    ConfigStore,
-    check_config,
-    listening_socket_path,
-    speakers_path,
-)
+from ricky.config import ConfigError, ConfigStore, check_config
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures
 from ricky.failures.reporter import FailureReporter
@@ -22,6 +16,7 @@ from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
+from ricky.paths import listening_socket_path, speakers_path
 from ricky.recordings import RECORDINGS, Recorder
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob

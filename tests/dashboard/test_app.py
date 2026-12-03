@@ -16,15 +16,7 @@ from aiohttp import ClientResponse, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request, unused_port
 from structlog.testing import capture_logs
 
-from ricky.config import (
-    Config,
-    ConfigStore,
-    job_history_path,
-    listening_socket_path,
-    open_config_store,
-    settings_path,
-    speakers_path,
-)
+from ricky.config import Config, ConfigStore, open_config_store
 from ricky.dashboard import app as dashboard_app
 from ricky.dashboard import logs as dashboard_logs
 from ricky.dashboard import system
@@ -34,6 +26,7 @@ from ricky.dashboard.pages import PAGES, login, page
 from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
+from ricky.paths import job_history_path, listening_socket_path, settings_path, speakers_path
 from ricky.recordings import RecordingStore
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore

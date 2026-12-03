@@ -5,10 +5,10 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.fs.filesystem import Entry, FileHits, FileSystem, Hit, InvalidPatternError
 from ricky.fs.mount import FsError, PathIsADirectoryError, PathIsAFileError, PathNotFoundError
-from ricky.llm.tools import Tool, ToolArgs, ToolResult
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
 
 _MAX_CHARACTERS = 4_000
 _FOOTER_ROOM = 200

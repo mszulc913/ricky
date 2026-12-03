@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from ricky import tracing
-from ricky.config import telemetry_path
 from ricky.dashboard.usage import usage_totals
 from ricky.llm.types import Usage
+from ricky.paths import telemetry_path
 from ricky.span_store import RETENTION_DAYS, Span, SpanLink, open_span_reader
 from ricky.tracing import INPUT_KIND, SPEECH_DURATION, SPEECH_STARTED_NS, InputKind
 

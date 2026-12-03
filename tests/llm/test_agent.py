@@ -18,7 +18,8 @@ from ricky.llm.completion import (
 )
 from ricky.llm.context import AgentContext, Draft
 from ricky.llm.storage import JsonlSessionStore, SessionStore
-from ricky.llm.tools import Move, Sleep, Tool, ToolArgs, ToolResult, Wait
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
+from ricky.llm.tools import Move, Sleep, Wait
 from ricky.llm.types import (
     EndSession,
     Event,
@@ -151,6 +152,13 @@ def tool_results(context: AgentContext) -> list[str]:
 
 async def collect(events: AsyncIterator[TurnEvent]) -> list[TurnEvent]:
     return [event async for event in events]
+
+
+def test_two_tools_with_one_name_are_refused() -> None:
+    tools = [Sleep(), Wait(), Sleep()]
+
+    with pytest.raises(ValueError, match="tool names are not unique: sleep"):
+        Agent(FakeCompletion([]), tools, llm_config())
 
 
 async def test_turn_streams_deltas_and_records_the_answer() -> None:

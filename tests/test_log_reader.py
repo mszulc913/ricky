@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from ricky.config import log_path
 from ricky.log_reader import Level, LogEntry, LogScan, LogsUnavailableError, log_history, log_tail
+from ricky.paths import log_path
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 
 AT = "2026-10-31T10:00:00+01:00"

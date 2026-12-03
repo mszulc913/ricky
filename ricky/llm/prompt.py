@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from ricky.config import LANGUAGE_NAMES, ConfigView, Language
+from ricky.config import LANGUAGE_NAMES, Language
+from ricky.config_types import ConfigView
 from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
-from ricky.llm.tools import CurrentTime, Sleep, Wait
+from ricky.llm.tools import Sleep, Wait
 from ricky.logging import get_logger
 from ricky.memory.notes import AddNote, CompleteNote
 
@@ -226,7 +227,7 @@ class StartTimeSection:
         return (
             f"This conversation started on {start:%Y-%m-%d, %A, at %H:%M}. Time passes while you "
             "talk, so do not take this as the time now. When the exact time matters, call "
-            f"`{CurrentTime.name}`."
+            "`current_time`."
         )
 
 

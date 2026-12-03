@@ -1,7 +1,8 @@
 import asyncio
 from collections.abc import Callable
 
-from ricky.config import ConfigView, ConversationConfig
+from ricky.config import ConversationConfig
+from ricky.config_types import ConfigView
 from ricky.llm.prompt import silence_tick
 from ricky.tracing import untraced_context
 

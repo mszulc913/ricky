@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.config import speakers_path
+from ricky.paths import speakers_path
 from ricky.speakers import (
     Answer,
     ForeignVoiceStoreError,

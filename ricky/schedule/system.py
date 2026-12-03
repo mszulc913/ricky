@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.cron import next_fire
 from ricky.failures import Failures, SystemJobFailed
 from ricky.llm.tools import InspectLogs

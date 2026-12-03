@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from ricky.config import listening_socket_path
 from ricky.dashboard.listening import (
     SUBSCRIPTION_LIMIT,
     WINDOW_NS,
@@ -12,6 +11,7 @@ from ricky.dashboard.listening import (
     ListeningSubscription,
 )
 from ricky.listening import ListeningPublisher, ListeningSample
+from ricky.paths import listening_socket_path
 
 
 def sample(at_ns: int) -> ListeningSample:

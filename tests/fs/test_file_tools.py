@@ -6,7 +6,7 @@ import pytest
 
 from ricky.fs import FileSystem, FileView
 from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
-from ricky.llm.tools import Tool, ToolResult
+from ricky.llm.tool import Tool, ToolResult
 from tests.fakes import FakeMount, FakeWritableMount
 from tests.helpers import TIMEZONE
 

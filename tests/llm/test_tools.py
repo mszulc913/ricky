@@ -7,26 +7,23 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import Field
 
-from ricky.config import Config, ConfigStore, config_options, log_path, settings_path
-from ricky.integrations.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
+from ricky.config import Config, ConfigStore, config_options
 from ricky.integrations.web.fetch import FetchError, Page
 from ricky.integrations.web.search import SearchError, SearchResult
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.llm.tools import (
-    CurrentTime,
     InspectLogs,
     Move,
     Settings,
     Sleep,
-    Tool,
-    ToolArgs,
-    ToolResult,
     Wait,
-    Weather,
     WebFetch,
     WebSearch,
+    current_time_tool,
 )
 from ricky.llm.types import EndSession, PerformMove, StayQuiet
 from ricky.llm.urls import UrlAllowlist
+from ricky.paths import log_path, settings_path
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 from tests.fakes import FakePageFetcher, FakeSearchEngine
 from tests.helpers import TIMEZONE, build_config_store
@@ -157,7 +154,7 @@ def test_wait_refuses_seconds_out_of_range(seconds: int) -> None:
 
 
 def run_current_time(
-    tool: CurrentTime, args: dict, timezone: ZoneInfo
+    tool: Tool, args: dict, timezone: ZoneInfo
 ) -> tuple[ToolResult, tuple[ToolResult, ToolResult]]:
     # the minute can roll over during the run; the tool's reading falls on one side of it
     before = ToolResult(f"{datetime.now(tz=timezone).strftime(TIME_FORMAT)} ({timezone.key})")
@@ -175,7 +172,7 @@ def run_current_time(
 )
 def test_current_time_falls_back_to_the_local_timezone(args: dict) -> None:
     warsaw = ZoneInfo("Europe/Warsaw")
-    tool = CurrentTime(build_config_store(timezone=warsaw).timezone)
+    tool = current_time_tool(build_config_store(timezone=warsaw).timezone)
 
     result, expected = run_current_time(tool, args, warsaw)
 
@@ -184,7 +181,7 @@ def test_current_time_falls_back_to_the_local_timezone(args: dict) -> None:
 
 def test_current_time_uses_the_requested_timezone() -> None:
     tokyo = ZoneInfo("Asia/Tokyo")
-    tool = CurrentTime(build_config_store(timezone="Europe/Warsaw").timezone)
+    tool = current_time_tool(build_config_store(timezone="Europe/Warsaw").timezone)
 
     result, expected = run_current_time(tool, {"timezone": "Asia/Tokyo"}, tokyo)
 
@@ -200,7 +197,7 @@ def test_current_time_uses_the_requested_timezone() -> None:
     ],
 )
 def test_current_time_rejects_unusable_timezones(timezone: str) -> None:
-    tool = CurrentTime(build_config_store(timezone="UTC").timezone)
+    tool = current_time_tool(build_config_store(timezone="UTC").timezone)
 
     result = asyncio.run(tool.run({"timezone": timezone}))
 
@@ -212,120 +209,12 @@ def test_current_time_rejects_unusable_timezones(timezone: str) -> None:
 def test_current_time_follows_an_edited_timezone() -> None:
     tokyo = ZoneInfo("Asia/Tokyo")
     store = build_config_store(timezone="Europe/Warsaw")
-    tool = CurrentTime(store.timezone)
+    tool = current_time_tool(store.timezone)
     store.apply({"timezone": "Asia/Tokyo"})
 
     result, expected = run_current_time(tool, {}, tokyo)
 
     assert result in expected
-
-
-class FakeMeteoGate(MeteoGate):
-    def __init__(self, observations: StationObservations | WeatherError) -> None:
-        self.observations = observations
-        self.station_ids: list[str] = []
-
-    async def fetch_weather(self, wigos_id: str) -> StationObservations:
-        self.station_ids.append(wigos_id)
-        if isinstance(self.observations, WeatherError):
-            raise self.observations
-        return self.observations
-
-
-def test_weather_returns_latest_station_observations() -> None:
-    observations = StationObservations(
-        wigos_id="0-20000-0-12375",
-        readings={
-            "air_temperature": Reading(
-                value=20.5,
-                time=datetime(2026, 9, 12, 6, tzinfo=ZoneInfo("UTC")),
-                unit="°C",
-            )
-        },
-    )
-    gate = FakeMeteoGate(observations)
-
-    result = asyncio.run(Weather(build_config_store(timezone="UTC").timezone, gate).run({}))
-
-    assert json.loads(result.result) == observations.model_dump(mode="json")
-    assert gate.station_ids == ["0-20000-0-12375"]
-
-
-def test_weather_uses_the_requested_station() -> None:
-    observations = StationObservations(
-        wigos_id="0-0-0-115",
-    )
-    gate = FakeMeteoGate(observations)
-    tool = Weather(build_config_store(timezone="UTC").timezone, gate)
-
-    result = asyncio.run(tool.run({"station_id": "0-0-0-115"}))
-
-    assert result == ToolResult(json.dumps(observations.model_dump(mode="json")))
-    assert gate.station_ids == ["0-0-0-115"]
-
-
-def test_weather_reports_times_in_the_local_timezone() -> None:
-    warsaw = ZoneInfo("Europe/Warsaw")
-    observations = StationObservations(
-        wigos_id="0-20000-0-12375",
-        readings={
-            "air_temperature": Reading(
-                value=20.5,
-                time=datetime(2026, 9, 12, 14, 30, tzinfo=ZoneInfo("UTC")),
-                unit="°C",
-            )
-        },
-    )
-    gate = FakeMeteoGate(observations)
-
-    result = asyncio.run(Weather(build_config_store(timezone=warsaw).timezone, gate).run({}))
-
-    expected = Reading(
-        value=20.5,
-        time=datetime(2026, 9, 12, 16, 30, tzinfo=warsaw),
-        unit="°C",
-    )
-    assert json.loads(result.result) == StationObservations(
-        wigos_id="0-20000-0-12375", readings={"air_temperature": expected}
-    ).model_dump(mode="json")
-
-
-def test_weather_follows_an_edited_timezone() -> None:
-    warsaw = ZoneInfo("Europe/Warsaw")
-    observations = StationObservations(
-        wigos_id="0-20000-0-12375",
-        readings={
-            "air_temperature": Reading(
-                value=20.5,
-                time=datetime(2026, 9, 12, 14, 30, tzinfo=ZoneInfo("UTC")),
-                unit="°C",
-            )
-        },
-    )
-    store = build_config_store(timezone="UTC")
-    tool = Weather(store.timezone, FakeMeteoGate(observations))
-    store.apply({"timezone": "Europe/Warsaw"})
-
-    result = asyncio.run(tool.run({}))
-
-    expected = Reading(
-        value=20.5,
-        time=datetime(2026, 9, 12, 16, 30, tzinfo=warsaw),
-        unit="°C",
-    )
-    assert json.loads(result.result) == StationObservations(
-        wigos_id="0-20000-0-12375", readings={"air_temperature": expected}
-    ).model_dump(mode="json")
-
-
-def test_weather_reports_backend_errors() -> None:
-    gate = FakeMeteoGate(WeatherError("unavailable"))
-
-    result = asyncio.run(Weather(build_config_store(timezone="UTC").timezone, gate).run({}))
-
-    assert result == ToolResult(
-        json.dumps({"error": "Weather request failed: unavailable"}), is_error=True
-    )
 
 
 def test_settings_without_a_key_lists_every_visible_setting_and_no_secret() -> None:
@@ -364,6 +253,12 @@ def test_settings_lists_the_language_editable_unless_tts_is_piper(
         ("conversation.tick_interval", 60, 60.0, {"conversation": {"tick_interval": 60.0}}),
         ("timezone", "Asia/Tokyo", "Asia/Tokyo", {"timezone": "Asia/Tokyo"}),
         ("language", "pl", "pl", {"language": "pl"}),
+        (
+            "plugins.weather.station_id",
+            "0-0-0-115",
+            "0-0-0-115",
+            {"plugins": {"weather": {"station_id": "0-0-0-115"}}},
+        ),
     ],
 )
 def test_settings_applies_and_saves_the_validated_value(

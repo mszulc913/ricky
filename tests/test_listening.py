@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from ricky.config import listening_socket_path
 from ricky.listening import ListeningPublisher, ListeningSample
+from ricky.paths import listening_socket_path
 
 
 def sample(at_ns: int) -> ListeningSample:

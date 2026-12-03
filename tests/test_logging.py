@@ -12,9 +12,9 @@ import pytest
 from opentelemetry import _logs, trace
 from opentelemetry._logs import SeverityNumber
 
-from ricky.config import log_path
 from ricky.dashboard import logs
 from ricky.logging import get_logger, setup_logging
+from ricky.paths import log_path
 from ricky.service import RICKY_SERVICE
 from ricky.telemetry import otel_log_handler
 from tests.helpers import RecordedTelemetry, spans_named

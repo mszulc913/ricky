@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ricky.config import Config, ConfigStore, job_history_path, telemetry_path
+from ricky.config import Config, ConfigStore
 from ricky.dashboard import data
 from ricky.llm.storage import (
     JsonlSessionStore,
@@ -17,6 +17,7 @@ from ricky.llm.storage import (
     ToolsEntry,
 )
 from ricky.llm.types import Message, Text, ToolSpec, Usage
+from ricky.paths import job_history_path, telemetry_path
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.span_store import Span, SpanLink, SpanStore
 from tests.helpers import RECORDING_STARTED_AT, build_recording, write_session_header

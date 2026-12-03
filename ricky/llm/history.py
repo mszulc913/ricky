@@ -1,7 +1,7 @@
 import html
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.llm.prompt import HISTORY_PREAMBLE
 from ricky.llm.storage import Session, SessionStore, SummaryEntry
 

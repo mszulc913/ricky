@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigView
+from ricky.config_types import ConfigView
 from ricky.fs import File, Mount, PathNotFoundError
 from ricky.llm.prompt import spoken_parts
 from ricky.llm.storage import (

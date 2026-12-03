@@ -69,6 +69,7 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
 - [Speakers](docs/speakers.md): how ricky learns who speaks, and what it keeps about voices.
 - [Backups](docs/backups.md): back up ricky's memory and conversations, encrypted, and restore them.
+- [Plugins](docs/plugins.md): give the model a new tool, with its own settings.
 
 ## What ricky keeps and sends
 

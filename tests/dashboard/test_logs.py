@@ -2,8 +2,8 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ricky.config import log_path
 from ricky.dashboard import logs
+from ricky.paths import log_path
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 
 
