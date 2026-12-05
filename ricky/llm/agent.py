@@ -61,8 +61,7 @@ class Agent:
             effects: list[Effect] = []
             # TODO: parallelize
             for tool_call in tool_calls:
-                result = await self._run_tool(tool_call)
-                draft.add_tool_result(tool_call, result.result)
+                result = await self._run_tool(tool_call, draft)
                 effects.extend(result.effects)
             for effect in effects:
                 yield effect
@@ -73,14 +72,15 @@ class Agent:
             if len(quiet) == len(tool_calls):
                 return
 
-    async def _run_tool(self, tool_call: ToolCall) -> ToolResult:
+    async def _run_tool(self, tool_call: ToolCall, draft: Draft) -> ToolResult:
         tool = self._tools_by_name.get(tool_call.name)
         attributes = _tool_attributes(tool_call, tool)
         with tracer.start_as_current_span(
             f"{EXECUTE_TOOL} {tool_call.name}", attributes=attributes
         ) as span:
             result = await self._invoke_tool(tool_call, tool)
-            span.set_attribute("gen_ai.tool.call.result", result.result)
+            shown = draft.add_tool_result(tool_call, result.result)
+            span.set_attribute("gen_ai.tool.call.result", shown)
             if result.is_error:
                 span.set_status(Status(StatusCode.ERROR, result.result))
             return result

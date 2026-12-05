@@ -320,9 +320,11 @@ class FakePageFetcher(PageFetcher):
         self._page = page
         self._error = error
         self.urls: list[str] = []
+        self.max_characters: list[int] = []
 
-    async def _attempt(self, url: str, max_characters: int) -> Page:  # noqa: ARG002
+    async def _attempt(self, url: str, max_characters: int) -> Page:
         self.urls.append(url)
+        self.max_characters.append(max_characters)
         if self._error is not None:
             raise self._error
         if self._page is None:

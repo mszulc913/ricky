@@ -1,13 +1,14 @@
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import override
 from zoneinfo import ZoneInfo
 
 import pytest
 from opentelemetry import trace
 
+from ricky.fs import TempMount
 from ricky.llm.completion import CompletionStream, Request
 from ricky.llm.context import AgentContext, ClosedSession, Draft
 from ricky.llm.prompt import (
@@ -68,7 +69,9 @@ where the feeling changes, and never more than one per sentence.
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     persona_path.write_text(persona, encoding="utf-8")
     return AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
     )
 
 
@@ -155,6 +158,7 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
             EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")),
         ],
         urls=UrlAllowlist(),
+        temp=TempMount(),
     )
 
     await context.open_session()
@@ -166,7 +170,9 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
 
 async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
     )
 
     await context.open_session()
@@ -178,6 +184,7 @@ async def test_a_missing_persona_file_gives_the_default_persona(tmp_path: Path) 
     context = AgentContext(
         sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(tmp_path / "RICKY.md")],
         urls=UrlAllowlist(),
+        temp=TempMount(),
     )
 
     await context.open_session()
@@ -199,7 +206,9 @@ async def test_a_persona_path_that_is_a_directory_gives_the_default_persona(
     persona_path = tmp_path / "RICKY.md"
     persona_path.mkdir()
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
     )
 
     await context.open_session()
@@ -211,7 +220,9 @@ async def test_a_persona_that_is_not_utf8_gives_the_default_persona(tmp_path: Pa
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_bytes(b"\xff")
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)], urls=UrlAllowlist()
+        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
     )
 
     await context.open_session()
@@ -222,7 +233,9 @@ async def test_a_persona_that_is_not_utf8_gives_the_default_persona(tmp_path: Pa
 async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
-    context = AgentContext(sections=[PersonaSection(persona_path)], urls=UrlAllowlist())
+    context = AgentContext(
+        sections=[PersonaSection(persona_path)], urls=UrlAllowlist(), temp=TempMount()
+    )
 
     await context.open_session()
 
@@ -251,7 +264,9 @@ async def test_opening_an_open_session_keeps_its_prompt() -> None:
     )
     timezone = build_config_store(timezone=ZoneInfo("UTC")).timezone
     context = AgentContext(
-        sections=[StartTimeSection(timezone, now=lambda: next(clock))], urls=UrlAllowlist()
+        sections=[StartTimeSection(timezone, now=lambda: next(clock))],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
     )
     await context.open_session()
     first = context.messages()
@@ -263,14 +278,16 @@ async def test_opening_an_open_session_keeps_its_prompt() -> None:
 
 
 async def test_a_turn_needs_an_open_session() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
 
     with pytest.raises(RuntimeError, match="a turn needs an open session"):
         context.begin_turn(incoming())
 
 
 async def test_the_system_prompt_heads_the_transcript() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), temp=TempMount()
+    )
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
@@ -278,7 +295,7 @@ async def test_the_system_prompt_heads_the_transcript() -> None:
 
 
 async def test_an_empty_prompt_sends_no_system_message() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
 
     await context.open_session()
 
@@ -286,7 +303,7 @@ async def test_an_empty_prompt_sends_no_system_message() -> None:
 
 
 async def test_messages_are_a_snapshot_the_next_turn_does_not_touch() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     await record_turn(context)
 
     snapshot = context.messages()
@@ -297,7 +314,9 @@ async def test_messages_are_a_snapshot_the_next_turn_does_not_touch() -> None:
 
 
 async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), temp=TempMount()
+    )
     await record_turn(context, await streamed(TextDelta(content="hi")))
     draft = await begin_turn(context, "weather?")
 
@@ -316,7 +335,7 @@ async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
 
 
 async def test_closing_the_session_drops_the_transcript() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
     await context.close_session()
@@ -330,6 +349,7 @@ async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -
         sections=[StaticSection(SYSTEM_PROMPT)],
         tools=(Sleep(),),
         urls=UrlAllowlist(),
+        temp=TempMount(),
         storage=store,
     )
     await record_turn(context, await streamed(TextDelta(content="hi")))
@@ -343,7 +363,7 @@ async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -
 
 
 async def test_closing_an_unstored_session_returns_nothing() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     await record_turn(context)
 
     closed = await context.close_session()
@@ -356,7 +376,7 @@ async def test_closing_a_session_without_a_turn_returns_nothing(
     opened: bool, tmp_path: Path
 ) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
     if opened:
         await context.open_session()
 
@@ -367,7 +387,9 @@ async def test_closing_a_session_without_a_turn_returns_nothing(
 
 
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist())
+    context = AgentContext(
+        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), temp=TempMount()
+    )
     await record_turn(context)
     await context.close_session()
 
@@ -378,7 +400,7 @@ async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
 
 async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
     urls = UrlAllowlist()
-    context = AgentContext(sections=(), urls=urls)
+    context = AgentContext(sections=(), urls=urls, temp=TempMount())
 
     await begin_turn(context, "see https://example.com/page")
 
@@ -387,7 +409,7 @@ async def test_a_url_the_user_brought_in_becomes_fetchable() -> None:
 
 async def test_a_url_the_model_or_a_tool_wrote_stays_unfetchable() -> None:
     urls = UrlAllowlist()
-    context = AgentContext(sections=(), urls=urls)
+    context = AgentContext(sections=(), urls=urls, temp=TempMount())
     draft = await begin_turn(context)
 
     draft.add_reply(await streamed(TextDelta(content="see https://example.com/reply"), WEATHER))
@@ -400,7 +422,7 @@ async def test_a_url_the_model_or_a_tool_wrote_stays_unfetchable() -> None:
 
 async def test_closing_the_session_forgets_the_urls_it_allowed() -> None:
     urls = UrlAllowlist()
-    context = AgentContext(sections=(), urls=urls)
+    context = AgentContext(sections=(), urls=urls, temp=TempMount())
     await begin_turn(context, "read https://example.com/page")
 
     await context.close_session()
@@ -410,7 +432,7 @@ async def test_closing_the_session_forgets_the_urls_it_allowed() -> None:
 
 async def test_the_allowlist_the_tools_hold_survives_the_session_it_was_cleared_in() -> None:
     urls = UrlAllowlist()
-    context = AgentContext(sections=(), urls=urls)
+    context = AgentContext(sections=(), urls=urls, temp=TempMount())
 
     await context.close_session()
     await begin_turn(context, "read https://example.com/page")
@@ -420,7 +442,7 @@ async def test_the_allowlist_the_tools_hold_survives_the_session_it_was_cleared_
 
 async def test_nothing_is_stored_before_a_turn_finishes(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
     draft = await begin_turn(context)
 
     draft.add_reply(await streamed(TextDelta(content="hi")))
@@ -434,7 +456,10 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
 ) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
+        storage=store,
     )
     draft = await begin_turn(context)
 
@@ -449,7 +474,10 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
 async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
+        storage=store,
     )
     tracer = trace.get_tracer(__name__)
     reply = await streamed(TextDelta(content="Let me check."), WEATHER)
@@ -473,7 +501,7 @@ async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Pa
 
 async def test_the_stored_session_is_named_after_the_first_input(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
@@ -483,7 +511,7 @@ async def test_the_stored_session_is_named_after_the_first_input(tmp_path: Path)
 
 async def test_a_long_first_input_is_cut_down_to_a_name(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
 
     await (await begin_turn(context, "w" * 150)).finish()
 
@@ -493,7 +521,7 @@ async def test_a_long_first_input_is_cut_down_to_a_name(tmp_path: Path) -> None:
 
 async def test_a_given_session_name_replaces_the_first_input(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
     await context.open_session()
 
     await context.begin_turn(incoming("hello", "turn off the lights")).finish()
@@ -509,7 +537,11 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
     store = JsonlSessionStore(tmp_path)
     sleep = Sleep()
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], tools=[sleep], urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        tools=[sleep],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
+        storage=store,
     )
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
@@ -531,7 +563,10 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
 async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
+        storage=store,
     )
 
     await record_turn(context)
@@ -544,7 +579,7 @@ async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path
 
 async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
 
     await record_turn(context, await streamed(TextDelta(content="hi"), UsageEvent(USAGE)))
 
@@ -559,7 +594,11 @@ async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
 async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -> None:
     store = RecordingStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], tools=[Sleep()], urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        tools=[Sleep()],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
+        storage=store,
     )
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
@@ -571,7 +610,10 @@ async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -
 async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: Path) -> None:
     store = FailingOnceStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)], urls=UrlAllowlist(), storage=store
+        sections=[StaticSection(SYSTEM_PROMPT)],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
+        storage=store,
     )
     with pytest.raises(OSError, match="disk full"):
         await record_turn(context, await streamed(TextDelta(content="hi")))
@@ -586,7 +628,7 @@ async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: P
 
 async def test_every_turn_entry_records_the_time_it_was_added(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
     reply = await streamed(TextDelta(content="Let me check."), WEATHER)
     draft = await begin_turn(context)
     draft.add_reply(reply)
@@ -602,7 +644,7 @@ async def test_every_turn_entry_records_the_time_it_was_added(tmp_path: Path) ->
 
 async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
     await record_turn(context)
 
     await context.close_session()
@@ -617,7 +659,9 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
 
 async def test_a_prompt_that_fails_to_render_opens_no_session(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=[FailingOnceSection()], urls=UrlAllowlist(), storage=store)
+    context = AgentContext(
+        sections=[FailingOnceSection()], urls=UrlAllowlist(), temp=TempMount(), storage=store
+    )
     with pytest.raises(OSError, match="disk unavailable"):
         await context.open_session()
 
@@ -630,7 +674,7 @@ async def test_a_prompt_that_fails_to_render_opens_no_session(tmp_path: Path) ->
 
 
 async def test_a_turn_without_a_delivered_mark_keeps_all_its_text() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
     draft.add_tool_result(WEATHER, "sunny")
@@ -647,7 +691,7 @@ async def test_a_turn_without_a_delivered_mark_keeps_all_its_text() -> None:
 
 
 async def test_a_turn_delivered_in_full_changes_nothing() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check. "), WEATHER))
     draft.add_tool_result(WEATHER, "sunny")
@@ -676,7 +720,7 @@ async def test_a_turn_delivered_in_full_changes_nothing() -> None:
 async def test_a_reply_is_cut_back_to_the_last_full_word_delivered(
     delivered: int, kept: str
 ) -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="It is sunny."), UsageEvent(USAGE)))
 
@@ -691,7 +735,7 @@ async def test_a_reply_is_cut_back_to_the_last_full_word_delivered(
 
 
 async def test_a_mark_in_the_trailing_whitespace_of_a_reply_changes_nothing() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check.\n"), WEATHER))
     draft.add_tool_result(WEATHER, "sunny")
@@ -708,7 +752,7 @@ async def test_a_mark_in_the_trailing_whitespace_of_a_reply_changes_nothing() ->
 
 async def test_tool_results_are_matched_to_the_calls_of_their_own_reply() -> None:
     call = ToolCall(name="weather", id="0", arguments="{}")
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(call))
     draft.add_tool_result(call, "sunny")
@@ -726,7 +770,7 @@ async def test_tool_results_are_matched_to_the_calls_of_their_own_reply() -> Non
 
 
 async def test_the_delivered_mark_counts_text_over_the_whole_turn() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(
         await streamed(
@@ -758,7 +802,7 @@ async def test_the_delivered_mark_counts_text_over_the_whole_turn() -> None:
 
 
 async def test_a_reply_cut_to_nothing_keeps_its_thinking_and_tool_call() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(
         await streamed(ThinkingDelta(content="hmm"), TextDelta(content="Let me check."), WEATHER)
@@ -787,7 +831,7 @@ async def test_a_reply_cut_to_nothing_keeps_its_thinking_and_tool_call() -> None
 async def test_a_reply_with_no_text_left_and_no_tool_call_is_dropped_without_a_note(
     events: list[Event],
 ) -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(*events))
 
@@ -799,7 +843,7 @@ async def test_a_reply_with_no_text_left_and_no_tool_call_is_dropped_without_a_n
 
 async def test_a_tool_call_left_without_a_result_is_answered_as_interrupted() -> None:
     move = ToolCall(name="move", id="call-2", arguments="{}")
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER, move))
     draft.add_tool_result(WEATHER, "sunny")
@@ -816,7 +860,7 @@ async def test_a_tool_call_left_without_a_result_is_answered_as_interrupted() ->
 
 
 async def test_a_cut_reply_with_an_unanswered_call_has_its_result_before_the_note() -> None:
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
 
@@ -833,7 +877,7 @@ async def test_a_cut_reply_with_an_unanswered_call_has_its_result_before_the_not
 
 async def test_a_cut_reply_keeps_its_usage(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), urls=UrlAllowlist(), storage=store)
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount(), storage=store)
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="It is sunny."), UsageEvent(USAGE)))
 
@@ -871,7 +915,9 @@ async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() ->
         [datetime(2026, 11, 3, 9, 15, tzinfo=UTC), datetime(2026, 11, 3, 10, 40, tzinfo=UTC)]
     )
     context = AgentContext(
-        sections=[StartTimeSection(timezone, now=lambda: next(clock))], urls=UrlAllowlist()
+        sections=[StartTimeSection(timezone, now=lambda: next(clock))],
+        urls=UrlAllowlist(),
+        temp=TempMount(),
     )
     await record_turn(context)
     await record_turn(context)
@@ -909,3 +955,17 @@ async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() ->
             USER_MESSAGE,
         ),
     )
+
+
+async def test_a_long_tool_result_stays_in_tmp_until_the_session_closes() -> None:
+    temp = TempMount()
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=temp)
+    await context.open_session()
+    draft = context.begin_turn(incoming())
+    draft.add_tool_result(WEATHER, "sunny\n" * 1_000)
+    spilled = [file.path for file in await temp.files()]
+
+    await context.close_session()
+
+    assert spilled == [PurePosixPath("weather-1.txt")]
+    assert await temp.files() == []

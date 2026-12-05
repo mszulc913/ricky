@@ -10,6 +10,7 @@ import pytest
 from opentelemetry.trace import StatusCode
 
 from ricky.config import LlmConfig
+from ricky.fs import TempMount
 from ricky.llm.agent import Agent
 from ricky.llm.completion import (
     CompletionError,
@@ -103,6 +104,21 @@ class Blocking(Tool[BlockingArgs]):
         raise AssertionError("unreachable")
 
 
+class LongResultArgs(ToolArgs):
+    pass
+
+
+class LongResult(Tool[LongResultArgs]):
+    name = "long_result"
+
+    @property
+    def description(self) -> str:
+        return "Returns more text than fits."
+
+    async def _run(self, args: LongResultArgs) -> ToolResult:  # noqa: ARG002
+        return ToolResult("\n".join(f"line {number}" for number in range(1_000)))
+
+
 @dataclass
 class Harness:
     agent: Agent
@@ -121,7 +137,9 @@ def build(
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
     tools = tools or [Move(["nod"]), Sleep()]
-    context = AgentContext(sections=(), tools=tools, urls=UrlAllowlist(), storage=storage)
+    context = AgentContext(
+        sections=(), tools=tools, urls=UrlAllowlist(), temp=TempMount(), storage=storage
+    )
     agent = Agent(
         completion, tools, llm_config(max_iterations=max_iterations, tool_timeout=tool_timeout)
     )
@@ -370,6 +388,23 @@ async def test_tool_calls_are_traced(
     assert span.status.status_code is status
 
 
+async def test_a_spilled_result_is_traced_as_the_model_saw_it(otel: RecordedTelemetry) -> None:
+    tool_call = ToolCall(name="long_result", id="call-1", arguments="{}")
+    harness = build([[tool_call], [TextDelta(content="done")]], tools=[LongResult()])
+
+    _events = await run_turn(harness)
+
+    [span] = spans_named(otel, "execute_tool long_result")
+    head = "\n".join(f"line {number}" for number in range(434))
+    shown = (
+        f"{head}\n"
+        "[Output is 8,889 characters in 1,000 lines. The full text is in /tmp/long_result-1.txt. "
+        "Use read_file offset=435 to read on, or grep_files with path=/tmp/long_result-1.txt.]"
+    )
+    assert tool_results(harness.context) == [shown]
+    assert (span.attributes or {})["gen_ai.tool.call.result"] == shown
+
+
 async def test_request_offers_every_tool() -> None:
     harness = build([[TextDelta(content="hi")]])
 
@@ -548,7 +583,7 @@ async def test_closing_the_turn_mid_tool_calls_answers_the_calls_already_made() 
 
 async def test_cancelling_a_turn_mid_stream_leaves_what_it_streamed_in_the_draft() -> None:
     completion = StallingCompletion([TextDelta(content="hi ")])
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     agent = Agent(completion, (), llm_config(max_iterations=1))
     draft = await begin_turn(context)
     task = asyncio.create_task(collect(agent.turn(draft)))
@@ -651,7 +686,7 @@ async def test_last_iteration_forbids_tool_calls_and_ends_the_turn() -> None:
 async def test_requests_carry_the_configured_reasoning_effort() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
     completion = FakeCompletion([[tool_call], [TextDelta(content="done")]])
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     agent = Agent(completion, [Move(["nod"])], llm_config(reasoning_effort="xhigh"))
 
     _events = await collect(agent.turn(await begin_turn(context)))
@@ -665,7 +700,7 @@ async def test_requests_carry_the_configured_reasoning_effort() -> None:
 async def test_a_changed_reasoning_effort_applies_to_the_next_turn() -> None:
     store = build_config_store(llm=LlmConfig(model="test/model"))
     completion = FakeCompletion([[TextDelta(content="hi")], [TextDelta(content="hi again")]])
-    context = AgentContext(sections=(), urls=UrlAllowlist())
+    context = AgentContext(sections=(), urls=UrlAllowlist(), temp=TempMount())
     agent = Agent(completion, (), store.llm)
     _events = await collect(agent.turn(await begin_turn(context)))
 

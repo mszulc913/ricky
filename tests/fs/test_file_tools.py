@@ -4,8 +4,8 @@ from pathlib import PurePosixPath
 
 import pytest
 
-from ricky.fs import FileSystem, FileView
-from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
+from ricky.fs import TMP, File, FileSystem, FileView, TempMount
+from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from ricky.llm.tool import Tool, ToolResult
 from tests.fakes import FakeMount, FakeWritableMount
 from tests.helpers import TIMEZONE
@@ -130,10 +130,11 @@ async def test_a_read_that_does_not_fit_tells_where_to_read_on() -> None:
     ("text", "expected"),
     [
         pytest.param("", "[The file is empty.]", id="empty"),
-        pytest.param("x" * 3_800, f"1\t{'x' * 3_800}", id="line-that-fits"),
+        pytest.param("x" * 3_798, f"1\t{'x' * 3_798}", id="line-that-fits"),
         pytest.param(
-            f"{'x' * 3_801}\nnext",
-            f"1\t{'x' * 3_800}…\n[Lines 1-1 of 2. Use offset=2 to read on.]",
+            f"{'x' * 3_799}\nnext",
+            f"1\t{'x' * 3_798}\n"
+            "[Line 1 is cut at character 3,798 of 3,799. Use offset=1 column=3798 to read on.]",
             id="line-that-does-not-fit",
         ),
     ],
@@ -146,6 +147,77 @@ async def test_a_read_marks_an_empty_file_and_cuts_only_a_line_that_does_not_fit
     result = await tool.run({"path": "/talk/notes.md"})
 
     assert result == ToolResult(expected)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        pytest.param(
+            {"column": 3_798},
+            "1\tyz\n2\tnext",
+            id="rest-of-the-line",
+        ),
+        pytest.param(
+            {"offset": -2, "column": 2},
+            f"1\t{'x' * 3_796}yz\n[Lines 1-1 of 2. Use offset=2 to read on.]",
+            id="from-the-end",
+        ),
+        pytest.param(
+            {"column": 3_798, "limit": 1},
+            "1\tyz\n[Lines 1-1 of 2. Use offset=2 to read on.]",
+            id="with-a-limit",
+        ),
+        pytest.param(
+            {"column": 3_800},
+            "1\t\n2\tnext",
+            id="at-the-end",
+        ),
+        pytest.param(
+            {"column": 3_801},
+            "[Line 1 has 3,800 characters.]",
+            id="past-the-end",
+        ),
+    ],
+)
+async def test_a_read_from_a_column_reads_on_in_a_long_line(args: dict, expected: str) -> None:
+    text = f"{'x' * 3_798}yz\nnext"
+    tool = ReadFile(talk_filesystem(**{"notes.md": (text, NOON)}))
+
+    result = await tool.run({"path": "/talk/notes.md", **args})
+
+    assert result == ToolResult(expected)
+
+
+async def test_a_long_line_reads_in_full_one_cut_at_a_time() -> None:
+    line = "".join(str(index % 10) for index in range(10_000))
+    tool = ReadFile(talk_filesystem(**{"notes.md": (line, NOON)}))
+
+    results = [
+        await tool.run({"path": "/talk/notes.md", "column": column}) for column in (0, 3_798, 7_596)
+    ]
+
+    assert results == [
+        ToolResult(
+            f"1\t{line[:3_798]}\n"
+            "[Line 1 is cut at character 3,798 of 10,000. Use offset=1 column=3798 to read on.]"
+        ),
+        ToolResult(
+            f"1\t{line[3_798:7_596]}\n"
+            "[Line 1 is cut at character 7,596 of 10,000. Use offset=1 column=7596 to read on.]"
+        ),
+        ToolResult(f"1\t{line[7_596:]}"),
+    ]
+
+
+async def test_a_cut_names_the_line_it_cut() -> None:
+    tool = ReadFile(talk_filesystem(**{"notes.md": (f"short\n{'y' * 5_000}", NOON)}))
+
+    result = await tool.run({"path": "/talk/notes.md", "offset": 2})
+
+    assert result == ToolResult(
+        f"2\t{'y' * 3_798}\n"
+        "[Line 2 is cut at character 3,798 of 5,000. Use offset=2 column=3798 to read on.]"
+    )
 
 
 @pytest.mark.parametrize(
@@ -356,3 +428,123 @@ async def test_an_error_tells_the_model_what_to_do(
     result = await tool.run(args)
 
     assert result == ToolResult.error(message)
+
+
+def numbered_lines(count: int) -> str:
+    return "\n".join(f"line {number:02}" for number in range(1, count + 1))
+
+
+@pytest.mark.parametrize("length", [0, 300])
+async def test_a_result_that_fits_is_not_spilled(length: int) -> None:
+    temp = TempMount()
+
+    shown = spill(temp, "web_fetch", "x" * length, max_characters=300)
+
+    assert shown == "x" * length
+    assert await temp.files() == []
+
+
+async def test_a_long_result_shows_its_head_and_where_the_rest_is() -> None:
+    temp = TempMount(now=lambda: NOON)
+    text = numbered_lines(40)
+
+    shown = spill(temp, "web_fetch", text, max_characters=300)
+
+    assert shown == (
+        f"{numbered_lines(12)}\n"
+        "[Output is 319 characters in 40 lines. The full text is in /tmp/web_fetch-1.txt. "
+        "Use read_file offset=13 to read on, or grep_files with path=/tmp/web_fetch-1.txt.]"
+    )
+    assert await temp.files() == [File(PurePosixPath("web_fetch-1.txt"), 40, NOON, "line 01")]
+    assert await temp.read(PurePosixPath("web_fetch-1.txt")) == text
+
+
+async def test_a_long_first_line_is_cut_inside_the_line() -> None:
+    temp = TempMount()
+    text = f"{'x' * 301}\nnext"
+
+    shown = spill(temp, "settings", text, max_characters=300)
+
+    assert shown == (
+        f"{'x' * 100}\n"
+        "[Output is 306 characters in 2 lines. The full text is in /tmp/settings-1.txt. "
+        "Use read_file offset=1 column=100 to read on, "
+        "or grep_files with path=/tmp/settings-1.txt.]"
+    )
+
+
+async def test_each_spill_of_a_tool_gets_the_next_number() -> None:
+    temp = TempMount()
+
+    for name in ["web_fetch", "web_search", "web_fetch"]:
+        spill(temp, name, numbered_lines(40), max_characters=300)
+
+    assert [file.path for file in await temp.files()] == [
+        PurePosixPath("web_fetch-1.txt"),
+        PurePosixPath("web_search-1.txt"),
+        PurePosixPath("web_fetch-2.txt"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "args", "expected"),
+    [
+        pytest.param(
+            numbered_lines(40),
+            {"offset": 13, "limit": 2},
+            "13\tline 13\n14\tline 14\n[Lines 13-14 of 40. Use offset=15 to read on.]",
+            id="next-line",
+        ),
+        pytest.param(
+            f"{'x' * 100}{'y' * 201}\nnext",
+            {"offset": 1, "column": 100},
+            f"1\t{'y' * 98}\n"
+            "[Line 1 is cut at character 198 of 301. Use offset=1 column=198 to read on.]",
+            id="next-column",
+        ),
+    ],
+)
+async def test_a_spilled_result_reads_on_where_its_head_stops(
+    text: str, args: dict, expected: str
+) -> None:
+    temp = TempMount()
+    spill(temp, "web_fetch", text, max_characters=300)
+    tool = ReadFile(FileSystem({str(TMP): temp}), max_characters=300)
+
+    result = await tool.run({"path": "/tmp/web_fetch-1.txt", **args})
+
+    assert result == ToolResult(expected)
+
+
+async def test_a_cleared_temp_mount_has_no_files_and_keeps_counting() -> None:
+    temp = TempMount()
+    spill(temp, "web_fetch", numbered_lines(40), max_characters=300)
+
+    temp.clear()
+    empty = await temp.files()
+    spill(temp, "web_fetch", numbered_lines(40), max_characters=300)
+
+    assert empty == []
+    assert [file.path for file in await temp.files()] == [PurePosixPath("web_fetch-2.txt")]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("/", "[No matches.]", id="root"),
+        pytest.param(
+            "/tmp",
+            "2026-11-29 13:00  /tmp/web_fetch-1.txt\n1: dentist on Friday\n"
+            "[1 matching line in 1 file.]",
+            id="tmp",
+        ),
+    ],
+)
+async def test_a_search_of_the_root_leaves_out_tmp(path: str, expected: str) -> None:
+    temp = TempMount(now=lambda: NOON)
+    temp.add("web_fetch", "dentist on Friday")
+    tool = GrepFiles(FileSystem({str(TMP): temp, "/jobs.md": FileView(scheduled_jobs)}), TIMEZONE)
+
+    result = await tool.run({"pattern": "dentist", "path": path})
+
+    assert result == ToolResult(expected)

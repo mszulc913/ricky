@@ -4,7 +4,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from ricky.fs import HERE, File, PathNotFoundError, RefusedError
+from ricky.fs import HERE, File, PathNotFoundError, RefusedError, TempMount
 from ricky.llm.context import AgentContext
 from ricky.llm.types import Message, Text
 from ricky.llm.urls import UrlAllowlist
@@ -260,7 +260,7 @@ async def test_the_memory_cannot_be_deleted_or_hold_more_files(tmp_path: Path) -
 async def test_an_edit_shows_in_the_next_session_and_not_the_current_one(tmp_path: Path) -> None:
     memory = Memory(tmp_path, max_length=100)
     mount = PinnedMemoryMount(memory)
-    context = AgentContext(sections=[memory], urls=UrlAllowlist())
+    context = AgentContext(sections=[memory], urls=UrlAllowlist(), temp=TempMount())
     empty_prompt = await memory.render()
     await context.open_session()
 

@@ -1,6 +1,5 @@
 import json
 from collections.abc import Mapping
-from dataclasses import asdict
 from datetime import datetime
 from functools import cache
 from typing import Annotated
@@ -11,14 +10,12 @@ from pydantic import Field, JsonValue
 from ricky.config import ConfigError, ConfigOption, ConfigStore, config_options
 from ricky.config_types import ConfigView
 from ricky.integrations.web.fetch import FetchError, PageFetcher
-from ricky.integrations.web.search import SearchEngine, SearchError
+from ricky.integrations.web.search import SearchEngine, SearchError, SearchResult
 from ricky.llm.tool import FunctionTool, Tool, ToolArgs, ToolError, ToolResult
 from ricky.llm.types import EndSession, PerformMove, StayQuiet
 from ricky.llm.urls import UrlAllowlist
 
-# A tool result stays in the conversation history for every later turn, so one huge
-# result must not eat the context budget. ≈1K tokens.
-_MAX_CHARACTERS = 4_000
+_MAX_PAGE_CHARACTERS = 200_000
 
 _TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
@@ -141,9 +138,11 @@ class WebSearch(Tool[WebSearchArgs]):
             results = await self._engine.search(args.query)
         except SearchError as e:
             return ToolResult.error(f"Search failed: {e}")
-        result = json.dumps({"results": [asdict(result) for result in results]})
-        self._allowlist.add_content(result)
-        return ToolResult(result)
+        if not results:
+            return ToolResult("[No results.]")
+        text = "\n\n".join(_search_result_text(result) for result in results)
+        self._allowlist.add_content(text)
+        return ToolResult(text)
 
 
 class WebFetchArgs(ToolArgs):
@@ -157,7 +156,7 @@ class WebFetch(Tool[WebFetchArgs]):
         self,
         fetcher: PageFetcher,
         allowlist: UrlAllowlist,
-        max_characters: int = _MAX_CHARACTERS,
+        max_characters: int = _MAX_PAGE_CHARACTERS,
     ) -> None:
         self._fetcher = fetcher
         self._allowlist = allowlist
@@ -174,16 +173,12 @@ class WebFetch(Tool[WebFetchArgs]):
             page = await self._fetcher.fetch(args.url, self._max_characters)
         except FetchError as e:
             return ToolResult.error(f"Fetch failed: {e}")
-        result = json.dumps(
-            {
-                "url": page.url,
-                "title": page.title,
-                "text": page.text,
-                "truncated": page.truncated,
-            }
-        )
-        self._allowlist.add_content(result)
-        return ToolResult(result)
+        parts = [f"# {page.title or page.url}", page.url, "", page.text]
+        if page.truncated:
+            parts.append(f"[The page was cut at {self._max_characters:,} characters.]")
+        text = "\n".join(parts)
+        self._allowlist.add_content(text)
+        return ToolResult(text)
 
 
 class SettingsArgs(ToolArgs):
@@ -240,6 +235,14 @@ class Settings(Tool[SettingsArgs]):
             return ToolResult.error(str(e))
         changed = option.read(self._store.current)
         return ToolResult(json.dumps({"key": key, "value": changed}, default=str))
+
+
+def _search_result_text(result: SearchResult) -> str:
+    lines = [f"## [{result.title}]({result.url})"]
+    if result.published:
+        lines.append(f"Published {result.published}")
+    lines.append(result.snippet)
+    return "\n".join(lines)
 
 
 @cache

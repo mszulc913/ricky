@@ -8,9 +8,9 @@ from pydantic import Field
 from ricky.config_types import ConfigView
 from ricky.fs.filesystem import Entry, FileHits, FileSystem, Hit, InvalidPatternError
 from ricky.fs.mount import FsError, PathIsADirectoryError, PathIsAFileError, PathNotFoundError
-from ricky.llm.tool import Tool, ToolArgs, ToolResult
+from ricky.fs.temp import TMP, TempMount
+from ricky.llm.tool import MAX_RESULT_CHARACTERS, Tool, ToolArgs, ToolResult
 
-_MAX_CHARACTERS = 4_000
 _FOOTER_ROOM = 200
 _HIT_MARGIN = 100
 _TIME_FORMAT = "%Y-%m-%d %H:%M"
@@ -37,7 +37,7 @@ class ListFiles(Tool[ListFilesArgs]):
         self,
         filesystem: FileSystem,
         timezone: ConfigView[ZoneInfo],
-        max_characters: int = _MAX_CHARACTERS,
+        max_characters: int = MAX_RESULT_CHARACTERS,
     ) -> None:
         self._filesystem = filesystem
         self._timezone = timezone
@@ -82,12 +82,17 @@ class ReadFileArgs(ToolArgs):
     limit: int | None = Field(
         default=None, ge=1, description="How many lines to read. Leave it out to read all that fit."
     )
+    column: int = Field(
+        default=0,
+        ge=0,
+        description="How many characters of the first line to skip, to read on in a long line.",
+    )
 
 
 class ReadFile(Tool[ReadFileArgs]):
     name = "read_file"
 
-    def __init__(self, filesystem: FileSystem, max_characters: int = _MAX_CHARACTERS) -> None:
+    def __init__(self, filesystem: FileSystem, max_characters: int = MAX_RESULT_CHARACTERS) -> None:
         self._filesystem = filesystem
         self._max_characters = max_characters
 
@@ -109,17 +114,54 @@ class ReadFile(Tool[ReadFileArgs]):
         start = max(len(lines) + args.offset, 0) if args.offset < 0 else max(args.offset - 1, 0)
         if start >= len(lines):
             return ToolResult(f"[The file has {_count(len(lines), 'line', 'lines')}.]")
+        first = lines[start]
+        if args.column > len(first):
+            return ToolResult(
+                f"[Line {start + 1} has {_count(len(first), 'character', 'characters')}.]"
+            )
         end = len(lines) if args.limit is None else min(start + args.limit, len(lines))
         budget = self._max_characters - _FOOTER_ROOM
+        number = f"{start + 1}\t"
+        if len(number) + len(first) - args.column > budget:
+            cut = args.column + budget - len(number)
+            return ToolResult(
+                f"{number}{first[args.column : cut]}\n"
+                f"[Line {start + 1:,} is cut at character {cut:,} of {len(first):,}. "
+                f"Use offset={start + 1} column={cut} to read on.]"
+            )
         rows = [
-            f"{number}\t{_cut(line, budget)}"
-            for number, line in enumerate(lines[start:end], start=start + 1)
+            f"{number}{first[args.column :]}",
+            *(f"{number}\t{line}" for number, line in enumerate(lines[start + 1 : end], start + 2)),
         ]
         last = start + _fitting(rows, budget)
         if last == len(lines):
             return ToolResult("\n".join(rows))
-        footer = f"[Lines {start + 1}-{last} of {len(lines)}. Use offset={last + 1} to read on.]"
+        footer = (
+            f"[Lines {start + 1:,}-{last:,} of {len(lines):,}. Use offset={last + 1} to read on.]"
+        )
         return ToolResult("\n".join([*rows[: last - start], footer]))
+
+
+def spill(
+    temp: TempMount, name: str, text: str, max_characters: int = MAX_RESULT_CHARACTERS
+) -> str:
+    if len(text) <= max_characters:
+        return text
+    path = TMP / temp.add(name, text)
+    lines = text.splitlines()
+    budget = max_characters - _FOOTER_ROOM
+    if len(lines[0]) > budget:
+        head = lines[0][:budget]
+        read_on = f"offset=1 column={budget}"
+    else:
+        shown = _fitting(lines, budget)
+        head = "\n".join(lines[:shown])
+        read_on = f"offset={shown + 1}"
+    return (
+        f"{head}\n[Output is {len(text):,} characters in {_count(len(lines), 'line', 'lines')}. "
+        f"The full text is in {path}. Use {ReadFile.name} {read_on} to read on, "
+        f"or {GrepFiles.name} with path={path}.]"
+    )
 
 
 class GrepFilesArgs(ToolArgs):
@@ -153,7 +195,7 @@ class GrepFiles(Tool[GrepFilesArgs]):
         self,
         filesystem: FileSystem,
         timezone: ConfigView[ZoneInfo],
-        max_characters: int = _MAX_CHARACTERS,
+        max_characters: int = MAX_RESULT_CHARACTERS,
     ) -> None:
         self._filesystem = filesystem
         self._timezone = timezone
@@ -365,7 +407,7 @@ def _fitting(rows: Sequence[str], budget: int) -> int:
 
 
 def _count(number: int, one: str, many: str) -> str:
-    return f"{number} {one if number == 1 else many}"
+    return f"{number:,} {one if number == 1 else many}"
 
 
 def _cut(line: str, length: int) -> str:
