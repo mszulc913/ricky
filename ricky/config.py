@@ -409,29 +409,6 @@ class AudioConfig(SettingsModel):
     )
 
 
-class WebConfig(SettingsModel):
-    exa_api_key: Annotated[str, Secret()] = Field(
-        default="",
-        description=(
-            "API key for Exa. Required when a provider is set to exa; "
-            "otherwise that provider falls back to ddgs."
-        ),
-    )
-    search_provider: Annotated[Literal["ddgs", "exa"], ModelVisible()] = Field(
-        default="ddgs",
-        description="Search engine: ddgs or exa.",
-    )
-    fetch_provider: Annotated[Literal["ddgs", "exa"], ModelVisible()] = Field(
-        default="ddgs",
-        description="Page fetcher: ddgs or exa.",
-    )
-    max_results: Annotated[int, ModelVisible()] = Field(
-        default=5,
-        ge=1,
-        description="Maximum number of search results per query.",
-    )
-
-
 class ConversationConfig(SettingsModel):
     tick_interval: Annotated[float, ModelVisible(editable=True)] = Field(
         default=30.0,
@@ -754,7 +731,6 @@ class Config(SettingsModel):
     audio: AudioConfig = Field(
         default_factory=AudioConfig, description="Microphone and speaker selection."
     )
-    web: WebConfig = Field(default_factory=WebConfig, description="Web search and page fetching.")
     conversation: ConversationConfig = Field(
         default_factory=ConversationConfig, description="Conversation lifetime."
     )
@@ -952,10 +928,6 @@ class ConfigStore:
     @property
     def audio(self) -> ConfigView[AudioConfig]:
         return View(lambda: self._current.audio)
-
-    @property
-    def web(self) -> ConfigView[WebConfig]:
-        return View(lambda: self._current.web)
 
     @property
     def conversation(self) -> ConfigView[ConversationConfig]:

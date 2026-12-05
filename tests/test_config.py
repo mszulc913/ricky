@@ -35,6 +35,7 @@ from ricky.config import (
 )
 from ricky.config_types import EnvVar, ModelVisible, Required, Secret
 from ricky.paths import settings_path
+from ricky.plugins import web
 from tests.helpers import build_config
 
 RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
@@ -293,7 +294,10 @@ def test_a_plugin_reads_its_settings_from_its_section() -> None:
 
     plugins = open_config_store().current.plugins
 
-    assert plugins.model_dump() == {"weather": {"enabled": False, "station_id": "0-0-0-115"}}
+    assert plugins.model_dump() == {
+        "weather": {"enabled": False, "station_id": "0-0-0-115"},
+        "web": web.Settings().model_dump(),
+    }
 
 
 @pytest.mark.parametrize(
@@ -730,9 +734,9 @@ def test_the_options_holding_credentials_are_marked_secret() -> None:
 
     assert paths == [
         "api.key",
-        "web.exa_api_key",
         "telemetry.exporters",
         "dashboard.token",
+        "plugins.web.exa_api_key",
     ]
 
 
@@ -772,9 +776,6 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "tts.pause_seconds",
         "audio.input_device",
         "audio.output_device",
-        "web.search_provider",
-        "web.fetch_provider",
-        "web.max_results",
         "conversation.tick_interval",
         "conversation.max_silence",
         "conversation.max_turn_duration",
@@ -787,6 +788,10 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "backup.speakers",
         "plugins.weather.enabled",
         "plugins.weather.station_id",
+        "plugins.web.enabled",
+        "plugins.web.search_provider",
+        "plugins.web.fetch_provider",
+        "plugins.web.max_results",
     ]
 
 
@@ -925,7 +930,7 @@ def test_format_settings_shows_the_current_value_only_of_an_overridden_setting()
 
 
 def test_format_settings_masks_secret_values() -> None:
-    write_settings({"api": {"key": "sekret"}, "web": {"exa_api_key": "hush"}})
+    write_settings({"api": {"key": "sekret"}, "plugins": {"web": {"exa_api_key": "hush"}}})
 
     out = format_settings(open_config_store().current)
 

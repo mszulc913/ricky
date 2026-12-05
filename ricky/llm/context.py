@@ -2,6 +2,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Protocol
 
 from ricky.fs import TempMount
 from ricky.fs.tools import spill
@@ -16,7 +17,6 @@ from ricky.llm.storage import (
 )
 from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
-from ricky.llm.urls import UrlAllowlist
 from ricky.tracing import current_trace_id
 
 _NAME_LENGTH = 100
@@ -30,14 +30,20 @@ class ClosedSession:
     messages: tuple[Message, ...]
 
 
+class SessionListener(Protocol):
+    def turn_started(self, text: str) -> None: ...
+
+    def session_closed(self) -> None: ...
+
+
 class AgentContext:
     def __init__(
         self,
         sections: Sequence[PromptSection],
         tools: Sequence[Tool] = (),
         *,
-        urls: UrlAllowlist,
         temp: TempMount,
+        listeners: Sequence[SessionListener] = (),
         storage: SessionStore | None = None,
         background: bool = False,
     ) -> None:
@@ -45,8 +51,8 @@ class AgentContext:
         self._tools = tuple(tools)
         self._store = storage
         self._background = background
-        self._urls = urls
         self._temp = temp
+        self._listeners = tuple(listeners)
         self._session: _Session | None = None
 
     @property
@@ -75,14 +81,14 @@ class AgentContext:
     def begin_turn(self, incoming: IncomingMessage) -> "Draft":
         if self._session is None:
             raise RuntimeError("a turn needs an open session")
-        # Tool results can echo what the model wrote (notes, topics, errors); the web tools fill the
-        # allowlist themselves.
-        self._urls.add_content(incoming.message.text)
+        for listener in self._listeners:
+            listener.turn_started(incoming.message.text)
         return Draft(self._session, incoming, self._temp)
 
     async def close_session(self) -> ClosedSession | None:
         session, self._session = self._session, None
-        self._urls.clear()
+        for listener in self._listeners:
+            listener.session_closed()
         self._temp.clear()
         if session is None or session.stored_id is None:
             return None

@@ -9,13 +9,8 @@ from pydantic import Field, JsonValue
 
 from ricky.config import ConfigError, ConfigOption, ConfigStore, config_options
 from ricky.config_types import ConfigView
-from ricky.integrations.web.fetch import FetchError, PageFetcher
-from ricky.integrations.web.search import SearchEngine, SearchError, SearchResult
 from ricky.llm.tool import FunctionTool, Tool, ToolArgs, ToolError, ToolResult
 from ricky.llm.types import EndSession, PerformMove, StayQuiet
-from ricky.llm.urls import UrlAllowlist
-
-_MAX_PAGE_CHARACTERS = 200_000
 
 _TIME_FORMAT = "%a %d %b %Y, %H:%M"
 
@@ -115,72 +110,6 @@ def current_time_tool(home: ConfigView[ZoneInfo]) -> Tool:
     return FunctionTool(current_time)
 
 
-class WebSearchArgs(ToolArgs):
-    query: str
-
-
-class WebSearch(Tool[WebSearchArgs]):
-    name = "web_search"
-
-    def __init__(self, engine: SearchEngine, allowlist: UrlAllowlist) -> None:
-        self._engine = engine
-        self._allowlist = allowlist
-
-    @property
-    def description(self) -> str:
-        return (
-            "Search the web. Returns titles, URLs and short excerpts; "
-            f"use {WebFetch.name} to read a page in full."
-        )
-
-    async def _run(self, args: WebSearchArgs) -> ToolResult:
-        try:
-            results = await self._engine.search(args.query)
-        except SearchError as e:
-            return ToolResult.error(f"Search failed: {e}")
-        if not results:
-            return ToolResult("[No results.]")
-        text = "\n\n".join(_search_result_text(result) for result in results)
-        self._allowlist.add_content(text)
-        return ToolResult(text)
-
-
-class WebFetchArgs(ToolArgs):
-    url: str = Field(description=f"A URL that {WebSearch.name} returned.")
-
-
-class WebFetch(Tool[WebFetchArgs]):
-    name = "web_fetch"
-
-    def __init__(
-        self,
-        fetcher: PageFetcher,
-        allowlist: UrlAllowlist,
-        max_characters: int = _MAX_PAGE_CHARACTERS,
-    ) -> None:
-        self._fetcher = fetcher
-        self._allowlist = allowlist
-        self._max_characters = max_characters
-
-    @property
-    def description(self) -> str:
-        return f"Read a web page in full. It reads only pages that {WebSearch.name} returned."
-
-    async def _run(self, args: WebFetchArgs) -> ToolResult:
-        if not self._allowlist.allows(args.url):
-            return ToolResult.error(f"'{args.url}' was not returned by {WebSearch.name}")
-        try:
-            page = await self._fetcher.fetch(args.url, self._max_characters)
-        except FetchError as e:
-            return ToolResult.error(f"Fetch failed: {e}")
-        parts = [f"# {page.title or page.url}", page.url, "", page.text]
-        if page.truncated:
-            parts.append(f"[The page was cut at {self._max_characters:,} characters.]")
-        text = "\n".join(parts)
-        self._allowlist.add_content(text)
-        return ToolResult(text)
-
-
 class SettingsArgs(ToolArgs):
     key: str | None = Field(
         default=None, description="The setting to change. Leave it out to list the settings."
@@ -235,14 +164,6 @@ class Settings(Tool[SettingsArgs]):
             return ToolResult.error(str(e))
         changed = option.read(self._store.current)
         return ToolResult(json.dumps({"key": key, "value": changed}, default=str))
-
-
-def _search_result_text(result: SearchResult) -> str:
-    lines = [f"## [{result.title}]({result.url})"]
-    if result.published:
-        lines.append(f"Published {result.published}")
-    lines.append(result.snippet)
-    return "\n".join(lines)
 
 
 @cache

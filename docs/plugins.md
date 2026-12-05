@@ -1,6 +1,7 @@
 # Plugins
 
-A plugin gives the model tools that it can call. Each plugin is a package in `ricky/plugins/<name>/` and has its own settings in `settings.json`.
+A plugin adds tools for the model, such as `weather` or `web_search`. It is a package in `ricky/plugins/<name>/` with its own settings, and `PLUGINS` in `ricky/plugins/__init__.py` lists it. The `weather` and `web` plugins are good examples to copy.
+
 ## A plugin
 
 This is the `weather` plugin, in short:
@@ -10,19 +11,20 @@ from typing import Annotated
 
 from pydantic import Field
 
+from ricky.plugins.weather.meteo_gate import MeteoGate, WeatherError
 from ricky.sdk import ModelVisible, Plugin, PluginSettings, Ricky, ToolError
 
 
 class Settings(PluginSettings):
     station_id: Annotated[str, ModelVisible(editable=True)] = Field(
-        default=WARSAW_WIGOS_ID,
+        default="0-20000-0-12375",
         min_length=1,
         description="WIGOS id of the station near home. The weather tool reads it by default.",
     )
 
 
-def setup(ricky: Ricky[Settings]) -> None:
-    gate = MeteoGate()
+def setup(ricky: Ricky[Settings], gate: MeteoGate | None = None) -> None:
+    gate = gate or MeteoGate()
 
     @ricky.tool
     async def weather(
@@ -42,18 +44,30 @@ def setup(ricky: Ricky[Settings]) -> None:
 plugin = Plugin("weather", "Real readings from WIGOS weather stations.", setup, Settings)
 ```
 
-When ricky starts, it calls `setup` one time for each plugin that is enabled. `setup` gets a `Ricky` object, which gives the plugin its name, its settings, the timezone of the home, and `@ricky.tool`.
+The name, `weather`, is also the key of the plugin settings: `plugins.weather`.
+
+## Agents and sessions
+
+ricky calls `setup` one time for each agent: one time for the conversation, and one time for each run of a background job. Each agent gets its own tools, so the agents do not share what `setup` makes.
+
+The conversation agent lives through many sessions, from wake to sleep. Use the hooks to keep data for one session only:
+
+```python
+def setup(ricky: Ricky[Settings]) -> None:
+    urls = UrlAllowlist()
+    ricky.on_turn_start(urls.add_content)
+    ricky.on_session_close(urls.clear)
+```
+
+`on_turn_start` gets the text that starts each turn: what the human said with its notices, or the text of the background job. The `web` plugin uses it to fetch only the URLs that came up in the session.
 
 ## Tools
 
-`@ricky.tool` makes a tool from an async function:
+`@ricky.tool` makes a tool from an async function. The function name is the tool name, and the docstring is the description that the model reads. Describe an argument with `Annotated[..., Field(description=...)]`. Return the text for the model, or raise `ToolError` to give it an error.
 
-- The name of the function is the name of the tool.
-- The docstring is the description that the model reads. A function without a docstring stops ricky at start.
-- Each argument needs a type. Put the description for the model in `Annotated[..., Field(description=...)]`. An argument with a default is optional.
-- The function returns the text that the model gets. To give the model an error, raise `ToolError` with the message.
+The model gets only the start of an output longer than 4,000 characters, and reads the rest from `/tmp`. Put the important part first.
 
-Two tools with the same name stop ricky at start.
+ricky does not start if a tool has no docstring, or if two tools have the same name.
 
 ## Settings
 
@@ -67,15 +81,8 @@ The settings of a plugin go in `plugins.<name>` in `settings.json`:
 }
 ```
 
-Each plugin has `enabled`, which is `true` by default. ricky reads it only at start, so restart ricky after you change it. A disabled plugin gives no tools.
+ricky reads `enabled` only at start. Put the other settings in the `Settings` class. `Secret` hides a value, such as an API key. `ModelVisible` lets the model read it, and `ModelVisible(editable=True)` lets the model change it. Read a setting with `ricky.settings.read()` in the tool, so that a change applies at once.
 
-Write the other settings of a plugin in its `Settings` class, with the same markers as the core settings. With `ModelVisible(editable=True)`, the model can change the setting with the `settings` tool. Read the value with `ricky.settings.read()` in the tool, so that a change applies at once.
+## Imports
 
-## Add a plugin
-
-1. Make a package `ricky/plugins/<name>/` that defines `plugin = Plugin(...)`.
-2. Add `<name>.plugin` to `PLUGINS` in `ricky/plugins/__init__.py`.
-
-Do not import `ricky.config` in a plugin, or a module that imports it, such as `ricky.llm.tools`. `ricky.config` loads all plugins to read their settings, so such an import stops ricky at start with an `ImportError`. Import from `ricky.sdk` instead.
-
-To test a plugin, make a `ConfigStore` and call `plugin.load(store.plugins, store.timezone)`. It gives the tools, and you call `run` on them. See `tests/plugins/` for examples.
+Import from `ricky.sdk`, not from `ricky.config` or a module that imports it, such as `ricky.llm.tools`. `ricky.config` loads the plugins, so such an import stops ricky at start with an `ImportError`.

@@ -6,9 +6,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from ricky.integrations.web.fetch import FetchError, Page
-from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
-from ricky.integrations.web.search import SearchError, SearchResult
+from ricky.plugins.web.fetch import FetchError, Page
+from ricky.plugins.web.providers.exa import ExaPageFetcher, ExaSearchEngine
+from ricky.plugins.web.search import SearchError, SearchResult
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 

@@ -2,14 +2,14 @@ import aiohttp
 from pydantic import BaseModel, Field, ValidationError
 
 from ricky.http import api_base, is_retryable_status
-from ricky.integrations.web.fetch import FetchError, Page, PageFetcher, RetryableFetchError
-from ricky.integrations.web.search import (
+from ricky.logging import get_logger
+from ricky.plugins.web.fetch import FetchError, Page, PageFetcher, RetryableFetchError
+from ricky.plugins.web.search import (
     RetryableSearchError,
     SearchEngine,
     SearchError,
     SearchResult,
 )
-from ricky.logging import get_logger
 
 logger = get_logger()
 
@@ -23,7 +23,7 @@ class ExaSearchEngine(SearchEngine):
         self,
         api_key: str,
         *,
-        max_results: int = 5,
+        max_results: int,
         base_url: str | None = None,
         max_retries: int = 2,
         backoff: float = 1.0,

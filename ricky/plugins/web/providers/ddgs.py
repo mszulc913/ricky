@@ -4,8 +4,8 @@ from typing import Any
 from ddgs import DDGS
 from ddgs.exceptions import DDGSException, RatelimitException, TimeoutException
 
-from ricky.integrations.web.fetch import FetchError, Page, PageFetcher, RetryableFetchError
-from ricky.integrations.web.search import (
+from ricky.plugins.web.fetch import FetchError, Page, PageFetcher, RetryableFetchError
+from ricky.plugins.web.search import (
     RetryableSearchError,
     SearchEngine,
     SearchError,
@@ -19,7 +19,7 @@ class DdgsSearchEngine(SearchEngine):
     def __init__(
         self,
         *,
-        max_results: int = 5,
+        max_results: int,
         timeout: int = 10,
         max_retries: int = 2,
         backoff: float = 1.0,
