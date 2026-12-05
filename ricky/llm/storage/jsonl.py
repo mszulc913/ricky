@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import Field, TypeAdapter
 
+from ricky.files import append_durable, read_records
 from ricky.llm.storage.base import (
     EntryID,
     MessageEntry,
@@ -29,26 +30,8 @@ def read_session_header(path: Path) -> tuple[SessionMetadata, int] | None:
 
 
 def read_session_entries(path: Path, offset: int) -> tuple[list[SessionEntry], int]:
-    with path.open("rb") as file:
-        file.seek(offset)
-        data = file.read()
-    end = data.rfind(b"\n")
-    if end < 0:
-        return [], offset
-    complete = data[: end + 1]
-    entries: list[SessionEntry] = []
-    for line in complete.split(b"\n"):
-        if not line.strip():
-            continue
-        try:
-            record = _RecordAdapter.validate_json(line)
-        except ValueError:
-            logger.warning("skipped a malformed session entry", path=str(path))
-            continue
-        if isinstance(record, _SessionHeader):
-            continue
-        entries.append(record)
-    return entries, offset + len(complete)
+    records, end = read_records(path, _RecordAdapter, offset)
+    return [record for record in records if not isinstance(record, _SessionHeader)], end
 
 
 CONVERSATIONS = "conversations"
@@ -65,8 +48,10 @@ class JsonlSessionStore(SessionStore):
         self.root.mkdir(parents=True, exist_ok=True)
 
         header = _SessionHeader(name=name, trace_id=trace_id, background=background)
-        with self.session_path(header.session_id).open("w", encoding="utf-8") as file:
-            file.write(_RecordAdapter.dump_json(header, exclude_none=True).decode() + "\n")
+        append_durable(
+            self.session_path(header.session_id),
+            _RecordAdapter.dump_json(header, exclude_none=True) + b"\n",
+        )
         self._open.add(header.session_id)
         return header.metadata
 
@@ -92,10 +77,8 @@ class JsonlSessionStore(SessionStore):
         path = self.session_path(session_id)
         if not path.is_file():
             raise ValueError(f"unknown session '{session_id}'")
-        with path.open(encoding="utf-8") as file:
-            return _parse_session(
-                _RecordAdapter.validate_json(line) for line in file if line.strip()
-            )
+        records, _ = read_records(path, _RecordAdapter)
+        return _parse_session(records)
 
     async def recent_sessions(
         self, limit: int | None = None, *, include_background: bool = True
@@ -121,9 +104,7 @@ class JsonlSessionStore(SessionStore):
         if self._read_header(path) is None:
             raise ValueError(f"unknown session '{session_id}'")
         batch = entries if isinstance(entries, Sequence) else [entries]
-        with path.open("a", encoding="utf-8") as file:
-            for entry in batch:
-                file.write(_RecordAdapter.dump_json(entry).decode() + "\n")
+        append_durable(path, b"".join(_RecordAdapter.dump_json(entry) + b"\n" for entry in batch))
 
     def session_path(self, session_id: SessionID) -> Path:
         return self.root / f"{session_id}.jsonl"
@@ -174,8 +155,8 @@ _Record = MessageEntry | SummaryEntry | ToolsEntry | _SessionHeader
 _RecordAdapter = TypeAdapter(Annotated[_Record, Field(discriminator="type")])
 
 
-def _parse_session(records: Iterable[_Record]) -> Session:
-    match list(records):
+def _parse_session(records: list[_Record]) -> Session:
+    match records:
         case [_SessionHeader() as header, *rest]:
             return Session(
                 metadata=header.metadata, entries=[_require_entry(record) for record in rest]

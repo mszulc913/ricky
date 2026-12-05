@@ -391,24 +391,29 @@ async def test_sessions_are_listed_newest_first() -> None:
     assert [row["id"] for row in rows] == [str(newer), str(older)]
 
 
-@pytest.mark.parametrize(
-    ("mode", "content"),
-    [
-        pytest.param("w", "{not json\n", id="broken-header"),
-        pytest.param("a", "{not json\n", id="broken-entry"),
-    ],
-)
-async def test_a_broken_session_file_is_left_out_of_the_list(mode: str, content: str) -> None:
+async def test_a_session_file_with_a_broken_header_is_left_out_of_the_list() -> None:
     config = Config()
     kept = await stored_session(config, transcript(datetime.now(UTC)))
     broken = await stored_session(config, transcript(datetime.now(UTC)))
     store = JsonlSessionStore(config.storage.root / "conversations")
-    with store.session_path(broken.id).open(mode, encoding="utf-8") as file:
-        file.write(content)
+    store.session_path(broken.id).write_text("{not json\n", encoding="utf-8")
 
     rows = await data.sessions(config)
 
     assert [row["id"] for row in rows] == [str(kept.id)]
+
+
+async def test_a_session_with_a_broken_entry_is_still_listed() -> None:
+    config = Config()
+    older = await stored_session(config, transcript(datetime.now(UTC)))
+    damaged = await stored_session(config, transcript(datetime.now(UTC)))
+    store = JsonlSessionStore(config.storage.root / "conversations")
+    with store.session_path(damaged.id).open("a", encoding="utf-8") as file:
+        file.write("\x00" * 64 + "\n")
+
+    rows = await data.sessions(config)
+
+    assert [row["id"] for row in rows] == [str(damaged.id), str(older.id)]
 
 
 async def test_a_session_detail_lists_the_turns_of_its_traces_once() -> None:

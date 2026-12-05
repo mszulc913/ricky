@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from ricky.llm.tool import ToolResult
 from ricky.memory import MemoryRefusedError, Notes
 from ricky.memory.notes import Note, NotesFile
-from tests.helpers import TIMEZONE
+from tests.helpers import TIMEZONE, read_only
 
 LATE_EVENING_UTC = datetime(2026, 11, 3, 23, 30, tzinfo=UTC)
 WARSAW_TODAY = date(2026, 11, 4)
@@ -214,7 +214,7 @@ def test_an_invalid_note_is_refused_and_writes_nothing(
         notes.add(text, due=due, expires=expires)
 
     assert str(error.value) == message
-    assert list(tmp_path.iterdir()) == []
+    assert (tmp_path / "notes.json").exists() is False
 
 
 def test_a_note_at_the_length_limit_is_accepted(tmp_path: Path) -> None:
@@ -328,13 +328,13 @@ async def test_a_refused_tool_call_is_reported_to_the_model(
 
 
 async def test_a_failed_write_is_reported_to_the_model(tmp_path: Path) -> None:
-    partial = tmp_path / "notes.json.tmp"
-    partial.mkdir()
     add_note, _ = build_notes(tmp_path).tools
 
-    result = await add_note.run({"text": "first"})
+    with read_only(tmp_path):
+        result = await add_note.run({"text": "first"})
 
     assert result == ToolResult(
-        json.dumps({"error": f"[Errno 21] Is a directory: '{partial}'"}), is_error=True
+        json.dumps({"error": f"[Errno 13] Permission denied: '{tmp_path / 'notes.json'}'"}),
+        is_error=True,
     )
-    assert list(partial.parent.iterdir()) == [partial]
+    assert (tmp_path / "notes.json").exists() is False

@@ -1,6 +1,7 @@
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -142,6 +143,15 @@ def teach_voice(speakers: Speakers, name: str, voiceprint: Voiceprint) -> None:
     outcomes = [speakers.answer(item.utterance_id, name).outcome for item in heard[:2]]
     assert outcomes[-1] in (Outcome.NEW_SPEAKER, Outcome.ADDED), outcomes
     speakers.end_session()
+
+
+@contextmanager
+def read_only(directory: Path) -> Iterator[None]:
+    directory.chmod(0o500)
+    try:
+        yield
+    finally:
+        directory.chmod(0o700)
 
 
 def write_session_header(

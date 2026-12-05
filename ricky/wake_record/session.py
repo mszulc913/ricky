@@ -1,4 +1,5 @@
 import asyncio
+import io
 import itertools
 import math
 from collections import Counter
@@ -16,6 +17,7 @@ from reachy_mini import ReachyMini
 
 from ricky.config import ConfigStore, SttConfig
 from ricky.config_types import ConfigView
+from ricky.files import write_atomic
 from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
@@ -165,7 +167,9 @@ async def _record_session(
             continue
         path = out / mode.label / f"{session}_{next(clip_numbers):03d}.wav"
         path.parent.mkdir(parents=True, exist_ok=True)
-        soundfile.write(path, pcm, SAMPLE_RATE, subtype="PCM_16")
+        clip = io.BytesIO()
+        soundfile.write(clip, pcm, SAMPLE_RATE, format="WAV", subtype="PCM_16")
+        write_atomic(path, clip.getvalue())
         tally[mode.label] += 1
         mode = _next_mode(answer, next_mode)
     return tally
