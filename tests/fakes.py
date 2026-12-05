@@ -13,12 +13,14 @@ from opentelemetry import trace
 from ricky.conversation import Conversation, ConversationState
 from ricky.failures import Failure
 from ricky.fs import File, Mount, PathNotFoundError
-from ricky.integrations.web.fetch import Page, PageFetcher
-from ricky.integrations.web.search import SearchEngine, SearchResult
 from ricky.llm.completion import Completion, Request
 from ricky.llm.types import Event
+from ricky.plugins import web
+from ricky.plugins.web.fetch import Page, PageFetcher
+from ricky.plugins.web.search import SearchEngine, SearchResult
 from ricky.remote import RemoteError
 from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
+from ricky.sdk import Plugin
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToTextProvider
 from ricky.voice.tts import TextToSpeech
@@ -330,6 +332,17 @@ class FakePageFetcher(PageFetcher):
         if self._page is None:
             raise AssertionError("no scripted page")
         return self._page
+
+
+def fake_web_plugin(
+    engine: SearchEngine | None = None, fetcher: PageFetcher | None = None
+) -> Plugin[web.Settings]:
+    return Plugin(
+        "web",
+        web.plugin.description,
+        lambda ricky: web.setup(ricky, engine or FakeSearchEngine(), fetcher or FakePageFetcher()),
+        web.Settings,
+    )
 
 
 class FakeCompletion(Completion):

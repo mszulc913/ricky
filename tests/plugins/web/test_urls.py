@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from ricky.llm.urls import UrlAllowlist
+from ricky.plugins.web.urls import UrlAllowlist
 
 
 def test_urls_are_read_out_of_json() -> None:

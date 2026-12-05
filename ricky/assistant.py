@@ -19,8 +19,6 @@ from ricky.failures import Failures
 from ricky.fs import TMP, FileSystem, FileView, Mount, TempMount
 from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
 from ricky.input import TextInput, VoiceInput
-from ricky.integrations.web.fetch import PageFetcher
-from ricky.integrations.web.search import SearchEngine
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
@@ -43,11 +41,8 @@ from ricky.llm.tools import (
     Settings,
     Sleep,
     Wait,
-    WebFetch,
-    WebSearch,
     current_time_tool,
 )
-from ricky.llm.urls import UrlAllowlist
 from ricky.log_reader import LogsMount
 from ricky.memory import MEMORY, Memory, Notes, PinnedMemoryMount, Topics, TopicsMount
 from ricky.paths import job_history_path
@@ -62,6 +57,7 @@ from ricky.schedule import (
     SystemJob,
     SystemScheduler,
 )
+from ricky.sdk import Plugin
 from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
@@ -113,9 +109,7 @@ def build_assistant(
     *,
     config_store: ConfigStore,
     completion: Completion,
-    fetch: PageFetcher,
     motion: MotionDevice,
-    search: SearchEngine,
     voice_io: VoiceIO | None,
     tasks: BackgroundTasks,
     inbox: Inbox,
@@ -123,6 +117,7 @@ def build_assistant(
     failures: Failures,
     lines: AsyncIterable[str] | None = None,
     system_jobs: Sequence[SystemJob] = (),
+    plugins: Sequence[Plugin] = PLUGINS,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Assistant:
     if voice_io is None and lines is None:
@@ -173,21 +168,15 @@ def build_assistant(
             StartTimeSection(config_store.timezone, now),
         ]
 
-    plugin_tools = [
-        tool
-        for plugin in PLUGINS
-        for tool in plugin.load(config_store.plugins, config_store.timezone)
-    ]
-
     def agent_context(
         sections: Sequence[PromptSection], extra_tools: Sequence[Tool] = (), *, background: bool
     ) -> AgentContext:
-        urls = UrlAllowlist()
         temp = TempMount()
         filesystem = FileSystem({**mounts, str(TMP): temp})
+        loaded_plugins = [
+            plugin.load(config_store.plugins, config_store.timezone) for plugin in plugins
+        ]
         tools = [
-            WebSearch(search, urls),
-            WebFetch(fetch, urls),
             current_time_tool(config_store.timezone),
             Settings(config_store),
             ListFiles(filesystem, config_store.timezone),
@@ -197,11 +186,16 @@ def build_assistant(
             DeleteFile(filesystem),
             *notes.tools,
             *jobs.tools,
-            *plugin_tools,
+            *(tool for loaded in loaded_plugins for tool in loaded.tools),
             *extra_tools,
         ]
         return AgentContext(
-            sections, tools, urls=urls, temp=temp, storage=store, background=background
+            sections,
+            tools,
+            temp=temp,
+            listeners=loaded_plugins,
+            storage=store,
+            background=background,
         )
 
     context = agent_context(

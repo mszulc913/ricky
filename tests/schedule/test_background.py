@@ -15,7 +15,6 @@ from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, Stat
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.tools import current_time_tool
 from ricky.llm.types import Event, IncomingMessage, Message, Text, TextDelta, ToolCall
-from ricky.llm.urls import UrlAllowlist
 from ricky.schedule import (
     BackgroundJobRunner,
     DueJob,
@@ -83,11 +82,9 @@ def build_runner(
     store = JsonlSessionStore(root)
 
     def new_context() -> AgentContext:
-        urls = UrlAllowlist()
         return AgentContext(
             [StaticSection("You are Ricky.")],
             [current_time_tool(TIMEZONE)],
-            urls=urls,
             temp=TempMount(),
             storage=store,
             background=True,

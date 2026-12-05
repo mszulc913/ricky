@@ -8,10 +8,6 @@ from ricky.config import ConfigError, ConfigStore, check_config
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures
 from ricky.failures.reporter import FailureReporter
-from ricky.integrations.web.fetch import PageFetcher
-from ricky.integrations.web.providers.ddgs import DdgsPageFetcher, DdgsSearchEngine
-from ricky.integrations.web.providers.exa import ExaPageFetcher, ExaSearchEngine
-from ricky.integrations.web.search import SearchEngine
 from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
@@ -66,9 +62,7 @@ async def serve(
         assistant = build_assistant(
             config_store=config_store,
             completion=completion,
-            fetch=_build_fetch(config_store),
             motion=motion_device,
-            search=_build_search(config_store),
             voice_io=voice_io,
             lines=None if lines is None else lines(),
             tasks=tasks,
@@ -219,30 +213,6 @@ def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
                 audio.playback_rate,
                 base_url=config.api.url,
             )
-
-
-def _build_search(config_store: ConfigStore) -> SearchEngine:
-    web = config_store.current.web
-    match web.search_provider:
-        case "exa" if web.exa_api_key:
-            return ExaSearchEngine(web.exa_api_key, max_results=web.max_results)
-        case "exa":
-            logger.warning("exa search selected without an api key", fallback="ddgs")
-            return DdgsSearchEngine(max_results=web.max_results)
-        case _:
-            return DdgsSearchEngine(max_results=web.max_results)
-
-
-def _build_fetch(config_store: ConfigStore) -> PageFetcher:
-    web = config_store.current.web
-    match web.fetch_provider:
-        case "exa" if web.exa_api_key:
-            return ExaPageFetcher(web.exa_api_key)
-        case "exa":
-            logger.warning("exa fetch selected without an api key", fallback="ddgs")
-            return DdgsPageFetcher()
-        case _:
-            return DdgsPageFetcher()
 
 
 def _build_speakers(stack: AsyncExitStack, voice_io: VoiceIO | None) -> Speakers | None:

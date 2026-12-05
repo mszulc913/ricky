@@ -27,8 +27,6 @@ from ricky.config import (
 )
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
-from ricky.integrations.web.fetch import Page
-from ricky.integrations.web.search import SearchResult
 from ricky.llm.completion import Request
 from ricky.llm.prompt import (
     BACKGROUND_JOB_RULES,
@@ -47,6 +45,9 @@ from ricky.memory.memory import Memory
 from ricky.memory.notes import Note, Notes, NotesFile
 from ricky.memory.topics import Topics
 from ricky.paths import job_history_path, log_path
+from ricky.plugins import weather
+from ricky.plugins.web.fetch import Page
+from ricky.plugins.web.search import SearchResult
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
@@ -65,6 +66,7 @@ from tests.fakes import (
     FakeSpeechToText,
     FakeTextToSpeech,
     FakeVoiceActivityDetector,
+    fake_web_plugin,
     speech_frame,
 )
 from tests.helpers import (
@@ -157,9 +159,7 @@ def build(
     assistant = build_assistant(
         config_store=config_store,
         completion=completion,
-        fetch=FakePageFetcher(),
         motion=motion,
-        search=FakeSearchEngine(),
         tasks=BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=VoiceIO(
             audio=audio,
@@ -175,6 +175,7 @@ def build(
         inbox=Inbox(TIMEZONE),
         speakers=speakers,
         failures=FakeFailures(),
+        plugins=(weather.plugin, fake_web_plugin()),
         now=lambda: NOW,
     )
     return SpokenHarness(assistant, completion, motion, config_store, audio, stt, fake_tts)
@@ -204,15 +205,14 @@ def build_typed(
         config_store=config_store,
         system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
-        fetch=fetch or FakePageFetcher(),
         motion=motion,
-        search=search or FakeSearchEngine(),
         tasks=tasks or BackgroundTasks(drain_timeout=RUN_TIMEOUT),
         voice_io=None,
         lines=stream(lines),
         inbox=Inbox(TIMEZONE),
         speakers=None,
         failures=FakeFailures(),
+        plugins=(weather.plugin, fake_web_plugin(search, fetch)),
         now=lambda: NOW,
     )
     return Harness(assistant, completion, motion, config_store)
@@ -1140,15 +1140,14 @@ def build_scheduled(
         config_store=config_store,
         system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
-        fetch=FakePageFetcher(),
         motion=FakeMotionDevice(),
-        search=FakeSearchEngine(),
         tasks=tasks,
         voice_io=None,
         lines=silent_lines(),
         inbox=Inbox(TIMEZONE, now=lambda: NOW),
         speakers=None,
         failures=FakeFailures(),
+        plugins=(weather.plugin, fake_web_plugin()),
         now=lambda: NOW,
     )
 

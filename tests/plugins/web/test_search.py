@@ -3,7 +3,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from ricky.integrations.web.search import (
+from ricky.plugins.web.search import (
     RetryableSearchError,
     SearchEngine,
     SearchError,

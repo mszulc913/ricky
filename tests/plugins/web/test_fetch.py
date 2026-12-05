@@ -3,7 +3,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from ricky.integrations.web.fetch import FetchError, Page, PageFetcher, RetryableFetchError
+from ricky.plugins.web.fetch import FetchError, Page, PageFetcher, RetryableFetchError
 
 PAGE = Page(
     url="https://pollen-robotics.com/reachy-mini/",

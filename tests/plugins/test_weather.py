@@ -30,7 +30,7 @@ def weather_tool(store: ConfigStore, gate: MeteoGate) -> Tool:
         lambda ricky: weather.setup(ricky, gate),
         weather.Settings,
     )
-    [tool] = plugin.load(store.plugins, store.timezone)
+    [tool] = plugin.load(store.plugins, store.timezone).tools
     return tool
 
 

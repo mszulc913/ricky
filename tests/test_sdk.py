@@ -117,9 +117,27 @@ def test_a_plugin_is_set_up_only_when_it_is_enabled(
 
     plugin = Plugin("weather", "A test plugin.", setup, weather.Settings)
 
-    tools = plugin.load(store.plugins, TIMEZONE)
+    loaded = plugin.load(store.plugins, TIMEZONE)
 
-    assert (calls, [tool.name for tool in tools]) == (setup_calls, tool_names)
+    assert (calls, [tool.name for tool in loaded.tools]) == (setup_calls, tool_names)
+
+
+def test_a_plugin_hears_each_turn_start_and_the_session_close() -> None:
+    store = build_config_store()
+    events: list[str] = []
+
+    def setup(ricky: Ricky[weather.Settings]) -> None:
+        ricky.on_turn_start(events.append)
+        ricky.on_session_close(lambda: events.append("closed"))
+        ricky.on_turn_start(lambda text: events.append(text.upper()))
+
+    plugin = Plugin("weather", "A test plugin.", setup, weather.Settings)
+    loaded = plugin.load(store.plugins, TIMEZONE)
+
+    loaded.turn_started("hello")
+    loaded.session_closed()
+
+    assert events == ["hello", "HELLO", "closed"]
 
 
 def test_a_plugin_reads_its_settings_live() -> None:
