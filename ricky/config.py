@@ -438,15 +438,16 @@ class ConversationConfig(SettingsModel):
         gt=0,
         le=3600,
         allow_inf_nan=False,
-        description="Seconds of silence before the assistant gets a silence tick.",
+        description="Seconds of silence after a turn before the assistant gets a silence notice.",
     )
-    max_ticks: Annotated[int, ModelVisible(editable=True)] = Field(
-        default=3,
-        ge=0,
-        le=20,
+    max_silence: Annotated[float, ModelVisible(editable=True)] = Field(
+        default=1800.0,
+        gt=0,
+        le=7200,
+        allow_inf_nan=False,
         description=(
-            "Silence ticks the assistant gets before the session closes. "
-            "The session closes one tick interval after the last of them."
+            "Seconds without the human's voice before the session closes. One tick interval "
+            "before that, the assistant gets a notice to say goodbye."
         ),
     )
     max_turn_duration: Annotated[float, ModelVisible(editable=True)] = Field(
@@ -456,6 +457,12 @@ class ConversationConfig(SettingsModel):
         allow_inf_nan=False,
         description="Seconds a turn can run before it is stopped.",
     )
+
+    @model_validator(mode="after")
+    def _silence_longer_than_tick(self) -> Self:
+        if self.max_silence <= self.tick_interval:
+            raise ValueError("max_silence must be longer than tick_interval")
+        return self
 
 
 class PersonaConfig(SettingsModel):

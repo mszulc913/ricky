@@ -27,7 +27,7 @@ from ricky.failures import (
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext, ClosedSession, Draft
-from ricky.llm.prompt import silence_tick
+from ricky.llm.prompt import silence_limit, silence_tick, wait_over
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import (
@@ -266,7 +266,7 @@ def build(
     turns: Sequence[Sequence[TurnEvent]] = (),
     blockers: Sequence[asyncio.Event | None] = (),
     tick_interval: float = TIMEOUT,
-    max_ticks: int = 0,
+    max_silence: float | None = None,
     max_turn_duration: float = 100 * TIMEOUT,
     stop_after: int | None = None,
     context: AgentContext | None = None,
@@ -279,7 +279,9 @@ def build(
     motion = FakeMotionDevice()
     config_store = build_config_store(
         conversation=ConversationConfig(
-            tick_interval=tick_interval, max_ticks=max_ticks, max_turn_duration=max_turn_duration
+            tick_interval=tick_interval,
+            max_silence=2 * tick_interval if max_silence is None else max_silence,
+            max_turn_duration=max_turn_duration,
         )
     )
     summarizer = RecordingSummarizer()
@@ -406,7 +408,7 @@ async def test_state_is_responding_while_render_in_flight() -> None:
 
 async def test_a_submission_during_a_turn_waits_for_its_own_turn(otel: RecordedTelemetry) -> None:
     release = asyncio.Event()
-    harness = build(blockers=[release])
+    harness = build(blockers=[release], tick_interval=10 * TIMEOUT)
 
     harness.conversation.submit("hello")
     await until(lambda: harness.renderer.calls == ["start"])
@@ -719,91 +721,115 @@ async def test_keep_alive_restarts_the_silence() -> None:
     await harness.conversation.aclose()
 
 
-async def test_silence_sends_counted_ticks_and_closes_the_session_after_the_last() -> None:
-    harness = build(max_ticks=2)
+async def test_silence_sends_ticks_then_a_goodbye_notice_and_closes_the_session() -> None:
+    harness = build(max_silence=4 * TIMEOUT)
 
     harness.conversation.wake()
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
 
-    assert harness.agent.texts == [notice(silence_tick(1, 2, 0)), notice(silence_tick(2, 2, 0))]
+    assert harness.agent.texts == [
+        notice(silence_tick(0)),
+        notice(silence_tick(0)),
+        notice(silence_limit(0)),
+    ]
     assert not harness.motion.awake
 
     await harness.conversation.aclose()
 
 
-async def test_speech_restarts_the_tick_count() -> None:
-    harness = build(tick_interval=2 * TIMEOUT, max_ticks=2)
+async def test_speech_moves_the_silence_limit() -> None:
+    harness = build(tick_interval=2 * TIMEOUT, max_silence=6 * TIMEOUT)
 
     harness.conversation.wake()
     await until(lambda: len(harness.agent.texts) == 1)
     harness.conversation.keep_alive()
     await until(lambda: len(harness.agent.texts) == 2)
 
-    assert harness.agent.texts == [notice(silence_tick(1, 2, 0)), notice(silence_tick(1, 2, 0))]
+    assert harness.agent.texts == [notice(silence_tick(0)), notice(silence_tick(0))]
+    assert harness.conversation.state is ConversationState.LISTENING
 
     await harness.conversation.aclose()
 
 
 async def test_a_wait_holds_off_the_silence_until_speech() -> None:
-    harness = build(turns=[[StayQuiet(10 * TIMEOUT)]])
+    harness = build(turns=[[StayQuiet(10 * TIMEOUT)]], max_silence=100 * TIMEOUT)
 
     harness.conversation.submit("give me a minute")
     await asyncio.sleep(4 * TIMEOUT)
-    state_while_waiting = harness.conversation.state
+    texts_while_waiting = list(harness.agent.texts)
     harness.conversation.keep_alive()
-    await asyncio.sleep(3 * TIMEOUT)
+    await until(lambda: len(harness.agent.texts) == 2)
 
-    assert state_while_waiting is ConversationState.LISTENING
-    assert harness.conversation.state is ConversationState.IDLE
+    assert texts_while_waiting == ["give me a minute"]
+    assert harness.agent.texts == ["give me a minute", notice(silence_tick(0))]
 
     await harness.conversation.aclose()
 
 
-async def test_a_wait_ends_with_the_next_tick() -> None:
-    harness = build(turns=[[StayQuiet(4 * TIMEOUT)]])
+async def test_the_end_of_a_wait_starts_a_turn() -> None:
+    harness = build(turns=[[StayQuiet(4 * TIMEOUT)]], max_silence=100 * TIMEOUT)
 
     harness.conversation.submit("give me a minute")
     await asyncio.sleep(2 * TIMEOUT)
-    state_while_waiting = harness.conversation.state
-    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+    texts_while_waiting = list(harness.agent.texts)
+    await until(lambda: len(harness.agent.texts) == 2)
 
-    assert state_while_waiting is ConversationState.LISTENING
+    assert texts_while_waiting == ["give me a minute"]
+    assert harness.agent.texts == ["give me a minute", notice(wait_over(4 * TIMEOUT, 0))]
+
+    await harness.conversation.aclose()
+
+
+async def test_a_wait_counts_from_the_call_not_from_the_end_of_the_turn() -> None:
+    release = asyncio.Event()
+    harness = build(
+        turns=[[StayQuiet(6 * TIMEOUT)]], blockers=[release], tick_interval=100 * TIMEOUT
+    )
+    harness.conversation.submit("give me a minute")
+    await asyncio.sleep(4 * TIMEOUT)
+
+    release.set()
+    await asyncio.sleep(4 * TIMEOUT)
+
+    assert harness.agent.texts == ["give me a minute", notice(wait_over(6 * TIMEOUT, 0))]
 
     await harness.conversation.aclose()
 
 
 async def test_a_reminder_during_a_wait_does_not_restart_it() -> None:
-    harness = build(turns=[[StayQuiet(10 * TIMEOUT)]])
+    harness = build(turns=[[StayQuiet(8 * TIMEOUT)]], tick_interval=100 * TIMEOUT)
 
     harness.conversation.submit("give me a minute")
-    await asyncio.sleep(6 * TIMEOUT)
+    await asyncio.sleep(5 * TIMEOUT)
     harness.conversation.notify(WAKE_UP)
-    await asyncio.sleep(6 * TIMEOUT)
+    await asyncio.sleep(5 * TIMEOUT)
 
-    assert harness.agent.texts == ["give me a minute", notice(WAKE_UP)]
-    assert harness.conversation.state is ConversationState.IDLE
+    assert harness.agent.texts == [
+        "give me a minute",
+        notice(WAKE_UP),
+        notice(wait_over(8 * TIMEOUT, 0)),
+    ]
 
     await harness.conversation.aclose()
 
 
 async def test_a_wait_without_seconds_keeps_the_usual_silence() -> None:
-    harness = build(turns=[[StayQuiet(None)]], tick_interval=2 * TIMEOUT)
+    harness = build(turns=[[StayQuiet(None)]], max_silence=100 * TIMEOUT)
 
     harness.conversation.submit("hmm")
-    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+    await until(lambda: len(harness.agent.texts) == 2)
 
-    assert harness.agent.texts == ["hmm"]
+    assert harness.agent.texts == ["hmm", notice(silence_tick(0))]
 
     await harness.conversation.aclose()
 
 
 async def test_an_applied_edit_reaches_a_running_session() -> None:
-    harness = build(tick_interval=10 * TIMEOUT)
+    harness = build(tick_interval=2 * TIMEOUT, max_silence=100 * TIMEOUT)
     harness.conversation.wake()
     await record_turn(harness.context)
-    await asyncio.sleep(4 * TIMEOUT)
 
-    harness.config_store.apply({"conversation.tick_interval": 3 * TIMEOUT})
+    harness.config_store.apply({"conversation.max_silence": 4 * TIMEOUT})
     harness.conversation.keep_alive()
     await asyncio.sleep(7 * TIMEOUT)
 
@@ -812,9 +838,9 @@ async def test_an_applied_edit_reaches_a_running_session() -> None:
     assert harness.context.messages() == ()
 
 
-async def test_silence_is_not_counted_while_responding() -> None:
+async def test_a_tick_comes_one_tick_interval_after_the_turn() -> None:
     release = asyncio.Event()
-    harness = build(blockers=[release], tick_interval=4 * TIMEOUT)
+    harness = build(blockers=[release], tick_interval=4 * TIMEOUT, max_silence=100 * TIMEOUT)
 
     harness.conversation.submit("hello")
     await asyncio.sleep(6 * TIMEOUT)
@@ -824,7 +850,21 @@ async def test_silence_is_not_counted_while_responding() -> None:
     await asyncio.sleep(2 * TIMEOUT)
 
     assert state_while_responding is ConversationState.RESPONDING
-    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.agent.texts == ["hello"]
+
+    await harness.conversation.aclose()
+
+
+async def test_the_silence_limit_counts_the_time_of_a_turn() -> None:
+    release = asyncio.Event()
+    harness = build(blockers=[release], tick_interval=2 * TIMEOUT, max_silence=4 * TIMEOUT)
+
+    harness.conversation.submit("hello")
+    await asyncio.sleep(6 * TIMEOUT)
+    release.set()
+    await until(lambda: harness.conversation.state is ConversationState.IDLE)
+
+    assert harness.agent.texts == ["hello", notice(silence_limit(0))]
 
     await harness.conversation.aclose()
 
@@ -949,7 +989,9 @@ async def test_a_session_closed_by_silence_is_summarized(tmp_path: Path) -> None
     await until(lambda: len(harness.summarizer.sessions) == 1)
 
     [metadata] = await store.list_sessions()
-    assert harness.summarizer.sessions == [ClosedSession(metadata.id, (RECORDED_INPUT,))]
+    assert harness.summarizer.sessions == [
+        ClosedSession(metadata.id, (RECORDED_INPUT, user_message(notice(silence_limit(0)))))
+    ]
 
 
 async def test_a_session_without_storage_is_not_summarized() -> None:
@@ -986,7 +1028,9 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
         FakeMotionDevice(),
         config=build_config_store(
             conversation=ConversationConfig(
-                tick_interval=TIMEOUT, max_ticks=0, max_turn_duration=4 * TIMEOUT
+                tick_interval=10 * TIMEOUT,
+                max_silence=100 * TIMEOUT,
+                max_turn_duration=4 * TIMEOUT,
             )
         ).conversation,
         summarizer=summarizer,
@@ -996,7 +1040,8 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
     )
 
     conversation.submit("will it rain?")
-    await until(lambda: conversation.state is ConversationState.IDLE)
+    await until(lambda: conversation.state is ConversationState.LISTENING)
+    await conversation.sleep()
     await until(lambda: len(summarizer.sessions) == 1)
 
     [metadata] = await store.list_sessions()

@@ -51,7 +51,16 @@ anything until a wake word wakes you. You end each conversation yourself: when t
 says goodbye or that they are done, call `{Sleep.name}` with your goodbye at once. \
 Only that call puts you to sleep: a goodbye or \
 "going to sleep" in your reply keeps you awake, and the human has to wait for you.
-</session>"""
+</session>
+
+<silence>
+While the human is silent, notices tell you how long they have not spoken. At each notice, \
+do what fits the conversation. To go on, say one short sentence, such as the next step or \
+a question about the open topic. When the human needs time or quiet, such as during an \
+exercise, call `{Wait.name}` with the seconds until your next step. Do not repeat a \
+follow-up that the human did not answer: call `{Wait.name}` instead. When the human does \
+not answer your follow-ups, consider finishing the conversation with `{Sleep.name}`.
+</silence>"""
 
 DEFAULT_PERSONA = (files("ricky.llm") / "RICKY.md").read_text(encoding="utf-8").strip()
 
@@ -142,21 +151,23 @@ tags: {tags}. Most replies need no tag: use one only where the feeling changes, 
 more than one per sentence.
 </emotion>"""
 
-_TICK_RULES = (
-    "Follow up in one short sentence: ask if the human is still there, or pick up the open "
-    f"topic. Call `{Wait.name}` instead when the human asked for time, is busy, or did not "
-    f"answer your last follow-up. When your last reply was a goodbye, or the conversation is "
-    f"over, call `{Sleep.name}`."
-)
+
+def silence_tick(silent_for: float) -> str:
+    return f"The human has not spoken for {_duration(silent_for)}."
 
 
-def silence_tick(count: int, limit: int, silent_for: float) -> str:
-    tick = (
-        f"The human has not spoken for {silent_for:.0f} seconds. Silence tick {count} of {limit}."
+def wait_over(seconds: float, silent_for: float) -> str:
+    return (
+        f"The {seconds:g} seconds you waited for are over. "
+        f"The human has not spoken for {_duration(silent_for)}."
     )
-    if count == limit:
-        tick = f"{tick} The session closes at the next tick."
-    return f"{tick}\n{_TICK_RULES}"
+
+
+def silence_limit(silent_for: float) -> str:
+    return (
+        f"The human has not spoken for {_duration(silent_for)}, and the session closes now. "
+        f"Say goodbye with `{Sleep.name}`."
+    )
 
 
 CUT_OFF_NOTE = "<system>You were cut off here; the user did not get the rest.</system>"
@@ -254,3 +265,9 @@ class PersonaSection:
         except (OSError, UnicodeDecodeError) as e:
             logger.warning("could not read the persona file", path=str(self._path), error=str(e))
             return DEFAULT_PERSONA
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 120:
+        return f"{seconds:.0f} seconds"
+    return f"{seconds / 60:.0f} minutes"

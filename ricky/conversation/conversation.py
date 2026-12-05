@@ -12,7 +12,7 @@ from ricky.config import ConversationConfig
 from ricky.config_types import ConfigView
 from ricky.conversation.inbox import Delivery, Inbox
 from ricky.conversation.render import Renderer, TurnOutput
-from ricky.conversation.silence import SilenceClock
+from ricky.conversation.silence import RequestedWait, SilenceClock
 from ricky.failures import (
     Failures,
     ResponseFailed,
@@ -55,7 +55,7 @@ class ConversationState(StrEnum):
 @dataclass
 class TurnOutcome:
     ended_session: bool = False
-    quiet_for: float | None = None
+    wait: RequestedWait | None = None
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,11 @@ class Turn:
                 case EndSession():
                     self.outcome.ended_session = True
                 case StayQuiet(seconds=seconds):
-                    self.outcome.quiet_for = seconds
+                    self.outcome.wait = (
+                        None
+                        if seconds is None
+                        else RequestedWait(seconds, asyncio.get_running_loop().time())
+                    )
             yield event
 
     async def __aenter__(self) -> Self:
@@ -132,7 +136,7 @@ class Conversation:
         self._jobs = asyncio.Queue[_Job]()
         self._queued_turns = 0
         self._worker: asyncio.Task[None] | None = None
-        self._silence = SilenceClock(config, on_tick=self.notify, on_limit=self._end_session)
+        self._silence = SilenceClock(config, on_notice=self.notify, on_limit=self._end_session)
         self._responded = asyncio.Event()
         self._responded.set()
 
@@ -317,8 +321,8 @@ class Conversation:
                 pass
             case Completed(TurnOutcome(ended_session=True)):
                 self._end_session()
-            case Completed(TurnOutcome(quiet_for=seconds)) if seconds is not None:
-                self._silence.delay(seconds)
+            case Completed(TurnOutcome(wait=RequestedWait() as wait)):
+                self._silence.hold(wait)
             case TimedOut(seconds):
                 fail_span(span, TimeoutError(f"the turn took longer than {seconds:g} seconds"))
                 logger.error("turn timed out", seconds=seconds)
