@@ -53,6 +53,10 @@ def list_it(filesystem: FileSystem, path: str) -> Awaitable[object]:
     return filesystem.list_directory(path)
 
 
+class UnsearchedMount(FakeMount):
+    searched_from_above = False
+
+
 def read_it(filesystem: FileSystem, path: str) -> Awaitable[object]:
     return filesystem.read(path)
 
@@ -316,6 +320,33 @@ async def test_grep_searches_the_path_it_is_given(
     filesystem = talk_filesystem()
 
     search = await filesystem.grep(pattern, path, ignore_case=ignore_case)
+    found = await collected(search)
+
+    assert (found_lines(found), search.stopped_at) == (expected, None)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("/", ["/talk/2026/11/29.md:1"], id="root"),
+        pytest.param("/system", [], id="above-the-mount"),
+        pytest.param("/system/logs", ["/system/logs/today.log:1"], id="mount-point"),
+        pytest.param("/system/logs/today.log", ["/system/logs/today.log:1"], id="one-file"),
+    ],
+)
+async def test_grep_from_above_leaves_out_a_mount_that_asks_for_it(
+    path: str, expected: list[str]
+) -> None:
+    filesystem = FileSystem(
+        {
+            "/talk": FakeMount({"2026/11/29.md": ("dentist", NOON)}),
+            "/system/logs": UnsearchedMount(
+                {"today.log": ("dentist failed", NOON + timedelta(hours=1))}
+            ),
+        }
+    )
+
+    search = await filesystem.grep("dentist", path)
     found = await collected(search)
 
     assert (found_lines(found), search.stopped_at) == (expected, None)

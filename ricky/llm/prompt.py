@@ -87,6 +87,8 @@ reminder job when it must be said at a set time, even when you are asleep.
 summary, then has one line with its time for each thing that was said and each tool you \
 used. Your background jobs are there too, marked [background]. Search this folder when \
 the human asks about something said or done before.
+/logs/: your own logs, one JSON object for each line, newest last. A search of / leaves the \
+logs out: give a path in /logs.
 Find things with `{ListFiles.name}`, `{GrepFiles.name}` and `{ReadFile.name}`. Change pinned \
 memory and topics with `{EditFile.name}`, and delete a topic with `{DeleteFile.name}`.
 When you learn something worth keeping, save it at once, in the same turn, without being \

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator, Sequence
 from contextlib import suppress
@@ -45,10 +46,11 @@ from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.memory.memory import Memory
 from ricky.memory.notes import Note, Notes, NotesFile
 from ricky.memory.topics import Topics
-from ricky.paths import job_history_path
+from ricky.paths import job_history_path, log_path
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
+from ricky.service import RICKY_SERVICE
 from ricky.tasks import BackgroundTasks
 from ricky.voice.voiceprint import SpeakerEncoder
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
@@ -768,6 +770,47 @@ async def test_the_model_can_search_its_past_conversations() -> None:
     ]
 
 
+async def test_the_model_can_search_its_logs() -> None:
+    log = log_path(RICKY_SERVICE)
+    log.parent.mkdir(parents=True)
+    line = json.dumps({"event": "speech failed", "level": "error", "logger": "ricky.voice"})
+    log.write_text(f"{line}\n", encoding="utf-8")
+    written = datetime(2026, 11, 2, 12, 0, tzinfo=UTC).timestamp()
+    os.utime(log, (written, written))
+    system = await system_message()
+    tool_call = ToolCall(
+        name="grep_files",
+        id="call-1",
+        arguments='{"pattern": "speech failed", "path": "/logs"}',
+    )
+    harness = build_typed(
+        [[tool_call], [TextDelta(content="Speech failed.")]], lines=["any problems?\n"]
+    )
+
+    await run(harness.assistant)
+
+    user_message = Message(role="user", content=[Text(content="any problems?")])
+    assert [request.messages for request in agent_requests(harness.completion)] == [
+        (system, user_message),
+        (
+            system,
+            user_message,
+            Message(role="assistant", content=[tool_call]),
+            Message(
+                role="tool",
+                content=[
+                    Text(
+                        content="2026-11-02 13:00  /logs/assistant.jsonl\n"
+                        f"1: {line}\n"
+                        "[1 matching line in 1 file.]"
+                    )
+                ],
+                tool_call_id="call-1",
+            ),
+        ),
+    ]
+
+
 async def test_a_search_finds_the_job_history_and_leaves_notes_and_jobs_to_the_prompt() -> None:
     root = Config().storage.root
     Notes(root / "memory", TIMEZONE, now=lambda: NOW).add("Ask how the dentist went.")
@@ -1199,7 +1242,7 @@ async def test_the_system_prompt_lists_the_backup_after_the_scheduled_jobs(
                 f"{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n"
                 "<system-jobs>\n"
                 "These jobs run on their own. You cannot change or cancel them. When one "
-                "failed, find out why with `inspect_logs`.\n"
+                "failed, find out why with `grep_files` in /logs/.\n"
                 '[backup] cron "0 12 * * *", next 2026-11-04 12:00, last 2026-11-03 13:00 ok: '
                 "an encrypted backup of your conversations, memory and settings to "
                 f"{nas}. Its time is the backup.schedule setting.\n"

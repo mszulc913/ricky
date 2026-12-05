@@ -1,11 +1,13 @@
+import asyncio
 import json
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
-from pathlib import Path
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from ricky.fs import File, Mount, PathNotFoundError, RefusedError
 from ricky.paths import log_path, log_paths
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 
@@ -72,6 +74,43 @@ def log_history() -> LogScan:
 
 def log_tail(per_service: int) -> LogScan:
     return _scan(backups=False, tail=per_service)
+
+
+class LogsMount(Mount):
+    searched_from_above = False
+
+    async def files(self) -> list[File]:
+        return await asyncio.to_thread(_log_mount_files)
+
+    async def read(self, path: PurePosixPath) -> str:
+        source = _log_mount_sources().get(path)
+        if source is None:
+            raise PathNotFoundError(path)
+        try:
+            return await asyncio.to_thread(source.read_text, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            raise PathNotFoundError(path) from None
+        except OSError as e:
+            raise RefusedError(path, str(e)) from e
+
+
+def _log_mount_files() -> list[File]:
+    files = []
+    for path, source in _log_mount_sources().items():
+        try:
+            modified = source.stat().st_mtime
+        except OSError:
+            continue
+        files.append(File(path, modified=datetime.fromtimestamp(modified, UTC)))
+    return files
+
+
+def _log_mount_sources() -> dict[PurePosixPath, Path]:
+    return {
+        PurePosixPath(label + source.name.removeprefix(service)): source
+        for label, service in _SERVICES
+        for source in log_paths(service)
+    }
 
 
 @dataclass(frozen=True)

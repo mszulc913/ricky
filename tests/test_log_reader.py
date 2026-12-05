@@ -1,10 +1,20 @@
 import json
-from datetime import datetime, timedelta
-from pathlib import Path
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path, PurePosixPath
 
 import pytest
 
-from ricky.log_reader import Level, LogEntry, LogScan, LogsUnavailableError, log_history, log_tail
+from ricky.fs import File, PathNotFoundError, RefusedError
+from ricky.log_reader import (
+    Level,
+    LogEntry,
+    LogScan,
+    LogsMount,
+    LogsUnavailableError,
+    log_history,
+    log_tail,
+)
 from ricky.paths import log_path
 from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE
 
@@ -299,3 +309,62 @@ def test_an_unreadable_file_is_reported() -> None:
 def test_missing_files_are_reported() -> None:
     with pytest.raises(LogsUnavailableError, match=r"^log files are not available$"):
         log_history()
+
+
+async def test_the_logs_show_each_file_on_disk_with_its_time() -> None:
+    current = log_path(RICKY_SERVICE)
+    written = {
+        current: datetime(2026, 10, 31, 10, tzinfo=UTC),
+        Path(f"{current}.2"): datetime(2026, 10, 29, 10, tzinfo=UTC),
+        log_path(DASHBOARD_SERVICE): datetime(2026, 10, 31, 9, tzinfo=UTC),
+    }
+    for path, at in written.items():
+        write_log(path, record("ready"))
+        os.utime(path, (at.timestamp(), at.timestamp()))
+
+    files = await LogsMount().files()
+
+    assert files == [
+        File(PurePosixPath("assistant.jsonl"), modified=datetime(2026, 10, 31, 10, tzinfo=UTC)),
+        File(PurePosixPath("assistant.jsonl.2"), modified=datetime(2026, 10, 29, 10, tzinfo=UTC)),
+        File(PurePosixPath("dashboard.jsonl"), modified=datetime(2026, 10, 31, 9, tzinfo=UTC)),
+    ]
+
+
+async def test_a_log_file_reads_as_it_is_on_disk() -> None:
+    first = record("first")
+    second = record("second", level="error")
+    write_log(Path(f"{log_path(DASHBOARD_SERVICE)}.1"), first, second)
+
+    text = await LogsMount().read(PurePosixPath("dashboard.jsonl.1"))
+
+    assert text == f"{json.dumps(first)}\n{json.dumps(second)}\n"
+
+
+async def test_missing_logs_have_no_files() -> None:
+    files = await LogsMount().files()
+
+    assert files == []
+
+
+@pytest.mark.parametrize("name", ["assistant.jsonl.1", "assistant.jsonl.4", "ricky.jsonl"])
+async def test_a_log_file_that_is_not_on_disk_is_not_found(name: str) -> None:
+    write_log(log_path(RICKY_SERVICE), record("ready"))
+    write_log(Path(f"{log_path(RICKY_SERVICE)}.4"), record("too old"))
+
+    with pytest.raises(PathNotFoundError) as caught:
+        await LogsMount().read(PurePosixPath(name))
+
+    assert caught.value.path == PurePosixPath(name)
+
+
+async def test_an_unreadable_log_file_is_refused() -> None:
+    log_path(RICKY_SERVICE).mkdir(parents=True)
+
+    with pytest.raises(RefusedError) as caught:
+        await LogsMount().read(PurePosixPath("assistant.jsonl"))
+
+    assert (caught.value.path, caught.value.reason) == (
+        PurePosixPath("assistant.jsonl"),
+        f"[Errno 21] Is a directory: '{log_path(RICKY_SERVICE)}'",
+    )

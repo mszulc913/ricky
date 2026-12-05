@@ -40,7 +40,6 @@ from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.tool import Tool
 from ricky.llm.tools import (
-    InspectLogs,
     Settings,
     Sleep,
     Wait,
@@ -49,6 +48,7 @@ from ricky.llm.tools import (
     current_time_tool,
 )
 from ricky.llm.urls import UrlAllowlist
+from ricky.log_reader import LogsMount
 from ricky.memory import MEMORY, Memory, Notes, PinnedMemoryMount, Topics, TopicsMount
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
@@ -142,6 +142,7 @@ def build_assistant(
             "/memory/topics": TopicsMount(topics),
             "/jobs/history.md": FileView(lambda: history.text(config_store.timezone.read())),
             "/conversations": ConversationsMount(store, config_store.timezone),
+            "/logs": LogsMount(),
         }
     )
     system_scheduler = SystemScheduler(
@@ -186,7 +187,6 @@ def build_assistant(
             WebFetch(fetch, urls),
             current_time_tool(config_store.timezone),
             Settings(config_store),
-            InspectLogs(config_store.timezone),
             ListFiles(filesystem, config_store.timezone),
             ReadFile(filesystem),
             GrepFiles(filesystem, config_store.timezone),

@@ -244,7 +244,7 @@ async def test_the_prompt_shows_each_job_with_its_next_and_last_run(
     assert prompt == (
         "<system-jobs>\n"
         "These jobs run on their own. You cannot change or cancel them. When one failed, "
-        "find out why with `inspect_logs`.\n"
+        "find out why with `grep_files` in /logs/.\n"
         f'[backup] cron "0 12 * * *", next 2026-11-29 12:00, last 2026-11-28 12:00 {status}: '
         "a backup to dropbox:ricky.\n"
         "</system-jobs>"
@@ -259,7 +259,7 @@ async def test_the_prompt_shows_a_job_that_never_ran(tmp_path: Path) -> None:
     assert prompt == (
         "<system-jobs>\n"
         "These jobs run on their own. You cannot change or cancel them. When one failed, "
-        "find out why with `inspect_logs`.\n"
+        "find out why with `grep_files` in /logs/.\n"
         '[backup] cron "0 12 * * *", runs now: a backup to dropbox:ricky.\n'
         "</system-jobs>"
     )

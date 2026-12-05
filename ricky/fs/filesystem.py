@@ -139,7 +139,7 @@ class FileSystem:
         except regex.error as e:
             raise InvalidPatternError(pattern, str(e)) from None
         target = _parse_path(path)
-        located = await self._files_under(target)
+        located = await self._files_under(target, search=True)
         if not located and not self._is_mount_point_or_above(target):
             raise PathNotFoundError(target)
         by_path = sorted(located, key=lambda item: str(item.file.path))
@@ -165,9 +165,11 @@ class FileSystem:
         except FsError as e:
             raise type(e)(point / e.path, e.reason) from None
 
-    async def _files_under(self, target: PurePosixPath) -> list[_Located]:
+    async def _files_under(self, target: PurePosixPath, *, search: bool = False) -> list[_Located]:
         located = []
         for point, mount in self._mounts.items():
+            if search and target in point.parents and not mount.searched_from_above:
+                continue
             if point == target or target in point.parents or point in target.parents:
                 for file in await mount.files():
                     path = point / file.path
