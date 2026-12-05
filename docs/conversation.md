@@ -30,6 +30,6 @@ To interrupt ricky, speak while it answers. ricky stops after `stt.barge_in_seco
 
 Tell ricky to go to sleep. It says goodbye and sleeps.
 
-If you stop talking, ricky checks on you after each `conversation.tick_interval`. It asks if you are still there, stays quiet, or goes to sleep. After `conversation.max_ticks` checks, it goes to sleep. To keep ricky awake longer, ask it to wait, for example for five minutes.
+If you stop talking, ricky checks on you after each `conversation.tick_interval`. It follows up, stays quiet, or goes to sleep. When you ask for time, for example five minutes, ricky waits that long before the next check. ricky can also wait between the steps of an exercise that it leads.
 
-Each check costs one chat model request. With the default settings, ricky sleeps after about two minutes of silence.
+After `conversation.max_silence` without your voice, ricky says goodbye and sleeps. This time includes the time that ricky speaks. Any speech sound starts it again.

@@ -80,8 +80,9 @@ class WaitArgs(ToolArgs):
         ge=1,
         le=1800,
         description=(
-            'Seconds until the next silence tick, when the human asks for time, such as "give me '
-            'five minutes". Leave it out to get the next tick at the usual time.'
+            "Seconds to stay quiet, counted from this call, when the human asks for time, such "
+            'as "give me five minutes", or when you pace an exercise. Leave it out to get the '
+            "next silence notice at the usual time."
         ),
     )
 
@@ -91,7 +92,10 @@ class Wait(Tool[WaitArgs]):
 
     @property
     def description(self) -> str:
-        return "Stay quiet until the human speaks or the next silence tick comes."
+        return (
+            "Stay quiet until the human speaks, the seconds you asked for are over, or the "
+            "next silence notice comes."
+        )
 
     async def _run(self, args: WaitArgs) -> ToolResult:
         return ToolResult("Waiting.", effects=(StayQuiet(args.seconds),))

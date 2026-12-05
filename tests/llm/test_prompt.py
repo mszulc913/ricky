@@ -7,44 +7,64 @@ from ricky.llm.prompt import (
     CUT_OFF_NOTE,
     LanguageSection,
     SpokenPart,
+    silence_limit,
     silence_tick,
     spoken_parts,
     system_notice,
     utterance,
+    wait_over,
 )
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
-TICK_RULES = (
-    "Follow up in one short sentence: ask if the human is still there, or pick up the open "
-    "topic. Call `wait` instead when the human asked for time, is busy, or did not answer your "
-    "last follow-up. When your last reply was a goodbye, or the conversation is over, call "
-    "`sleep`."
+
+@pytest.mark.parametrize(
+    ("silent_for", "expected"),
+    [
+        (30.2, "The human has not spoken for 30 seconds."),
+        (119.4, "The human has not spoken for 119 seconds."),
+        (120.0, "The human has not spoken for 2 minutes."),
+        (1770.0, "The human has not spoken for 30 minutes."),
+    ],
 )
+def test_a_silence_tick_tells_how_long_the_human_has_not_spoken(
+    silent_for: float, expected: str
+) -> None:
+    text = silence_tick(silent_for)
+
+    assert text == expected
 
 
 @pytest.mark.parametrize(
-    ("count", "limit", "silent_for", "expected"),
+    ("seconds", "silent_for", "expected"),
     [
-        (1, 3, 30.2, "The human has not spoken for 30 seconds. Silence tick 1 of 3."),
-        (2, 3, 59.6, "The human has not spoken for 60 seconds. Silence tick 2 of 3."),
         (
-            3,
-            3,
-            90.0,
-            (
-                "The human has not spoken for 90 seconds. Silence tick 3 of 3. "
-                "The session closes at the next tick."
-            ),
+            60,
+            75.0,
+            "The 60 seconds you waited for are over. The human has not spoken for 75 seconds.",
+        ),
+        (
+            0.5,
+            300.0,
+            "The 0.5 seconds you waited for are over. The human has not spoken for 5 minutes.",
         ),
     ],
 )
-def test_a_silence_tick_tells_the_silence_the_ticks_left_and_what_to_do(
-    count: int, limit: int, silent_for: float, expected: str
+def test_the_end_of_a_wait_tells_the_seconds_waited_and_the_silence(
+    seconds: float, silent_for: float, expected: str
 ) -> None:
-    text = silence_tick(count, limit, silent_for)
+    text = wait_over(seconds, silent_for)
 
-    assert text == f"{expected}\n{TICK_RULES}"
+    assert text == expected
+
+
+def test_the_silence_limit_asks_for_a_goodbye() -> None:
+    text = silence_limit(1770.0)
+
+    assert text == (
+        "The human has not spoken for 30 minutes, and the session closes now. "
+        "Say goodbye with `sleep`."
+    )
 
 
 @pytest.mark.parametrize(
