@@ -1,9 +1,7 @@
-import asyncio
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from functools import cache
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -17,17 +15,12 @@ from ricky.integrations.web.search import SearchEngine, SearchError
 from ricky.llm.tool import FunctionTool, Tool, ToolArgs, ToolError, ToolResult
 from ricky.llm.types import EndSession, PerformMove, StayQuiet
 from ricky.llm.urls import UrlAllowlist
-from ricky.log_reader import Level, LogEntry, LogsUnavailableError, log_history
 
 # A tool result stays in the conversation history for every later turn, so one huge
 # result must not eat the context budget. ≈1K tokens.
 _MAX_CHARACTERS = 4_000
 
 _TIME_FORMAT = "%a %d %b %Y, %H:%M"
-
-_LOG_TIME_FORMAT = "%a %d %b %Y, %H:%M:%S"
-
-_TRUNCATION_MARK = "...[truncated]"
 
 
 class MoveArgs(ToolArgs):
@@ -243,120 +236,6 @@ class Settings(Tool[SettingsArgs]):
             return ToolResult.error(str(e))
         changed = option.read(self._store.current)
         return ToolResult(json.dumps({"key": key, "value": changed}, default=str))
-
-
-class InspectLogsArgs(ToolArgs):
-    min_level: Level = Field(default="warn", description="The lowest level to show.")
-    limit: int = Field(
-        default=20, ge=1, le=50, description="How many of the newest entries to show."
-    )
-    since_minutes: int | None = Field(
-        default=None, ge=1, description="How far back to look, in minutes."
-    )
-    query: str | None = Field(
-        default=None,
-        description=(
-            "A case-insensitive Python regex matched against the message and the logger name."
-        ),
-    )
-
-
-class InspectLogs(Tool[InspectLogsArgs]):
-    name = "inspect_logs"
-
-    def __init__(
-        self, timezone: ConfigView[ZoneInfo], max_characters: int = _MAX_CHARACTERS
-    ) -> None:
-        self._timezone = timezone
-        self._max_characters = max_characters
-
-    @property
-    def description(self) -> str:
-        return (
-            "Read your own logs, newest last. Use it only when the human asks about your health, "
-            "a failure, or why something did not work."
-        )
-
-    async def _run(self, args: InspectLogsArgs) -> ToolResult:
-        try:
-            pattern = None if args.query is None else re.compile(args.query, re.IGNORECASE)
-        except re.error as e:
-            return ToolResult.error(f"Invalid query: {e}")
-        return await asyncio.to_thread(self._inspect, args, pattern)
-
-    def _inspect(self, args: InspectLogsArgs, pattern: re.Pattern[str] | None) -> ToolResult:
-        try:
-            scan = log_history()
-        except LogsUnavailableError as e:
-            return ToolResult.error(str(e))
-        since = (
-            None
-            if args.since_minutes is None
-            else datetime.now(UTC) - timedelta(minutes=args.since_minutes)
-        )
-        matches = [
-            entry
-            for entry in scan.entries
-            if entry.reaches(args.min_level)
-            and (since is None or entry.moment >= since)
-            and (pattern is None or pattern.search(entry.message()) or pattern.search(entry.source))
-        ]
-        timezone = self._timezone.read()
-        rows = [_log_row(entry, timezone) for entry in matches[-args.limit :]]
-        return ToolResult(
-            _logs_payload(
-                rows,
-                self._max_characters,
-                dropped=len(matches) > args.limit,
-                failure=scan.failure,
-            )
-        )
-
-
-def _log_row(entry: LogEntry, timezone: ZoneInfo) -> dict[str, str]:
-    return {
-        "service": entry.service,
-        "time": entry.moment.astimezone(timezone).strftime(_LOG_TIME_FORMAT),
-        "level": entry.level,
-        "source": entry.source,
-        "message": entry.message(),
-    }
-
-
-def _logs_payload(
-    rows: list[dict[str, str]], max_characters: int, *, dropped: bool, failure: str | None
-) -> str:
-    extra = {} if failure is None else {"failure": failure}
-    budget = max_characters - len(_json({"entries": [], "truncated": False, **extra}))
-    kept: list[dict[str, str]] = []
-    for row in reversed(rows):
-        cost = len(_json(row)) + (len(", ") if kept else 0)
-        if cost > budget:
-            break
-        budget -= cost
-        kept.append(row)
-    kept.reverse()
-    if rows and not kept:
-        newest = rows[-1]
-        room = budget - len(_json({**newest, "message": ""}))
-        kept = [{**newest, "message": _message_tail(newest["message"], room)}]
-    return _json({"entries": kept, "truncated": dropped or kept != rows, **extra})
-
-
-def _message_tail(message: str, room: int) -> str:
-    size = len(_TRUNCATION_MARK)
-    start = len(message)
-    while start > 0:
-        width = len(_json(message[start - 1])) - len('""')
-        if size + width > room:
-            break
-        size += width
-        start -= 1
-    return _TRUNCATION_MARK + message[start:]
-
-
-def _json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False)
 
 
 @cache

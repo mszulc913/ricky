@@ -47,6 +47,8 @@ class RefusedError(FsError): ...
 
 
 class Mount(ABC):
+    searched_from_above = True
+
     @abstractmethod
     async def files(self) -> list[File]: ...
 

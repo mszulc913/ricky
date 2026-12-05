@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from ricky.config_types import ConfigView
 from ricky.cron import next_fire
 from ricky.failures import Failures, SystemJobFailed
-from ricky.llm.tools import InspectLogs
+from ricky.fs.tools import GrepFiles
 from ricky.logging import get_logger
 from ricky.schedule.history import JobHistory, JobRun, RunKind, latest_run
 
@@ -73,7 +73,7 @@ class SystemScheduler:
             "<system-jobs>",
             (
                 "These jobs run on their own. You cannot change or cancel them. When one failed, "
-                f"find out why with `{InspectLogs.name}`."
+                f"find out why with `{GrepFiles.name}` in /logs/."
             ),
             *(_entry(job, self._last_run(job), timezone) for job in self._jobs),
             "</system-jobs>",
