@@ -9,6 +9,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.types import Message, Text
 from ricky.llm.urls import UrlAllowlist
 from ricky.memory import Memory, MemoryRefusedError, PinnedMemoryMount
+from tests.helpers import read_only
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
@@ -224,16 +225,14 @@ async def test_a_memory_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
 
 
 async def test_a_failed_write_of_the_memory_is_refused(tmp_path: Path) -> None:
-    partial = tmp_path / "memory.md.tmp"
-    partial.mkdir()
     mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
 
-    with pytest.raises(RefusedError) as error:
+    with read_only(tmp_path), pytest.raises(RefusedError) as error:
         await mount.edit(HERE, "", "likes tea")
 
     assert (error.value.path, error.value.reason) == (
         HERE,
-        f"[Errno 21] Is a directory: '{partial}'",
+        f"[Errno 13] Permission denied: '{tmp_path / 'memory.md'}'",
     )
     assert (tmp_path / "memory.md").exists() is False
 

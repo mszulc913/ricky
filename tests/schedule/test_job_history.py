@@ -9,6 +9,7 @@ from structlog.testing import capture_logs
 
 from ricky.llm.storage import SessionID
 from ricky.schedule import JobHistory, JobRun, RunKind, RunStatus, job_runs, latest_run
+from tests.helpers import read_only
 
 NOW = datetime(2026, 11, 28, 11, 0, tzinfo=UTC)
 SESSION = SessionID(UUID("9f0c3a52-4b61-4d6e-9a3f-2c8e5b7d1a40"))
@@ -201,14 +202,25 @@ def test_a_new_run_drops_runs_that_became_older_than_90_days(tmp_path: Path) -> 
 def test_opening_drops_broken_lines_and_logs_them(tmp_path: Path) -> None:
     path = tmp_path / "job-history.jsonl"
     kept = job_run(NOW - timedelta(hours=1))
-    path.write_text(kept.model_dump_json() + '\n{"id": "cut sho', encoding="utf-8")
+    path.write_text('{"id": "cut sho\n' + kept.model_dump_json() + "\n", encoding="utf-8")
 
     with capture_logs() as logs:
         history = JobHistory.open(path, Clock())
 
     assert history.runs() == [kept]
     assert path.read_text(encoding="utf-8") == kept.model_dump_json() + "\n"
-    assert [(log["event"], log["line"]) for log in logs] == [("skipped a broken job run", 2)]
+    assert [(log["event"], log["path"]) for log in logs] == [("skipped a broken line", str(path))]
+
+
+def test_opening_drops_an_unfinished_last_line(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    kept = job_run(NOW - timedelta(hours=1))
+    path.write_text(kept.model_dump_json() + '\n{"id": "cut sho', encoding="utf-8")
+
+    history = JobHistory.open(path, Clock())
+
+    assert history.runs() == [kept]
+    assert path.read_text(encoding="utf-8") == kept.model_dump_json() + "\n"
 
 
 def test_opening_drops_a_line_cut_inside_a_character(tmp_path: Path) -> None:
@@ -218,12 +230,10 @@ def test_opening_drops_a_line_cut_inside_a_character(tmp_path: Path) -> None:
     line = cut.model_dump_json().encode()
     path.write_bytes(kept.model_dump_json().encode() + b"\n" + line[: line.index("ż".encode()) + 1])
 
-    with capture_logs() as logs:
-        history = JobHistory.open(path, Clock())
+    history = JobHistory.open(path, Clock())
 
     assert history.runs() == [kept]
     assert path.read_text(encoding="utf-8") == kept.model_dump_json() + "\n"
-    assert [(log["event"], log["line"]) for log in logs] == [("skipped a broken job run", 2)]
 
 
 def test_an_unreadable_file_counts_as_no_runs_and_is_left_alone(tmp_path: Path) -> None:
@@ -244,13 +254,9 @@ def test_opening_keeps_the_runs_it_read_when_the_file_cannot_be_rewritten(
     path = tmp_path / "job-history.jsonl"
     kept = job_run(NOW - timedelta(hours=1))
     write_runs(path, kept)
-    tmp_path.chmod(0o500)
 
-    try:
-        with capture_logs() as logs:
-            history = JobHistory.open(path, Clock())
-    finally:
-        tmp_path.chmod(0o700)
+    with read_only(tmp_path), capture_logs() as logs:
+        history = JobHistory.open(path, Clock())
 
     assert history.runs() == [kept]
     assert job_runs(path) == [kept]

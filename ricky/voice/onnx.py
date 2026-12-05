@@ -4,6 +4,7 @@ from pathlib import Path
 
 import onnxruntime
 
+from ricky.files import write_atomic
 from ricky.logging import get_logger
 
 logger = get_logger()
@@ -33,12 +34,10 @@ def download_model(url: str) -> Path:
 
     logger.info("downloading model", url=url, dest=str(path))
     path.parent.mkdir(parents=True, exist_ok=True)
-    download = path.with_suffix(".download")
     try:
-        download.write_bytes(_fetch(url))
+        write_atomic(path, _fetch(url))
     except OSError as e:
         raise ModelDownloadError(f"could not download {url}: {e}") from e
-    download.replace(path)  # an interrupted download must not poison the cache
     return path
 
 

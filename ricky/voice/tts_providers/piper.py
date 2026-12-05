@@ -13,6 +13,7 @@ from piper.config import PiperConfig
 from piper.download_voices import download_voice
 
 from ricky.config import PiperTtsConfig
+from ricky.files import write_atomic
 from ricky.robot import PCM
 from ricky.voice.effects import resample
 from ricky.voice.tts import TextToSpeech, TextToSpeechError
@@ -75,7 +76,7 @@ def fetch_voice_model(config: PiperTtsConfig, cache: Path) -> Path:
         with tempfile.TemporaryDirectory(dir=cache) as staging:
             download_voice(voice, Path(staging))
             for name in (f"{model.name}.json", model.name):
-                (Path(staging) / name).replace(cache / name)
+                write_atomic(cache / name, (Path(staging) / name).read_bytes())
     except (ValueError, OSError) as e:
         raise TextToSpeechError(f"could not download the piper voice {voice!r}: {e}") from e
     return model

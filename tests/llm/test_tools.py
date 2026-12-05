@@ -340,8 +340,7 @@ def test_settings_reports_a_failed_save_and_keeps_the_old_value() -> None:
 
     result = asyncio.run(tool.run({"key": "tts.speed", "value": 1.5}))
 
-    partial = path.with_name(f"{path.name}.tmp")
-    error = f"could not write {path}: [Errno 21] Is a directory: '{partial}' -> '{path}'"
+    error = f"could not write {path}: [Errno 21] Is a directory: '{path}'"
     assert result == ToolResult(json.dumps({"error": error}), is_error=True)
     assert store.current == before
 

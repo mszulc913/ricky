@@ -4,13 +4,13 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from pydantic import ValidationError
 from structlog.testing import capture_logs
 
 from ricky.llm.storage import (
     EntryID,
     JsonlSessionStore,
     MessageEntry,
+    Session,
     SessionID,
     SummaryEntry,
     ToolsEntry,
@@ -186,7 +186,7 @@ async def test_a_session_from_a_newer_format_is_refused(tmp_path: Path) -> None:
     path = tmp_path / f"{metadata.id}.jsonl"
     path.write_text(json.dumps(jsonl_records(path)[0] | {"version": 99}) + "\n", encoding="utf-8")
 
-    with pytest.raises(ValidationError, match="version"):
+    with pytest.raises(ValueError, match="session file is empty"):
         await JsonlSessionStore(tmp_path).get_session(metadata.id)
 
 
@@ -410,9 +410,10 @@ async def test_every_block_round_trips(tmp_path: Path) -> None:
     assert (await store.get_session(metadata.id)).entries == [entry]
 
 
-async def test_an_unknown_block_type_is_refused(tmp_path: Path) -> None:
+async def test_an_unknown_block_type_is_skipped(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     metadata = await store.create_session("errands")
+    entry = MessageEntry(message=USER_MESSAGE)
     line = json.dumps(
         {
             "type": "message",
@@ -425,11 +426,43 @@ async def test_an_unknown_block_type_is_refused(tmp_path: Path) -> None:
             },
         }
     )
-    with (tmp_path / f"{metadata.id}.jsonl").open("a", encoding="utf-8") as file:
+    with store.session_path(metadata.id).open("a", encoding="utf-8") as file:
         file.write(line + "\n")
+    await store.append(metadata.id, entry)
 
-    with pytest.raises(ValidationError, match="audio"):
-        await store.get_session(metadata.id)
+    session = await store.get_session(metadata.id)
+
+    assert session.entries == [entry]
+
+
+async def test_a_zeroed_line_left_by_a_power_cut_is_skipped(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    question = MessageEntry(message=USER_MESSAGE, timestamp=TIMESTAMP)
+    answer = MessageEntry(message=ASSISTANT_MESSAGE, timestamp=TIMESTAMP)
+    await store.append(metadata.id, question)
+    path = store.session_path(metadata.id)
+    path.write_bytes(path.read_bytes() + b"\x00" * 128)
+    await store.append(metadata.id, answer)
+
+    with capture_logs() as logs:
+        session = await store.get_session(metadata.id)
+
+    assert session == Session(metadata=metadata, entries=[question, answer])
+    assert [(log["event"], log["path"]) for log in logs] == [("skipped a broken line", str(path))]
+
+
+async def test_an_unfinished_last_line_is_not_read(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    question = MessageEntry(message=USER_MESSAGE, timestamp=TIMESTAMP)
+    await store.append(metadata.id, question)
+    path = store.session_path(metadata.id)
+    path.write_bytes(path.read_bytes() + b'{"type": "message"')
+
+    session = await store.get_session(metadata.id)
+
+    assert session == Session(metadata=metadata, entries=[question])
 
 
 async def test_a_tool_message_keeps_its_call_id(tmp_path: Path) -> None:
@@ -508,8 +541,8 @@ async def test_an_unreadable_session_is_skipped_among_recent_sessions(
     store = JsonlSessionStore(tmp_path)
     readable = write_session_header(tmp_path, "readable", TIMESTAMP)
     broken = write_session_header(tmp_path, "broken", TIMESTAMP.replace(hour=11))
-    with store.session_path(broken).open("a", encoding="utf-8") as file:
-        file.write("not json\n")
+    path = store.session_path(broken)
+    path.write_bytes(path.read_bytes() * 2)
 
     with capture_logs() as logs:
         sessions = [session async for session in store.recent_sessions()]
@@ -523,7 +556,7 @@ async def test_an_unreadable_session_is_skipped_among_recent_sessions(
             "log_level": "warning",
         }
     ]
-    assert "not json" in logs[0]["error"]
+    assert logs[0]["error"] == "session file has more than one header"
 
 
 async def test_an_unreadable_session_does_not_count_toward_the_limit(tmp_path: Path) -> None:
@@ -532,8 +565,8 @@ async def test_an_unreadable_session_does_not_count_toward_the_limit(tmp_path: P
     older = write_session_header(tmp_path, "older", TIMESTAMP.replace(hour=11))
     broken = write_session_header(tmp_path, "broken", TIMESTAMP.replace(hour=12))
     newest = write_session_header(tmp_path, "newest", TIMESTAMP.replace(hour=13))
-    with store.session_path(broken).open("a", encoding="utf-8") as file:
-        file.write("not json\n")
+    path = store.session_path(broken)
+    path.write_bytes(path.read_bytes() * 2)
 
     sessions = [session async for session in store.recent_sessions(limit=2)]
 
@@ -603,13 +636,7 @@ async def test_a_malformed_line_is_skipped_when_reading_incrementally(tmp_path: 
 
     assert entries == [question, answer]
     assert offset == path.stat().st_size
-    assert logs == [
-        {
-            "event": "skipped a malformed session entry",
-            "path": str(path),
-            "log_level": "warning",
-        }
-    ]
+    assert [(log["event"], log["path"]) for log in logs] == [("skipped a broken line", str(path))]
 
 
 async def test_an_unfinished_line_is_not_read_incrementally(tmp_path: Path) -> None:

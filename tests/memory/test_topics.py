@@ -6,7 +6,7 @@ import pytest
 
 from ricky.fs import File, PathNotFoundError, RefusedError
 from ricky.memory import MemoryRefusedError, Topics, TopicsMount
-from tests.helpers import TIMEZONE
+from tests.helpers import TIMEZONE, read_only
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
@@ -90,7 +90,7 @@ def test_files_that_are_not_topics_do_not_count_toward_the_limit(tmp_path: Path)
     topics = Topics(tmp_path, TIMEZONE, max_topics=1)
     (tmp_path / "topics").mkdir()
     (tmp_path / "topics" / "Shopping.md").write_text("milk", encoding="utf-8")
-    (tmp_path / "topics" / "holidays.md.tmp").write_text("crete", encoding="utf-8")
+    (tmp_path / "topics" / ".holidays.md.0f3a.tmp").write_text("crete", encoding="utf-8")
 
     text = topics.edit("shopping-list", "", "milk")
 
@@ -240,7 +240,7 @@ async def test_the_index_shows_only_the_name_of_a_blank_topic(tmp_path: Path, te
 
 async def test_the_index_skips_files_that_are_not_topics(tmp_path: Path) -> None:
     write_topic(tmp_path, "shopping-list", "milk", datetime(2026, 10, 7, 12, 0, tzinfo=UTC))
-    (tmp_path / "topics" / "shopping-list.md.tmp").write_text("partial", encoding="utf-8")
+    (tmp_path / "topics" / ".shopping-list.md.0f3a.tmp").write_text("partial", encoding="utf-8")
     (tmp_path / "topics" / "Shopping.md").write_text("milk", encoding="utf-8")
     topics = Topics(tmp_path, TIMEZONE, max_topics=50)
 
@@ -397,16 +397,16 @@ async def test_a_topic_that_is_not_utf8_is_refused_and_listed_without_details(
 
 
 async def test_a_failed_write_is_refused(tmp_path: Path) -> None:
-    partial = tmp_path / "topics" / "shopping-list.md.tmp"
-    partial.mkdir(parents=True)
+    topics = tmp_path / "topics"
+    topics.mkdir()
     mount = TopicsMount(Topics(tmp_path, TIMEZONE))
     path = PurePosixPath("shopping-list.md")
 
-    with pytest.raises(RefusedError) as error:
+    with read_only(topics), pytest.raises(RefusedError) as error:
         await mount.edit(path, "", "milk")
 
     assert (error.value.path, error.value.reason) == (
         path,
-        f"[Errno 21] Is a directory: '{partial}'",
+        f"[Errno 13] Permission denied: '{topics / 'shopping-list.md'}'",
     )
-    assert sorted(path.name for path in (tmp_path / "topics").iterdir()) == ["shopping-list.md.tmp"]
+    assert list(topics.iterdir()) == []

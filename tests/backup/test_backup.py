@@ -22,7 +22,7 @@ def write_ricky_files(config: Config) -> None:
     root = config.storage.root
     (root / "conversations").mkdir(parents=True)
     (root / "conversations" / "one.jsonl").write_text('{"type": "session"}\n', encoding="utf-8")
-    (root / "conversations" / "two.jsonl.tmp").write_text("half", encoding="utf-8")
+    (root / "conversations" / ".two.jsonl.0f3a.tmp").write_text("half", encoding="utf-8")
     (root / "memory").mkdir(parents=True)
     (root / "memory" / "memory.md").write_text("The human likes tea.\n", encoding="utf-8")
     (root / "jobs").mkdir(parents=True)

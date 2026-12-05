@@ -9,9 +9,9 @@ from typing import Self
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime, BaseModel, ValidationError
+from pydantic import AwareDatetime, BaseModel, TypeAdapter
 
-from ricky.files import write_atomic
+from ricky.files import append_durable, read_records, write_atomic
 from ricky.llm.storage import SessionID
 from ricky.logging import get_logger
 
@@ -53,17 +53,10 @@ class ActiveRun:
 
 def job_runs(path: Path) -> list[JobRun]:
     try:
-        lines = path.read_bytes().splitlines()
+        stored, _ = read_records(path, _JobRunAdapter)
     except FileNotFoundError:
         return []
-    runs: dict[UUID, JobRun] = {}
-    for number, line in enumerate(lines, start=1):
-        try:
-            run = JobRun.model_validate_json(line)
-        except ValidationError as e:
-            logger.warning("skipped a broken job run", path=str(path), line=number, error=str(e))
-            continue
-        runs[run.id] = run
+    runs = {run.id: run for run in stored}
     return sorted(runs.values(), key=lambda run: run.started)
 
 
@@ -153,8 +146,7 @@ class JobHistory:
     def _append(self, run: JobRun) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as file:
-                file.write(run.model_dump_json() + "\n")
+            append_durable(self._path, (run.model_dump_json() + "\n").encode("utf-8"))
         except OSError as e:
             logger.warning("could not save job history", path=str(self._path), error=str(e))
 
@@ -171,3 +163,6 @@ def _entry(run: JobRun, timezone: ZoneInfo) -> str:
     error = "" if run.error is None else f" ({run.error})"
     started = f"{run.started.astimezone(timezone):{_TIME_FORMAT}}"
     return f"{started} {run.kind} {run.job}, {run.status}{error}: {run.text}"
+
+
+_JobRunAdapter = TypeAdapter(JobRun)
