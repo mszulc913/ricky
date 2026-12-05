@@ -926,25 +926,66 @@ async def test_a_url_a_search_returned_can_be_fetched() -> None:
         Message(role="assistant", content=[search_call]),
         Message(
             role="tool",
-            content=[
-                Text(
-                    content='{"results": [{"title": "Plan", "url": "https://example.com/plan", '
-                    '"snippet": "A plan.", "published": null}]}'
-                )
-            ],
+            content=[Text(content="## [Plan](https://example.com/plan)\nA plan.")],
             tool_call_id="call-1",
         ),
         Message(role="assistant", content=[fetch_call]),
         Message(
             role="tool",
-            content=[
-                Text(
-                    content='{"url": "https://example.com/plan", "title": "Plan", '
-                    '"text": "Go.", "truncated": false}'
-                )
-            ],
+            content=[Text(content="# Plan\nhttps://example.com/plan\n\nGo.")],
             tool_call_id="call-2",
         ),
+    )
+
+
+async def test_a_long_page_goes_to_tmp_and_reads_on_from_there() -> None:
+    page = "\n".join(f"Step {number}: {'go ' * 30}" for number in range(1, 101))
+    search = FakeSearchEngine(
+        [SearchResult(title="Plan", url="https://example.com/plan", snippet="A plan.")]
+    )
+    fetch = FakePageFetcher(Page(url="https://example.com/plan", title="Plan", text=page))
+    search_call = ToolCall(name="web_search", id="call-1", arguments='{"query": "plan"}')
+    fetch_call = ToolCall(
+        name="web_fetch", id="call-2", arguments='{"url": "https://example.com/plan"}'
+    )
+    read_call = ToolCall(
+        name="read_file",
+        id="call-3",
+        arguments='{"path": "/tmp/web_fetch-1.txt", "offset": 100, "limit": 1}',
+    )
+    harness = build_typed(
+        [[search_call], [fetch_call], [read_call], [TextDelta(content="Step 100 says go.")]],
+        lines=["find the plan\n"],
+        search=search,
+        fetch=fetch,
+    )
+
+    await run(harness.assistant)
+
+    messages = agent_requests(harness.completion)[-1].messages
+    fetched, read = messages[-3], messages[-1]
+    head = "\n".join(["# Plan", "https://example.com/plan", "", *page.splitlines()[:37]])
+    assert fetched == Message(
+        role="tool",
+        content=[
+            Text(
+                content=f"{head}\n"
+                "[Output is 10,024 characters in 103 lines. "
+                "The full text is in /tmp/web_fetch-1.txt. "
+                "Use read_file offset=41 to read on, or grep_files with path=/tmp/web_fetch-1.txt.]"
+            )
+        ],
+        tool_call_id="call-2",
+    )
+    assert read == Message(
+        role="tool",
+        content=[
+            Text(
+                content=f"100\tStep 97: {'go ' * 30}\n"
+                "[Lines 100-100 of 103. Use offset=101 to read on.]"
+            )
+        ],
+        tool_call_id="call-3",
     )
 
 

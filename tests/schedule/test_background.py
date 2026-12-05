@@ -8,6 +8,7 @@ from opentelemetry.trace import INVALID_SPAN_CONTEXT
 from structlog.testing import capture_logs
 
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
+from ricky.fs import TempMount
 from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, StaticSection
@@ -87,6 +88,7 @@ def build_runner(
             [StaticSection("You are Ricky.")],
             [current_time_tool(TIMEZONE)],
             urls=urls,
+            temp=TempMount(),
             storage=store,
             background=True,
         )

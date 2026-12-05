@@ -16,7 +16,7 @@ from ricky.conversation.render import (
     SpeechRenderer,
 )
 from ricky.failures import Failures
-from ricky.fs import FileSystem, FileView
+from ricky.fs import TMP, FileSystem, FileView, Mount, TempMount
 from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
 from ricky.input import TextInput, VoiceInput
 from ricky.integrations.web.fetch import PageFetcher
@@ -136,15 +136,13 @@ def build_assistant(
     jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
     store = JsonlSessionStore(storage.directory(CONVERSATIONS))
-    filesystem = FileSystem(
-        {
-            "/memory/pinned.md": PinnedMemoryMount(memory),
-            "/memory/topics": TopicsMount(topics),
-            "/jobs/history.md": FileView(lambda: history.text(config_store.timezone.read())),
-            "/conversations": ConversationsMount(store, config_store.timezone),
-            "/logs": LogsMount(),
-        }
-    )
+    mounts: dict[str, Mount] = {
+        "/memory/pinned.md": PinnedMemoryMount(memory),
+        "/memory/topics": TopicsMount(topics),
+        "/jobs/history.md": FileView(lambda: history.text(config_store.timezone.read())),
+        "/conversations": ConversationsMount(store, config_store.timezone),
+        "/logs": LogsMount(),
+    }
     system_scheduler = SystemScheduler(
         system_jobs,
         history,
@@ -181,8 +179,13 @@ def build_assistant(
         for tool in plugin.load(config_store.plugins, config_store.timezone)
     ]
 
-    def agent_tools(urls: UrlAllowlist) -> list[Tool]:
-        return [
+    def agent_context(
+        sections: Sequence[PromptSection], extra_tools: Sequence[Tool] = (), *, background: bool
+    ) -> AgentContext:
+        urls = UrlAllowlist()
+        temp = TempMount()
+        filesystem = FileSystem({**mounts, str(TMP): temp})
+        tools = [
             WebSearch(search, urls),
             WebFetch(fetch, urls),
             current_time_tool(config_store.timezone),
@@ -195,18 +198,19 @@ def build_assistant(
             *notes.tools,
             *jobs.tools,
             *plugin_tools,
+            *extra_tools,
         ]
+        return AgentContext(
+            sections, tools, urls=urls, temp=temp, storage=store, background=background
+        )
 
-    urls = UrlAllowlist()
-    tools = [*agent_tools(urls), *(speakers.tools if speakers is not None else ()), Sleep(), Wait()]
-    context = AgentContext(
-        sections=prompt_sections([speakers] if speakers is not None else []),
-        tools=tools,
-        urls=urls,
-        storage=store,
+    context = agent_context(
+        prompt_sections([speakers] if speakers is not None else []),
+        [*(speakers.tools if speakers is not None else ()), Sleep(), Wait()],
+        background=False,
     )
-    agent = Agent(completion, tools, config_store.llm)
-    summarizer = SessionSummarizer(completion, store, tasks, tools=tools)
+    agent = Agent(completion, context.tools, config_store.llm)
+    summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
     summarizer.schedule_sweep()
     conversation = Conversation(
         agent,
@@ -220,15 +224,9 @@ def build_assistant(
         failures=failures,
     )
 
-    def background_context() -> AgentContext:
-        urls = UrlAllowlist()
-        return AgentContext(
-            prompt_sections([]), agent_tools(urls), urls=urls, storage=store, background=True
-        )
-
     background = BackgroundJobRunner(
         completion,
-        new_context=background_context,
+        new_context=lambda: agent_context(prompt_sections([]), background=True),
         llm=config_store.llm,
         timezone=config_store.timezone,
         inbox=inbox,

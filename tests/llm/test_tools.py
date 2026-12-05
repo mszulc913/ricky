@@ -365,7 +365,7 @@ def allowing(*urls: str) -> UrlAllowlist:
     return allowlist
 
 
-def test_web_search_returns_results_as_json() -> None:
+def test_web_search_returns_each_result_as_markdown() -> None:
     engine = FakeSearchEngine(
         [
             SearchResult(
@@ -373,29 +373,28 @@ def test_web_search_returns_results_as_json() -> None:
                 url="https://pollen-robotics.com/reachy-mini/",
                 snippet="A small humanoid robot.",
                 published="2026-01-01",
-            )
+            ),
+            SearchResult(
+                title="Pollen Robotics",
+                url="https://pollen-robotics.com/",
+                snippet="Open-source robots.",
+            ),
         ]
     )
-
     allowlist = UrlAllowlist()
 
     result = asyncio.run(WebSearch(engine, allowlist).run({"query": "reachy mini"}))
 
     assert result == ToolResult(
-        json.dumps(
-            {
-                "results": [
-                    {
-                        "title": "Reachy Mini",
-                        "url": "https://pollen-robotics.com/reachy-mini/",
-                        "snippet": "A small humanoid robot.",
-                        "published": "2026-01-01",
-                    }
-                ]
-            }
-        )
+        "## [Reachy Mini](https://pollen-robotics.com/reachy-mini/)\n"
+        "Published 2026-01-01\n"
+        "A small humanoid robot.\n"
+        "\n"
+        "## [Pollen Robotics](https://pollen-robotics.com/)\n"
+        "Open-source robots."
     )
     assert allowlist.allows("https://pollen-robotics.com/reachy-mini/") is True
+    assert allowlist.allows("https://pollen-robotics.com/") is True
 
 
 def test_web_search_reports_no_results() -> None:
@@ -403,7 +402,7 @@ def test_web_search_reports_no_results() -> None:
 
     result = asyncio.run(WebSearch(engine, UrlAllowlist()).run({"query": "reachy mini"}))
 
-    assert result == ToolResult(json.dumps({"results": []}))
+    assert result == ToolResult("[No results.]")
 
 
 def test_web_search_reports_backend_errors() -> None:
@@ -415,28 +414,27 @@ def test_web_search_reports_backend_errors() -> None:
     assert "overloaded" in json.loads(result.result)["error"]
 
 
-def test_web_fetch_returns_page_as_json() -> None:
+@pytest.mark.parametrize(
+    ("title", "heading"),
+    [
+        pytest.param("Example", "# Example", id="title"),
+        pytest.param("", "# https://example.com/", id="no-title"),
+    ],
+)
+def test_web_fetch_returns_the_page_as_markdown(title: str, heading: str) -> None:
     fetcher = FakePageFetcher(
-        Page(url="https://example.com/", title="Example", text="See https://example.com/next")
+        Page(url="https://example.com/", title=title, text="See https://example.com/next")
     )
     allowlist = allowing("https://example.com/")
 
     result = asyncio.run(WebFetch(fetcher, allowlist).run({"url": "https://example.com/"}))
 
-    assert result == ToolResult(
-        json.dumps(
-            {
-                "url": "https://example.com/",
-                "title": "Example",
-                "text": "See https://example.com/next",
-                "truncated": False,
-            }
-        )
-    )
+    assert result == ToolResult(f"{heading}\nhttps://example.com/\n\nSee https://example.com/next")
+    assert fetcher.max_characters == [200_000]
     assert allowlist.allows("https://example.com/next") is True
 
 
-def test_web_fetch_caps_the_page_text() -> None:
+def test_web_fetch_says_where_it_cut_a_long_page() -> None:
     fetcher = FakePageFetcher(Page(url="https://example.com/", title="Example", text="x" * 9))
     allowlist = allowing("https://example.com/")
 
@@ -444,12 +442,9 @@ def test_web_fetch_caps_the_page_text() -> None:
         WebFetch(fetcher, allowlist, max_characters=8).run({"url": "https://example.com/"})
     )
 
-    assert json.loads(result.result) == {
-        "url": "https://example.com/",
-        "title": "Example",
-        "text": "x" * 8,
-        "truncated": True,
-    }
+    assert result == ToolResult(
+        f"# Example\nhttps://example.com/\n\n{'x' * 8}\n[The page was cut at 8 characters.]"
+    )
 
 
 def test_web_fetch_denies_urls_the_search_did_not_return() -> None:

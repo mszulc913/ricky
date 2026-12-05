@@ -19,9 +19,11 @@ from ricky.fs.mount import (
     first_line,
     refuse_on,
 )
+from ricky.fs.temp import TMP, TempMount
 
 __all__ = [
     "HERE",
+    "TMP",
     "Entry",
     "File",
     "FileHits",
@@ -36,6 +38,7 @@ __all__ = [
     "PathNotFoundError",
     "RefusedError",
     "Search",
+    "TempMount",
     "first_line",
     "refuse_on",
 ]

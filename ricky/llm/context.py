@@ -3,6 +3,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from ricky.fs import TempMount
+from ricky.fs.tools import spill
 from ricky.llm.completion import CompletionStream
 from ricky.llm.prompt import CUT_OFF_NOTE, PromptSection
 from ricky.llm.storage import (
@@ -35,6 +37,7 @@ class AgentContext:
         tools: Sequence[Tool] = (),
         *,
         urls: UrlAllowlist,
+        temp: TempMount,
         storage: SessionStore | None = None,
         background: bool = False,
     ) -> None:
@@ -43,6 +46,7 @@ class AgentContext:
         self._store = storage
         self._background = background
         self._urls = urls
+        self._temp = temp
         self._session: _Session | None = None
 
     @property
@@ -74,11 +78,12 @@ class AgentContext:
         # Tool results can echo what the model wrote (notes, topics, errors); the web tools fill the
         # allowlist themselves.
         self._urls.add_content(incoming.message.text)
-        return Draft(self._session, incoming)
+        return Draft(self._session, incoming, self._temp)
 
     async def close_session(self) -> ClosedSession | None:
         session, self._session = self._session, None
         self._urls.clear()
+        self._temp.clear()
         if session is None or session.stored_id is None:
             return None
         await session.close()
@@ -86,8 +91,9 @@ class AgentContext:
 
 
 class Draft:
-    def __init__(self, session: "_Session", incoming: IncomingMessage) -> None:
+    def __init__(self, session: "_Session", incoming: IncomingMessage, temp: TempMount) -> None:
         self._session = session
+        self._temp = temp
         self._history = session.messages()
         self._session_name = (
             incoming.message.text if incoming.session_name is None else incoming.session_name
@@ -102,10 +108,12 @@ class Draft:
     def add_reply(self, stream: CompletionStream) -> None:
         self._steps.append(_Reply(stream))
 
-    def add_tool_result(self, call: ToolCall, result: str) -> None:
+    def add_tool_result(self, call: ToolCall, result: str) -> str:
+        shown = spill(self._temp, call.name, result)
         self._steps.append(
-            MessageEntry(message=_tool_message(call, result), trace_id=current_trace_id())
+            MessageEntry(message=_tool_message(call, shown), trace_id=current_trace_id())
         )
+        return shown
 
     def mark_delivered(self, chars: int) -> None:
         self._delivered = chars

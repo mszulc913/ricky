@@ -11,6 +11,8 @@ from pydantic_core import CoreSchema
 
 from ricky.llm.types import Effect, ToolSpec
 
+MAX_RESULT_CHARACTERS = 4_000
+
 
 class ToolFunction(Protocol):
     __name__: str
