@@ -1,4 +1,3 @@
-import json
 import re
 import sqlite3
 import time
@@ -9,9 +8,7 @@ from enum import StrEnum
 from uuid import uuid4
 
 import numpy as np
-from pydantic import Field
 
-from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.logging import get_logger
 from ricky.speakers.pool import Group, PooledUtterance, VoicePool
 from ricky.speakers.store import (
@@ -23,6 +20,7 @@ from ricky.speakers.store import (
 from ricky.voice.voiceprint import SpeakerModel, Voiceprint
 
 UNKNOWN_SPEAKER_PREFIX = "unknown-"
+RECOGNIZE_SPEAKER = "recognize_speaker"
 NEW_VOICE = "unknown-new"
 GROUP_SIZE = 3
 ANSWERS_TO_NAME = 2
@@ -113,7 +111,6 @@ class Speakers:
         self._profiles: Profiles | None = None
         self._pool: VoicePool | None = None
         self._data_version: int | None = None
-        self.tools = (RecognizeSpeaker(self),)
 
     def recognize(
         self, voiceprint: Voiceprint, *, transcript: str, trace_id: str
@@ -197,7 +194,7 @@ class Speakers:
             f"Do not ask who {NEW_VOICE} is, and do not assume who it is. It is probably the "
             "closest voice, but the conversation can show otherwise. When unknown-K speaks, ask "
             "one time in the conversation who is speaking, unless it is TV, radio or noise.\n"
-            f"Call {RecognizeSpeaker.name} only when a person says who spoke:\n"
+            f"Call {RECOGNIZE_SPEAKER} only when a person says who spoke:\n"
             "- to correct a wrong speaker\n"
             "- to add unknown-K to a speaker\n"
             f"- to tag {NEW_VOICE}\n"
@@ -369,49 +366,6 @@ class Speakers:
             self._pool = pool
         self._pool.trim(limit=POOL_LIMIT)
         return self._pool
-
-
-class RecognizeSpeakerArgs(ToolArgs):
-    utterance_id: str = Field(description="The id of the utterance, such as u3.")
-    speaker: str = Field(
-        description="The id of a known speaker from <speakers>, or the name the person gave."
-    )
-
-
-class RecognizeSpeaker(Tool[RecognizeSpeakerArgs]):
-    name = "recognize_speaker"
-
-    def __init__(self, speakers: Speakers) -> None:
-        self._speakers = speakers
-
-    @property
-    def description(self) -> str:
-        return (
-            "Tell who spoke an utterance. The result tells you what happened: "
-            f'"{Outcome.ADDED}": you know the voice of that speaker better now. '
-            f'"{Outcome.NEW_SPEAKER}": you know a new speaker. '
-            f'"{Outcome.SAVED}": the name is saved until the voice is heard more or named '
-            "again. "
-            f'"{Outcome.UNCHANGED}": you knew this already. '
-            '"corrected": true means that an earlier wrong name was removed.'
-        )
-
-    async def _run(self, args: RecognizeSpeakerArgs) -> ToolResult:
-        try:
-            result = self._speakers.answer(args.utterance_id, args.speaker)
-        except SpeakerError as error:
-            return ToolResult.error(str(error))
-        return ToolResult(
-            json.dumps(
-                {
-                    "result": result.outcome.value,
-                    "speaker": None if result.speaker is None else result.speaker.id,
-                    "name": result.name,
-                    "utterances": result.utterance_ids,
-                    "corrected": result.corrected,
-                }
-            )
-        )
 
 
 def speaker_for(name: str, known: list[Speaker]) -> Speaker:

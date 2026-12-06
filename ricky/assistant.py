@@ -17,7 +17,6 @@ from ricky.conversation.render import (
 )
 from ricky.failures import Failures
 from ricky.fs import TMP, FilesSection, FileSystem, FileView, Mount, TempMount
-from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
 from ricky.input import TextInput, VoiceInput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
@@ -36,12 +35,6 @@ from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.system_prompt import StaticSystemPromptSection, SystemPromptSection
 from ricky.llm.tool import Tool
-from ricky.llm.tools import (
-    Settings,
-    Sleep,
-    Wait,
-    current_time_tool,
-)
 from ricky.log_reader import LogsMount
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
@@ -59,6 +52,12 @@ from ricky.sdk import Plugin
 from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
+from ricky.tools.clock import CurrentTime
+from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
+from ricky.tools.jobs import CancelJob, ScheduleJob
+from ricky.tools.session import Sleep, Wait
+from ricky.tools.settings import Settings
+from ricky.tools.speakers import RecognizeSpeaker
 from ricky.voice.stt import SpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.vad import VAD
@@ -147,7 +146,7 @@ def build_assistant(
         else ()
     )
 
-    clock = current_time_tool(config_store.timezone)
+    clock = CurrentTime(config_store.timezone)
 
     def agent_context(
         conversation_sections: Sequence[SystemPromptSection],
@@ -185,7 +184,8 @@ def build_assistant(
             GrepFiles(filesystem, config_store.timezone),
             EditFile(filesystem),
             DeleteFile(filesystem),
-            *jobs.tools,
+            ScheduleJob(jobs),
+            CancelJob(jobs),
             *(tool for loaded in loaded_plugins for tool in loaded.tools),
             *extra_tools,
         ]
@@ -206,7 +206,7 @@ def build_assistant(
     ]
     context = agent_context(
         conversation_sections,
-        [*(speakers.tools if speakers is not None else ()), Sleep(), Wait()],
+        [*([RecognizeSpeaker(speakers)] if speakers is not None else []), Sleep(), Wait()],
         background=False,
     )
     agent = Agent(completion, context.tools, config_store.llm)

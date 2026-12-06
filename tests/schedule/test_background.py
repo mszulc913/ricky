@@ -14,7 +14,6 @@ from ricky.llm.context import AgentContext
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.system_prompt import StaticSystemPromptSection
-from ricky.llm.tools import current_time_tool
 from ricky.llm.types import Event, IncomingMessage, Message, Text, TextDelta, ToolCall
 from ricky.schedule import (
     BackgroundJobRunner,
@@ -28,6 +27,7 @@ from ricky.schedule import (
     job_runs,
 )
 from ricky.tasks import BackgroundTasks
+from ricky.tools.clock import CurrentTime
 from ricky.tracing import InputKind
 from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import TIMEZONE, llm_config, until
@@ -85,7 +85,7 @@ def build_runner(
     def new_context() -> AgentContext:
         return AgentContext(
             [StaticSystemPromptSection("system", "You are Ricky.")],
-            [current_time_tool(TIMEZONE)],
+            [CurrentTime(TIMEZONE)],
             temp=TempMount(),
             failures=FakeFailures(),
             storage=store,

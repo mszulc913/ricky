@@ -9,10 +9,10 @@ from zoneinfo import ZoneInfo
 from ricky.config import LANGUAGE_NAMES, Language
 from ricky.config_types import ConfigView
 from ricky.llm.tool import Tool
-from ricky.llm.tools import Sleep, Wait
 from ricky.logging import get_logger
 from ricky.speakers import ProfileMatch
 from ricky.timefmt import MINUTE_FORMAT
+from ricky.tools.session import Sleep, Wait
 
 logger = get_logger()
 

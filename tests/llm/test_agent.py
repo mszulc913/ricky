@@ -20,7 +20,6 @@ from ricky.llm.completion import (
 from ricky.llm.context import AgentContext, Draft
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
-from ricky.llm.tools import Move, Sleep, Wait
 from ricky.llm.types import (
     EndSession,
     Event,
@@ -35,6 +34,7 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.tools.session import Move, Sleep, Wait
 from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import (
     RecordedTelemetry,

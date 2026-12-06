@@ -21,6 +21,7 @@ from ricky.speakers import (
     VoiceStore,
 )
 from ricky.speakers.store import POOL_LIMIT
+from ricky.tools.speakers import RecognizeSpeaker
 from ricky.voice.voiceprint import Voiceprint
 from tests.fakes import SPEAKER_MODEL
 from tests.helpers import build_speakers, logged_errors, teach_voice
@@ -555,7 +556,7 @@ async def test_the_tool_tells_the_outcome_of_an_answer() -> None:
     speakers = build_speakers()
     hear(speakers, GUEST_VOICE, times=3)
     speakers.answer("u1", "Anna")
-    [recognize] = speakers.tools
+    recognize = RecognizeSpeaker(speakers)
 
     result = await recognize.run({"utterance_id": "u2", "speaker": "Anna"})
 
@@ -574,7 +575,7 @@ async def test_the_tool_tells_the_outcome_of_an_answer() -> None:
 async def test_the_tool_saves_a_first_answer() -> None:
     speakers = build_speakers()
     hear(speakers, GUEST_VOICE, times=3)
-    [recognize] = speakers.tools
+    recognize = RecognizeSpeaker(speakers)
 
     result = await recognize.run({"utterance_id": "u1", "speaker": " Anna "})
 
@@ -592,7 +593,7 @@ async def test_the_tool_saves_a_first_answer() -> None:
 
 async def test_the_tool_reports_a_refused_answer_as_an_error() -> None:
     speakers = build_speakers()
-    [recognize] = speakers.tools
+    recognize = RecognizeSpeaker(speakers)
 
     result = await recognize.run({"utterance_id": "u3", "speaker": "Marcin"})
 
