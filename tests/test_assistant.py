@@ -34,7 +34,6 @@ from ricky.llm.prompt import (
     CONVERSATION_PROMPT,
     DEFAULT_PERSONA,
     HISTORY_PREAMBLE,
-    MEMORY_GUIDE,
     REMINDER_RULES,
     STRUCTURED_SUMMARY_PROMPT,
     SUMMARY_PROMPT,
@@ -44,11 +43,12 @@ from ricky.llm.prompt import (
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.log_reader import LogsMount
-from ricky.memory.memory import Memory, PinnedMemoryMount
-from ricky.memory.notes import Note, Notes, NotesFile
-from ricky.memory.topics import Topics, TopicsMount
 from ricky.paths import job_history_path, log_path
-from ricky.plugins import weather
+from ricky.plugins import memory, weather
+from ricky.plugins.memory import MEMORY_GUIDE
+from ricky.plugins.memory.memory import PinnedMemory, PinnedMemoryMount
+from ricky.plugins.memory.notes import Note, Notes, NotesFile
+from ricky.plugins.memory.topics import Topics, TopicsMount
 from ricky.plugins.web.fetch import Page
 from ricky.plugins.web.search import SearchResult
 from ricky.robot import AudioFrame
@@ -88,11 +88,11 @@ SPEECH_FRAMES = 5
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 FILES_SECTION = (
     "<files>\n"
-    f"/memory/pinned.md: {PinnedMemoryMount.description}\n"
-    f"/memory/topics: {TopicsMount.description}\n"
     "/jobs/history.md: The jobs that ran, newest first.\n"
     f"/conversations: {ConversationsMount.description}\n"
     f"/logs: {LogsMount.description} A search of / leaves it out: give a path in /logs.\n"
+    f"/memory/pinned.md: {PinnedMemoryMount.description}\n"
+    f"/memory/topics: {TopicsMount.description}\n"
     "</files>"
 )
 LANGUAGE_SECTION = (
@@ -114,7 +114,7 @@ def start_time_line(clock: str = "13:00") -> str:
 async def memory_sections() -> str:
     root = Config().storage.root / "memory"
     sections = [
-        Memory(root),
+        PinnedMemory(root),
         Notes(root, TIMEZONE, now=lambda: NOW),
         Topics(root, TIMEZONE),
         Jobs(Config().storage.root / "jobs", TIMEZONE, now=lambda: NOW),
@@ -128,7 +128,7 @@ async def system_message(clock: str = "13:00") -> Message:
         content=[
             Text(
                 content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n"
+                f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n"
                 f"{await memory_sections()}\n\n{start_time_line(clock)}"
             )
         ],
@@ -187,7 +187,7 @@ def build(
         inbox=Inbox(TIMEZONE),
         speakers=speakers,
         failures=FakeFailures(),
-        plugins=(weather.plugin, fake_web_plugin()),
+        plugins=(memory.plugin, weather.plugin, fake_web_plugin()),
         now=lambda: NOW,
     )
     return SpokenHarness(assistant, completion, motion, config_store, audio, stt, fake_tts)
@@ -224,7 +224,7 @@ def build_typed(
         inbox=Inbox(TIMEZONE),
         speakers=None,
         failures=FakeFailures(),
-        plugins=(weather.plugin, fake_web_plugin(search, fetch)),
+        plugins=(memory.plugin, weather.plugin, fake_web_plugin(search, fetch)),
         now=lambda: NOW,
     )
     return Harness(assistant, completion, motion, config_store)
@@ -449,8 +449,8 @@ async def test_with_an_encoder_the_model_hears_who_speaks_and_gets_the_speaker_t
             content=[
                 Text(
                     content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{speakers}\n\n"
-                    f"{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n{MEMORY_GUIDE}\n\n"
-                    f"{FILES_SECTION}\n\n{await memory_sections()}\n\n{start_time_line('13:00')}"
+                    f"{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n{FILES_SECTION}\n\n"
+                    f"{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n{start_time_line('13:00')}"
                 )
             ],
         ),
@@ -506,6 +506,49 @@ async def test_the_model_gets_the_tools_of_each_enabled_plugin(
     assert {tool.name for tool in request.tools} & {"weather"} == offered
 
 
+async def test_a_disabled_memory_leaves_its_guide_sections_files_and_tools_out() -> None:
+    harness = build_typed(
+        [[TextDelta(content="hi there.")]], lines=["hi\n"], plugins={"memory": {"enabled": False}}
+    )
+
+    await run(harness.assistant)
+
+    [request] = agent_requests(harness.completion)
+    files = (
+        "<files>\n"
+        "/jobs/history.md: The jobs that ran, newest first.\n"
+        f"/conversations: {ConversationsMount.description}\n"
+        f"/logs: {LogsMount.description} A search of / leaves it out: give a path in /logs.\n"
+        "</files>"
+    )
+    jobs = await Jobs(Config().storage.root / "jobs", TIMEZONE, now=lambda: NOW).render()
+    assert request.messages[0] == Message(
+        role="system",
+        content=[
+            Text(
+                content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
+                f"{DEFAULT_PERSONA}\n\n{files}\n\n{jobs}\n\n{start_time_line()}"
+            )
+        ],
+    )
+    assert [tool.name for tool in request.tools] == [
+        "current_time",
+        "settings",
+        "list_files",
+        "read_file",
+        "grep_files",
+        "edit_file",
+        "delete_file",
+        "schedule_job",
+        "cancel_job",
+        "weather",
+        "web_search",
+        "web_fetch",
+        "sleep",
+        "wait",
+    ]
+
+
 async def test_the_emotion_tags_follow_the_system_prompt() -> None:
     emotion = await EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")).render()
     sections = await memory_sections()
@@ -526,7 +569,7 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{emotion}\n\n"
                         f"{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{sections}\n\n{start_time_line()}"
+                        f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -596,7 +639,7 @@ async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
                         "Be warm and a little dry.\n\n"
-                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{sections}\n\n{start_time_line()}"
+                        f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -628,7 +671,7 @@ async def test_a_language_change_reaches_the_system_prompt_of_the_next_conversat
                 content=[
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{polish}\n\n{DEFAULT_PERSONA}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{sections}\n\n{start_time_line()}"
+                        f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -665,7 +708,7 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
                 content=[
                     Text(
                         content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n"
+                        f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n"
                         f"{sections}\n\n{expected_history}\n\n{start_time_line()}"
                     )
                 ],
@@ -1159,7 +1202,7 @@ def build_scheduled(
         inbox=Inbox(TIMEZONE, now=lambda: NOW),
         speakers=None,
         failures=FakeFailures(),
-        plugins=(weather.plugin, fake_web_plugin()),
+        plugins=(memory.plugin, weather.plugin, fake_web_plugin()),
         now=lambda: NOW,
     )
 
@@ -1220,10 +1263,32 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
             ],
         ),
     )
-    assert request.messages[0].text.startswith(f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n")
-    assert CONVERSATION_PROMPT not in request.messages[0].text
-    assert "sleep" not in [tool.name for tool in request.tools]
-    assert {tool.name for tool in request.tools} >= {"current_time", "weather"}
+    assert request.messages[0] == Message(
+        role="system",
+        content=[
+            Text(
+                content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n"
+                f"{start_time_line()}"
+            )
+        ],
+    )
+    assert [tool.name for tool in request.tools] == [
+        "current_time",
+        "settings",
+        "list_files",
+        "read_file",
+        "grep_files",
+        "edit_file",
+        "delete_file",
+        "schedule_job",
+        "cancel_job",
+        "add_note",
+        "complete_note",
+        "weather",
+        "web_search",
+        "web_fetch",
+    ]
     assert session.metadata.background
 
 
@@ -1293,7 +1358,7 @@ async def test_the_system_prompt_lists_the_backup_after_the_scheduled_jobs(
         content=[
             Text(
                 content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{await memory_sections()}\n\n"
+                f"{FILES_SECTION}\n\n{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n"
                 "<system-jobs>\n"
                 "These jobs run on their own. You cannot change or cancel them.\n"
                 '[backup] cron "0 12 * * *", next 2026-11-04 12:00, last 2026-11-03 13:00 ok: '

@@ -11,8 +11,9 @@ from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
 from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import AgentContext
-from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, StaticSection
+from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
 from ricky.llm.storage import JsonlSessionStore, Session
+from ricky.llm.system_prompt import StaticSystemPromptSection
 from ricky.llm.tools import current_time_tool
 from ricky.llm.types import Event, IncomingMessage, Message, Text, TextDelta, ToolCall
 from ricky.schedule import (
@@ -83,7 +84,7 @@ def build_runner(
 
     def new_context() -> AgentContext:
         return AgentContext(
-            [StaticSection("system", "You are Ricky.")],
+            [StaticSystemPromptSection("system", "You are Ricky.")],
             [current_time_tool(TIMEZONE)],
             temp=TempMount(),
             failures=FakeFailures(),

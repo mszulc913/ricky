@@ -1,4 +1,7 @@
 import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 
 import pytest
@@ -7,7 +10,8 @@ from pydantic import Field
 from ricky.llm.tool import FunctionTool, ToolError, ToolResult
 from ricky.llm.types import ToolSpec
 from ricky.plugins import weather
-from ricky.sdk import Plugin, Ricky
+from ricky.sdk import FileView, Plugin, Ricky, StaticSystemPromptSection
+from ricky.storage import Storage
 from tests.helpers import TIMEZONE, build_config_store
 
 
@@ -26,6 +30,10 @@ async def say(
 
 
 async def undocumented() -> str:
+    return ""
+
+
+async def empty() -> str:
     return ""
 
 
@@ -117,7 +125,7 @@ def test_a_plugin_is_set_up_only_when_it_is_enabled(
 
     plugin = Plugin("weather", "A test plugin.", setup, weather.Settings)
 
-    loaded = plugin.load(store.plugins, TIMEZONE)
+    loaded = plugin.load(store.plugins, TIMEZONE, Storage(store.current.storage.root))
 
     assert (calls, [tool.name for tool in loaded.tools]) == (setup_calls, tool_names)
 
@@ -132,7 +140,7 @@ def test_a_plugin_hears_each_turn_start_and_the_session_close() -> None:
         ricky.on_turn_start(lambda text: events.append(text.upper()))
 
     plugin = Plugin("weather", "A test plugin.", setup, weather.Settings)
-    loaded = plugin.load(store.plugins, TIMEZONE)
+    loaded = plugin.load(store.plugins, TIMEZONE, Storage(store.current.storage.root))
 
     loaded.turn_started("hello")
     loaded.session_closed()
@@ -144,8 +152,54 @@ def test_a_plugin_reads_its_settings_live() -> None:
     store = build_config_store()
     loaded: list[Ricky[weather.Settings]] = []
     plugin = Plugin("weather", "A test plugin.", loaded.append, weather.Settings)
-    plugin.load(store.plugins, TIMEZONE)
+    plugin.load(store.plugins, TIMEZONE, Storage(store.current.storage.root))
 
     store.apply({"plugins.weather.station_id": "0-0-0-115"})
 
     assert [ricky.settings.read() for ricky in loaded] == [weather.Settings(station_id="0-0-0-115")]
+
+
+def test_a_plugin_gets_its_own_storage_directory_and_the_clock(tmp_path: Path) -> None:
+    store = build_config_store()
+    loaded: list[Ricky[weather.Settings]] = []
+    plugin = Plugin("weather", "A test plugin.", loaded.append, weather.Settings)
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+
+    plugin.load(store.plugins, TIMEZONE, Storage(tmp_path), lambda: now)
+
+    assert [(ricky.storage, ricky.now()) for ricky in loaded] == [(tmp_path / "weather", now)]
+
+
+def test_a_plugin_adds_prompt_sections_and_mounts_inside_its_own_path() -> None:
+    store = build_config_store()
+    section = StaticSystemPromptSection("forecast", "It rains on Fridays.")
+    log = FileView(empty)
+    stations = FileView(empty)
+
+    def setup(ricky: Ricky[weather.Settings]) -> None:
+        ricky.system_prompt_section(section)
+        ricky.mount("log.md", log)
+        ricky.mount("stations/near.md", stations)
+
+    plugin = Plugin("weather", "A test plugin.", setup, weather.Settings)
+
+    loaded = plugin.load(store.plugins, TIMEZONE, Storage(store.current.storage.root))
+
+    assert (loaded.sections, loaded.mounts) == (
+        (section,),
+        {"/weather/log.md": log, "/weather/stations/near.md": stations},
+    )
+
+
+@pytest.mark.parametrize("path", ["/memory/pinned.md", "../memory", "a/../../b"])
+def test_a_mount_outside_the_plugin_path_is_refused(path: str) -> None:
+    store = build_config_store()
+    plugin = Plugin(
+        "weather",
+        "A test plugin.",
+        lambda ricky: ricky.mount(path, FileView(empty)),
+        weather.Settings,
+    )
+
+    with pytest.raises(ValueError, match=re.escape(f"the mount {path} is outside /weather")):
+        plugin.load(store.plugins, TIMEZONE, Storage(store.current.storage.root))

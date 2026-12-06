@@ -4,11 +4,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
 
-from ricky.failures import Failures, PromptSectionFailed
+from ricky.failures import Failures, SystemPromptSectionFailed
 from ricky.fs import TempMount
 from ricky.fs.tools import spill
 from ricky.llm.completion import CompletionStream
-from ricky.llm.prompt import CUT_OFF_NOTE, PromptSection
+from ricky.llm.prompt import CUT_OFF_NOTE
 from ricky.llm.storage import (
     MessageEntry,
     SessionEntry,
@@ -16,6 +16,7 @@ from ricky.llm.storage import (
     SessionStore,
     ToolsEntry,
 )
+from ricky.llm.system_prompt import SystemPromptSection
 from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
 from ricky.logging import get_logger
@@ -43,7 +44,7 @@ class SessionListener(Protocol):
 class AgentContext:
     def __init__(
         self,
-        sections: Sequence[PromptSection],
+        sections: Sequence[SystemPromptSection],
         tools: Sequence[Tool] = (),
         *,
         temp: TempMount,
@@ -250,15 +251,15 @@ def _shortened(name: str) -> str:
     return name if len(name) <= _NAME_LENGTH else f"{name[:_NAME_LENGTH]}..."
 
 
-async def _compose_prompt(sections: Sequence[PromptSection], failures: Failures) -> str:
+async def _compose_prompt(sections: Sequence[SystemPromptSection], failures: Failures) -> str:
     rendered = [await _render(section, failures) for section in sections]
     return "\n\n".join(part for part in rendered if part)
 
 
-async def _render(section: PromptSection, failures: Failures) -> str:
+async def _render(section: SystemPromptSection, failures: Failures) -> str:
     try:
         return await section.render()
     except Exception as e:
         logger.exception("prompt section failed", section=section.name)
-        failures.report(PromptSectionFailed(section=section.name, reason=str(e)))
+        failures.report(SystemPromptSectionFailed(section=section.name, reason=str(e)))
         return f"<{section.name}>\nThis could not be read.\n</{section.name}>"

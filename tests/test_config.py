@@ -295,6 +295,7 @@ def test_a_plugin_reads_its_settings_from_its_section() -> None:
     plugins = open_config_store().current.plugins
 
     assert plugins.model_dump() == {
+        "memory": {"enabled": True},
         "weather": {"enabled": False, "station_id": "0-0-0-115"},
         "web": web.Settings().model_dump(),
     }
@@ -786,6 +787,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "backup.keep",
         "backup.recordings",
         "backup.speakers",
+        "plugins.memory.enabled",
         "plugins.weather.enabled",
         "plugins.weather.station_id",
         "plugins.web.enabled",

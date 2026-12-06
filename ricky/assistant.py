@@ -26,17 +26,15 @@ from ricky.llm.conversations import ConversationsMount
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import (
     CONVERSATION_PROMPT,
-    MEMORY_GUIDE,
     SYSTEM_PROMPT,
     EmotionTagsSection,
     LanguageSection,
     PersonaSection,
-    PromptSection,
     StartTimeSection,
-    StaticSection,
 )
 from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
+from ricky.llm.system_prompt import StaticSystemPromptSection, SystemPromptSection
 from ricky.llm.tool import Tool
 from ricky.llm.tools import (
     Settings,
@@ -45,7 +43,6 @@ from ricky.llm.tools import (
     current_time_tool,
 )
 from ricky.log_reader import LogsMount
-from ricky.memory import MEMORY, Memory, Notes, PinnedMemoryMount, Topics, TopicsMount
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
 from ricky.robot import AudioDevice, MotionDevice
@@ -126,15 +123,10 @@ def build_assistant(
 
     config = config_store.current
     storage = Storage(config.storage.root)
-    memory = Memory(storage.directory(MEMORY))
-    notes = Notes(storage.directory(MEMORY), config_store.timezone, now=now)
-    topics = Topics(storage.directory(MEMORY), config_store.timezone)
     jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
     store = JsonlSessionStore(storage.directory(CONVERSATIONS))
-    mounts: dict[str, Mount] = {
-        "/memory/pinned.md": PinnedMemoryMount(memory),
-        "/memory/topics": TopicsMount(topics),
+    core_mounts: dict[str, Mount] = {
         "/jobs/history.md": FileView(
             lambda: history.text(config_store.timezone.read()),
             "The jobs that ran, newest first.",
@@ -157,30 +149,33 @@ def build_assistant(
 
     clock = current_time_tool(config_store.timezone)
 
-    def prompt_sections(conversation_only: Sequence[PromptSection]) -> list[PromptSection]:
-        return [
-            StaticSection("system", SYSTEM_PROMPT),
-            *conversation_only,
+    def agent_context(
+        conversation_sections: Sequence[SystemPromptSection],
+        extra_tools: Sequence[Tool] = (),
+        *,
+        background: bool,
+    ) -> AgentContext:
+        loaded_plugins = [
+            plugin.load(config_store.plugins, config_store.timezone, storage, now)
+            for plugin in plugins
+        ]
+        mounts = {
+            **core_mounts,
+            **{point: mount for loaded in loaded_plugins for point, mount in loaded.mounts.items()},
+        }
+        temp = TempMount()
+        filesystem = FileSystem({**mounts, str(TMP): temp})
+        sections = [
+            StaticSystemPromptSection("system", SYSTEM_PROMPT),
+            *conversation_sections,
             LanguageSection(config_store.language),
             PersonaSection(config.persona.path),
-            StaticSection("memory-guide", MEMORY_GUIDE),
             FilesSection(mounts),
-            memory,
-            notes,
-            topics,
+            *(section for loaded in loaded_plugins for section in loaded.sections),
             jobs,
             system_scheduler,
             SessionHistory(store, config_store.timezone),
             StartTimeSection(config_store.timezone, clock, now),
-        ]
-
-    def agent_context(
-        sections: Sequence[PromptSection], extra_tools: Sequence[Tool] = (), *, background: bool
-    ) -> AgentContext:
-        temp = TempMount()
-        filesystem = FileSystem({**mounts, str(TMP): temp})
-        loaded_plugins = [
-            plugin.load(config_store.plugins, config_store.timezone) for plugin in plugins
         ]
         tools = [
             clock,
@@ -190,7 +185,6 @@ def build_assistant(
             GrepFiles(filesystem, config_store.timezone),
             EditFile(filesystem),
             DeleteFile(filesystem),
-            *notes.tools,
             *jobs.tools,
             *(tool for loaded in loaded_plugins for tool in loaded.tools),
             *extra_tools,
@@ -205,13 +199,13 @@ def build_assistant(
             background=background,
         )
 
-    conversation_only = [
-        StaticSection("conversation-rules", CONVERSATION_PROMPT),
+    conversation_sections = [
+        StaticSystemPromptSection("conversation-rules", CONVERSATION_PROMPT),
         EmotionTagsSection(emotion_tags),
         *([speakers] if speakers is not None else []),
     ]
     context = agent_context(
-        prompt_sections(conversation_only),
+        conversation_sections,
         [*(speakers.tools if speakers is not None else ()), Sleep(), Wait()],
         background=False,
     )
@@ -232,7 +226,7 @@ def build_assistant(
 
     background = BackgroundJobRunner(
         completion,
-        new_context=lambda: agent_context(prompt_sections([]), background=True),
+        new_context=lambda: agent_context([], background=True),
         llm=config_store.llm,
         timezone=config_store.timezone,
         inbox=inbox,

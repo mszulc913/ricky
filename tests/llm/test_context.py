@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from opentelemetry import trace
 
-from ricky.failures import PromptSectionFailed
+from ricky.failures import SystemPromptSectionFailed
 from ricky.fs import TempMount
 from ricky.llm.completion import CompletionStream, Request
 from ricky.llm.context import AgentContext, ClosedSession, Draft
@@ -18,9 +18,9 @@ from ricky.llm.prompt import (
     EmotionTagsSection,
     PersonaSection,
     StartTimeSection,
-    StaticSection,
 )
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
+from ricky.llm.system_prompt import StaticSystemPromptSection
 from ricky.llm.tool import FunctionTool
 from ricky.llm.tools import Sleep, current_time_tool
 from ricky.llm.types import (
@@ -71,7 +71,7 @@ where the feeling changes, and never more than one per sentence.
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     persona_path.write_text(persona, encoding="utf-8")
     return AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -169,7 +169,7 @@ async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> N
 async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
     context = AgentContext(
         sections=[
-            StaticSection("system", SYSTEM_PROMPT),
+            StaticSystemPromptSection("system", SYSTEM_PROMPT),
             EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")),
         ],
         temp=TempMount(),
@@ -185,7 +185,7 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
 
 async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT), EmotionTagsSection(())],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT), EmotionTagsSection(())],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -197,7 +197,10 @@ async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
 
 async def test_a_missing_persona_file_gives_the_default_persona(tmp_path: Path) -> None:
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(tmp_path / "RICKY.md")],
+        sections=[
+            StaticSystemPromptSection("system", SYSTEM_PROMPT),
+            PersonaSection(tmp_path / "RICKY.md"),
+        ],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -221,7 +224,7 @@ async def test_a_persona_path_that_is_a_directory_gives_the_default_persona(
     persona_path = tmp_path / "RICKY.md"
     persona_path.mkdir()
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -235,7 +238,7 @@ async def test_a_persona_that_is_not_utf8_gives_the_default_persona(tmp_path: Pa
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_bytes(b"\xff")
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -303,7 +306,7 @@ async def test_a_turn_needs_an_open_session() -> None:
 
 async def test_the_system_prompt_heads_the_transcript() -> None:
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -334,7 +337,7 @@ async def test_messages_are_a_snapshot_the_next_turn_does_not_touch() -> None:
 
 async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -367,7 +370,7 @@ async def test_closing_the_session_drops_the_transcript() -> None:
 async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         tools=(Sleep(),),
         temp=TempMount(),
         failures=FakeFailures(),
@@ -409,7 +412,7 @@ async def test_closing_a_session_without_a_turn_returns_nothing(
 
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -488,7 +491,7 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
 ) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
         storage=store,
@@ -506,7 +509,7 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
 async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
         storage=store,
@@ -569,7 +572,7 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
     store = JsonlSessionStore(tmp_path)
     sleep = Sleep()
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         tools=[sleep],
         temp=TempMount(),
         failures=FakeFailures(),
@@ -595,7 +598,7 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
 async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
         storage=store,
@@ -626,7 +629,7 @@ async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
 async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -> None:
     store = RecordingStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         tools=[Sleep()],
         temp=TempMount(),
         failures=FakeFailures(),
@@ -642,7 +645,7 @@ async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -
 async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: Path) -> None:
     store = FailingOnceStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
         failures=FakeFailures(),
         storage=store,
@@ -692,7 +695,7 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
 async def test_a_section_that_fails_to_render_is_marked_in_the_prompt_and_reported() -> None:
     failures = FakeFailures()
     context = AgentContext(
-        sections=[StaticSection("system", SYSTEM_PROMPT), FailingOnceSection()],
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT), FailingOnceSection()],
         temp=TempMount(),
         failures=failures,
     )
@@ -709,7 +712,9 @@ async def test_a_section_that_fails_to_render_is_marked_in_the_prompt_and_report
             ],
         ),
     )
-    assert failures.reported == [PromptSectionFailed(section="notes", reason="disk unavailable")]
+    assert failures.reported == [
+        SystemPromptSectionFailed(section="notes", reason="disk unavailable")
+    ]
 
 
 async def test_a_failed_section_is_read_again_in_the_next_session() -> None:
@@ -730,7 +735,9 @@ async def test_a_failed_section_is_read_again_in_the_next_session() -> None:
             ],
         ),
     )
-    assert failures.reported == [PromptSectionFailed(section="notes", reason="disk unavailable")]
+    assert failures.reported == [
+        SystemPromptSectionFailed(section="notes", reason="disk unavailable")
+    ]
 
 
 async def test_a_turn_without_a_delivered_mark_keeps_all_its_text() -> None:

@@ -7,10 +7,9 @@ from zoneinfo import ZoneInfo
 
 from ricky.config_types import ConfigView
 from ricky.files import READ_ERRORS
-from ricky.fs import File, Mount, PathNotFoundError, RefusedError, first_line
 from ricky.logging import get_logger
-from ricky.memory.document import Document
-from ricky.memory.edit import MemoryRefusedError
+from ricky.plugins.memory.document import Document
+from ricky.sdk import EditRefusedError, File, Mount, PathNotFoundError, RefusedError, first_line
 
 logger = get_logger()
 
@@ -23,7 +22,7 @@ _TOPIC_PATTERN = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 class TopicNotFoundError(Exception): ...
 
 
-_STORE_ERRORS = (MemoryRefusedError, TopicNotFoundError, *READ_ERRORS)
+_STORE_ERRORS = (EditRefusedError, TopicNotFoundError, *READ_ERRORS)
 
 
 class Topics:
@@ -59,12 +58,12 @@ class Topics:
         document = self._open_document(topic)
         if not document.exists():
             if text_to_replace:
-                raise MemoryRefusedError(
+                raise EditRefusedError(
                     f"topic {topic} does not exist; leave text_to_replace empty to create it"
                 )
             count = len(self.topics())
             if count >= self._max_topics:
-                raise MemoryRefusedError(
+                raise EditRefusedError(
                     f"cannot create topic {topic}: {count} of {self._max_topics} topics are used; "
                     "delete or merge a topic first"
                 )
@@ -108,7 +107,7 @@ class Topics:
 
     def _open_document(self, topic: str) -> Document:
         if problem := _find_topic_problem(topic):
-            raise MemoryRefusedError(f"topic {topic!r} {problem}")
+            raise EditRefusedError(f"topic {topic!r} {problem}")
         return Document(self._root / f"{topic}.md", f"topic {topic}", self._max_length)
 
 

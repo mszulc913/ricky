@@ -1,3 +1,4 @@
+from ricky.fs.edit import EditRefusedError, apply_edit
 from ricky.fs.filesystem import (
     Entry,
     FileHits,
@@ -25,6 +26,7 @@ from ricky.fs.temp import TMP, TempMount
 __all__ = [
     "HERE",
     "TMP",
+    "EditRefusedError",
     "Entry",
     "File",
     "FileHits",
@@ -41,6 +43,7 @@ __all__ = [
     "RefusedError",
     "Search",
     "TempMount",
+    "apply_edit",
     "first_line",
     "refuse_on",
 ]
