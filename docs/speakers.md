@@ -27,7 +27,7 @@ flowchart TD
 
 The model sees each spoken message with its name, such as `<utterance id="u3" speaker="bob">hey</utterance>`.
 
-An unknown voice also shows the nearest profile and its similarity, such as `<utterance id="u4" speaker="unknown-2" closest="bob 0.34">hi</utterance>`. A similarity below 0.40 does not give a name. For one message of `unknown-new`, the model talks to the closest person and does not ask who is speaking. ricky does not learn from this guess.
+An unknown voice also shows the nearest profile and its similarity, such as `<utterance id="u4" speaker="unknown-2" closest="bob 0.34">hi</utterance>`. A similarity below 0.40 does not give a name. The model does not ask who `unknown-new` is. It takes the closest person as likely, but not certain.
 
 ## How ricky learns a voice
 

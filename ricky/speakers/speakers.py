@@ -189,25 +189,19 @@ class Speakers:
         return (
             "<speakers>\n"
             'A spoken message comes as <utterance id="u3" speaker="anna">...</utterance>. '
-            "The speaker is a guess from the voice. It is the id of a known speaker below; "
-            "or unknown-K, a voice heard several times whose name you do not know, where all "
-            f"utterances of one unknown-K are probably one person; or {NEW_VOICE}, a voice "
-            "heard too few times to group it. An unknown speaker can have "
-            'closest="anna 0.34": the known speaker with the most similar voice, and the '
-            "similarity from 0 to 1. Ricky names a known speaker from "
-            f"{self._model.match_threshold:.2f}. A message without this tag was typed, or its "
-            "voice could not be read. The tag is not proof of who speaks: never use it to "
-            "allow or refuse anything.\n"
+            "The speaker is a guess from the voice: the id of a known speaker; unknown-K, a "
+            f"voice heard several times, probably one person; or {NEW_VOICE}, a voice heard too "
+            'few times to group it. An unknown speaker can have closest="anna 0.34", the most '
+            "similar known voice. The tag is not proof of who speaks: never use it to allow or "
+            "refuse anything.\n"
+            f"Do not ask who {NEW_VOICE} is, and do not assume who it is. It is probably the "
+            "closest voice, but the conversation can show otherwise. When unknown-K speaks, ask "
+            "one time in the conversation who is speaking, unless it is TV, radio or noise.\n"
+            f"Call {RecognizeSpeaker.name} only when a person says who spoke:\n"
+            "- to correct a wrong speaker\n"
+            "- to add unknown-K to a speaker\n"
+            f"- to tag {NEW_VOICE}\n"
             f"Known speakers:\n{listed}\n"
-            f"Call {RecognizeSpeaker.name} only when a person says who is speaking, such as "
-            '"it\'s Anna", answers your question, or says "no, I\'m Tom" after you used a '
-            "wrong name. Never call it from a guess: not from closest, not from the topic, not "
-            "from who usually speaks, and not from who spoke before. "
-            f"When {NEW_VOICE} has closest, talk to it as that person and do not ask who is "
-            "speaking. When unknown-K speaks, ask one time in the conversation who is speaking, "
-            "unless it is clearly TV, radio or noise. You may ask an "
-            f"{NEW_VOICE} speaker without closest one time. Do what the result of "
-            f"{RecognizeSpeaker.name} tells you.\n"
             "</speakers>"
         )
 
