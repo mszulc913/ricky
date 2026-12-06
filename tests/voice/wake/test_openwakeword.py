@@ -30,7 +30,6 @@ FRAME_SAMPLES = 512
 MODEL_CHUNK_SAMPLES = 1280
 COMMON_FRAME_MULTIPLE = 20480
 WARMUP_SCORES = 5
-PREROLL_SECONDS = 1.5
 FRAME_SECONDS = FRAME_SAMPLES / SAMPLE_RATE
 PADDING_SECONDS = 1.0
 HEY_RICKY_SECONDS = 0.928
@@ -348,81 +347,49 @@ async def test_the_wake_phrase_is_heard_when_only_the_phrase_is_speech(
     assert result
 
 
-async def test_silence_is_never_scored(feature_models: FeatureModels) -> None:
-    scorer = CountingScorer(feature_models)
-    detector = OpenWakeWordDetector(scorer, threshold=0.5)
-    stream = [HeardFrame(frame, False) for frame in frames(np.zeros(3 * SAMPLE_RATE, np.float32))]
+async def test_the_wake_phrase_outside_speech_does_not_wake(
+    detector: OpenWakeWordDetector,
+) -> None:
+    stream = [HeardFrame(frame, False) for frame in frames(spoken("hey_ricky.wav"))]
 
     result = await heard(detector, stream)
 
     assert not result
-    assert scorer.scored_seconds == 0.0
-
-
-async def test_speech_is_scored_with_the_audio_before_it(feature_models: FeatureModels) -> None:
-    scorer = CountingScorer(feature_models)
-    detector = OpenWakeWordDetector(scorer, threshold=0.5)
-    silence = frames(np.zeros(3 * SAMPLE_RATE, np.float32))
-    stream = [HeardFrame(frame, False) for frame in silence[:-1]] + [HeardFrame(silence[-1], True)]
-
-    await heard(detector, stream)
-
-    expected = PREROLL_SECONDS + FRAME_SECONDS
-    assert scorer.scored_seconds == pytest.approx(expected, abs=FRAME_SECONDS)
-
-
-async def test_scoring_stops_when_the_utterance_closes(feature_models: FeatureModels) -> None:
-    scorer = CountingScorer(feature_models)
-    detector = OpenWakeWordDetector(scorer, threshold=0.5)
-    stream = labelled(
-        frames(np.zeros(5 * SAMPLE_RATE, np.float32)), speech_from=0.0, speech_until=1.0
-    )
-
-    await heard_utterances(detector, segmented(stream, silence_seconds=0.5))
-
-    assert scorer.scored_seconds == pytest.approx(1.0 + 0.5, abs=2 * FRAME_SECONDS)
 
 
 @pytest.mark.parametrize(
-    ("second_burst_at", "expected_resets"),
+    ("silence_seconds", "expected"),
     [
-        pytest.param(1.0, 1, id="in-the-same-utterance"),
-        pytest.param(3.0, 2, id="after-the-utterance-closed"),
+        pytest.param(0.2, False, id="utterance-closed-before-the-phrase"),
+        pytest.param(3.0, True, id="utterance-open-over-the-phrase"),
     ],
 )
-async def test_the_scorer_starts_fresh_each_time_speech_opens_the_gate(
-    second_burst_at: float, expected_resets: int, feature_models: FeatureModels
+async def test_only_scores_inside_an_utterance_wake(
+    silence_seconds: float, expected: bool, detector: OpenWakeWordDetector
 ) -> None:
+    stream = labelled(frames(spoken("hey_ricky.wav")), speech_from=0.0, speech_until=0.1)
+
+    verdicts = [
+        await detector.detect(frame, utterance)
+        for frame, utterance in segmented(stream, silence_seconds=silence_seconds)
+    ]
+
+    assert any(verdict is not None for verdict in verdicts) is expected
+
+
+async def test_every_frame_is_scored_without_a_reset(feature_models: FeatureModels) -> None:
     scorer = CountingScorer(feature_models)
     detector = OpenWakeWordDetector(scorer, threshold=0.5)
     silence = frames(np.zeros(6 * SAMPLE_RATE, np.float32))
-    first = labelled(silence, speech_from=0.0, speech_until=0.5)
-    second = labelled(silence, speech_from=second_burst_at, speech_until=second_burst_at + 0.5)
     stream = [
-        HeardFrame(frame, early.is_speech or late.is_speech)
-        for frame, early, late in zip(silence, first, second, strict=True)
+        HeardFrame(frame, 0.0 <= index * FRAME_SECONDS < 0.5 or 3.0 <= index * FRAME_SECONDS < 3.5)
+        for index, frame in enumerate(silence)
     ]
 
     await heard_utterances(detector, segmented(stream, silence_seconds=1.0))
 
-    assert scorer.resets == expected_resets
-
-
-async def test_each_utterance_cut_off_in_continuous_speech_gets_a_fresh_scorer(
-    feature_models: FeatureModels,
-) -> None:
-    scorer = CountingScorer(feature_models)
-    detector = OpenWakeWordDetector(scorer, threshold=0.5)
-    stream = labelled(
-        frames(np.zeros(5 * SAMPLE_RATE, np.float32)), speech_from=0.0, speech_until=2.5
-    )
-    utterances = segmented(stream, silence_seconds=0.5, max_utterance_seconds=1.0)
-    cut_offs = [utterance.cut_off for _, utterance in utterances if utterance is not None]
-
-    await heard_utterances(detector, utterances)
-
-    assert cut_offs == [True, True, False]
-    assert scorer.resets == len(cut_offs)
+    assert scorer.scored_seconds == pytest.approx(len(silence) * FRAME_SECONDS)
+    assert scorer.resets == 0
 
 
 # The real feature models are fetched from GitHub.
