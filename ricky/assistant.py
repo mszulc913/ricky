@@ -16,7 +16,7 @@ from ricky.conversation.render import (
     SpeechRenderer,
 )
 from ricky.failures import Failures
-from ricky.fs import TMP, FileSystem, FileView, Mount, TempMount
+from ricky.fs import TMP, FilesSection, FileSystem, FileView, Mount, TempMount
 from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
 from ricky.input import TextInput, VoiceInput
 from ricky.llm.agent import Agent
@@ -25,6 +25,7 @@ from ricky.llm.context import AgentContext
 from ricky.llm.conversations import ConversationsMount
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import (
+    CONVERSATION_PROMPT,
     MEMORY_GUIDE,
     SYSTEM_PROMPT,
     EmotionTagsSection,
@@ -134,7 +135,10 @@ def build_assistant(
     mounts: dict[str, Mount] = {
         "/memory/pinned.md": PinnedMemoryMount(memory),
         "/memory/topics": TopicsMount(topics),
-        "/jobs/history.md": FileView(lambda: history.text(config_store.timezone.read())),
+        "/jobs/history.md": FileView(
+            lambda: history.text(config_store.timezone.read()),
+            "The jobs that ran, newest first.",
+        ),
         "/conversations": ConversationsMount(store, config_store.timezone),
         "/logs": LogsMount(),
     }
@@ -151,21 +155,23 @@ def build_assistant(
         else ()
     )
 
+    clock = current_time_tool(config_store.timezone)
+
     def prompt_sections(conversation_only: Sequence[PromptSection]) -> list[PromptSection]:
         return [
-            StaticSection(SYSTEM_PROMPT),
+            StaticSection("system", SYSTEM_PROMPT),
+            *conversation_only,
             LanguageSection(config_store.language),
-            EmotionTagsSection(emotion_tags),
             PersonaSection(config.persona.path),
-            StaticSection(MEMORY_GUIDE),
+            StaticSection("memory-guide", MEMORY_GUIDE),
+            FilesSection(mounts),
             memory,
             notes,
             topics,
             jobs,
             system_scheduler,
-            *conversation_only,
             SessionHistory(store, config_store.timezone),
-            StartTimeSection(config_store.timezone, now),
+            StartTimeSection(config_store.timezone, clock, now),
         ]
 
     def agent_context(
@@ -177,7 +183,7 @@ def build_assistant(
             plugin.load(config_store.plugins, config_store.timezone) for plugin in plugins
         ]
         tools = [
-            current_time_tool(config_store.timezone),
+            clock,
             Settings(config_store),
             ListFiles(filesystem, config_store.timezone),
             ReadFile(filesystem),
@@ -193,13 +199,19 @@ def build_assistant(
             sections,
             tools,
             temp=temp,
+            failures=failures,
             listeners=loaded_plugins,
             storage=store,
             background=background,
         )
 
+    conversation_only = [
+        StaticSection("conversation-rules", CONVERSATION_PROMPT),
+        EmotionTagsSection(emotion_tags),
+        *([speakers] if speakers is not None else []),
+    ]
     context = agent_context(
-        prompt_sections([speakers] if speakers is not None else []),
+        prompt_sections(conversation_only),
         [*(speakers.tools if speakers is not None else ()), Sleep(), Wait()],
         background=False,
     )

@@ -3,11 +3,8 @@ from pathlib import Path, PurePosixPath
 
 from ricky.files import READ_ERRORS
 from ricky.fs import HERE, File, Mount, PathNotFoundError, RefusedError, refuse_on
-from ricky.logging import get_logger
 from ricky.memory.document import Document
 from ricky.memory.edit import MemoryRefusedError
-
-logger = get_logger()
 
 MEMORY = "memory"
 
@@ -16,6 +13,8 @@ _WRAPPER_TAGS = ("<pinned-memory>", "</pinned-memory>", "<content>", "</content>
 
 
 class Memory:
+    name = "pinned-memory"
+
     def __init__(self, root: Path, max_length: int = _MAX_LENGTH) -> None:
         self._document = Document(root / "memory.md", "memory", max_length, _WRAPPER_TAGS)
 
@@ -35,22 +34,15 @@ class Memory:
         return self._document.usage(text)
 
     async def render(self) -> str:
-        try:
-            text = self.read()
-        except (OSError, UnicodeDecodeError) as e:
-            logger.warning("could not read memory", path=str(self._document.path), error=str(e))
-            return (
-                "<pinned-memory>\n"
-                f"Your pinned memory could not be read: {e}. "
-                "Edits fail until the file is fixed.\n"
-                "</pinned-memory>"
-            )
+        text = self.read()
         return (
             f"<pinned-memory>\n{self.usage(text)}\n<content>\n{text}\n</content>\n</pinned-memory>"
         )
 
 
 class PinnedMemoryMount(Mount):
+    description = "Your pinned memory. Your prompt shows it in full."
+
     def __init__(self, memory: Memory) -> None:
         self._memory = memory
 

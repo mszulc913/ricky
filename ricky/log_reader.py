@@ -78,6 +78,7 @@ def log_tail(per_service: int) -> LogScan:
 
 class LogsMount(Mount):
     searched_from_above = False
+    description = "Your own logs, one JSON object for each line, newest last."
 
     async def files(self) -> list[File]:
         return await asyncio.to_thread(_log_mount_files)

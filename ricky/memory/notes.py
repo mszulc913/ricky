@@ -9,10 +9,7 @@ from pydantic import BaseModel, Field
 from ricky.config_types import ConfigView
 from ricky.files import READ_ERRORS, write_atomic
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
-from ricky.logging import get_logger
 from ricky.memory.edit import MemoryRefusedError
-
-logger = get_logger()
 
 _MAX_LENGTH = 500
 _MAX_NOTES = 10
@@ -64,6 +61,8 @@ class NotesFile(BaseModel):
 
 
 class Notes:
+    name = "notes"
+
     def __init__(
         self,
         root: Path,
@@ -119,16 +118,7 @@ class Notes:
         kept.save(self._path)
 
     async def render(self) -> str:
-        try:
-            notes = self.notes()
-        except READ_ERRORS as e:
-            logger.warning("could not read notes", path=str(self._path), error=str(e))
-            return (
-                "<notes>\n"
-                f"Your notes could not be read: {e}. "
-                f"{AddNote.name} and {CompleteNote.name} fail until the file is fixed.\n"
-                "</notes>"
-            )
+        notes = self.notes()
         today = self._today()
         lines = [
             "<notes>",
@@ -176,9 +166,8 @@ class AddNote(Tool[AddNoteArgs]):
     @property
     def description(self) -> str:
         return (
-            "Save a note for your future self: a plan, a deadline, a follow-up, or anything else "
-            "that matters for a while. Say who it is about and the next step, if there is one. "
-            "To change a note, complete it and add a new one."
+            "Save a note for your future self. Say who it is about and the next step, if there "
+            "is one. To change a note, complete it and add a new one."
         )
 
     async def _run(self, args: AddNoteArgs) -> ToolResult:
@@ -201,7 +190,7 @@ class CompleteNote(Tool[CompleteNoteArgs]):
 
     @property
     def description(self) -> str:
-        return "Close one of your notes: when it is done, no longer applies, or is replaced."
+        return "Close one of your notes."
 
     async def _run(self, args: CompleteNoteArgs) -> ToolResult:
         try:

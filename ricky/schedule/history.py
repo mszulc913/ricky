@@ -14,11 +14,11 @@ from pydantic import AwareDatetime, BaseModel, TypeAdapter
 from ricky.files import append_durable, read_records, write_atomic
 from ricky.llm.storage import SessionID
 from ricky.logging import get_logger
+from ricky.timefmt import MINUTE_FORMAT
 
 logger = get_logger()
 
 _RETENTION = timedelta(days=90)
-_TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
 class RunKind(StrEnum):
@@ -30,6 +30,7 @@ class RunKind(StrEnum):
 class RunStatus(StrEnum):
     RUNNING = "running"
     OK = "ok"
+    DELIVERED = "delivered"
     FAILED = "failed"
     INTERRUPTED = "interrupted"
 
@@ -99,6 +100,20 @@ class JobHistory:
     async def text(self, timezone: ZoneInfo) -> str:
         return "\n".join(_entry(run, timezone) for run in reversed(self.runs()))
 
+    def record_delivery(self, job: str, kind: RunKind, text: str) -> None:
+        now = self._now()
+        self._save(
+            JobRun(
+                id=uuid4(),
+                job=job,
+                kind=kind,
+                text=text,
+                status=RunStatus.DELIVERED,
+                started=now,
+                finished=now,
+            )
+        )
+
     @contextmanager
     def record(self, job: str, kind: RunKind, text: str) -> Iterator[ActiveRun]:
         run = JobRun(
@@ -161,7 +176,7 @@ class JobHistory:
 
 def _entry(run: JobRun, timezone: ZoneInfo) -> str:
     error = "" if run.error is None else f" ({run.error})"
-    started = f"{run.started.astimezone(timezone):{_TIME_FORMAT}}"
+    started = f"{run.started.astimezone(timezone):{MINUTE_FORMAT}}"
     return f"{started} {run.kind} {run.job}, {run.status}{error}: {run.text}"
 
 

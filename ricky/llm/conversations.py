@@ -26,6 +26,12 @@ _MAX_ARGUMENTS_LENGTH = 200
 
 
 class ConversationsMount(Mount):
+    description = (
+        "Your past conversations, one file for each, such as /conversations/2026/11/29-1300.md "
+        "for one that started at 13:00. A file starts with the summary. Your background jobs are "
+        "there too, marked [background]."
+    )
+
     def __init__(self, store: JsonlSessionStore, timezone: ConfigView[ZoneInfo]) -> None:
         self._store = store
         self._timezone = timezone

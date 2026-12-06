@@ -65,6 +65,25 @@ def test_a_finished_run_is_stored_with_its_start_and_end(tmp_path: Path) -> None
     assert history.runs() == [run]
 
 
+def test_a_delivery_is_stored_as_delivered_at_once(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    history = JobHistory.open(path, Clock())
+
+    history.record_delivery("3", RunKind.REMINDER, "Wake the human up.")
+
+    [run] = job_runs(path)
+    assert run == JobRun(
+        id=run.id,
+        job="3",
+        kind=RunKind.REMINDER,
+        text="Wake the human up.",
+        status=RunStatus.DELIVERED,
+        started=NOW,
+        finished=NOW,
+    )
+    assert history.runs() == [run]
+
+
 def test_a_run_is_stored_as_running_before_it_ends(tmp_path: Path) -> None:
     path = tmp_path / "job-history.jsonl"
     history = JobHistory.open(path, Clock())

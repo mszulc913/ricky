@@ -48,6 +48,7 @@ class RefusedError(FsError): ...
 
 class Mount(ABC):
     searched_from_above = True
+    description: str | None = None
 
     @abstractmethod
     async def files(self) -> list[File]: ...
@@ -63,8 +64,11 @@ class Mount(ABC):
 
 
 class FileView(Mount):
-    def __init__(self, render: Callable[[], Awaitable[str]]) -> None:
+    def __init__(
+        self, render: Callable[[], Awaitable[str]], description: str | None = None
+    ) -> None:
         self._render = render
+        self.description = description
 
     async def files(self) -> list[File]:
         try:

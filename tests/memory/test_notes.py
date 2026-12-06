@@ -271,16 +271,12 @@ async def test_due_notes_come_first_and_are_marked_due_now(tmp_path: Path) -> No
     )
 
 
-async def test_an_unreadable_file_is_reported_in_the_block(tmp_path: Path) -> None:
+async def test_an_unreadable_file_fails_the_render(tmp_path: Path) -> None:
     (tmp_path / "notes.json").write_text("{", encoding="utf-8")
     notes = build_notes(tmp_path)
 
-    prompt = await notes.render()
-
-    assert prompt.startswith(
-        "<notes>\nYour notes could not be read: 1 validation error for NotesFile\n"
-    )
-    assert prompt.endswith("add_note and complete_note fail until the file is fixed.\n</notes>")
+    with pytest.raises(ValidationError, match="1 validation error for NotesFile"):
+        await notes.render()
 
 
 async def test_the_tools_add_and_complete_a_note(tmp_path: Path) -> None:

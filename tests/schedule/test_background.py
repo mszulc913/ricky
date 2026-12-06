@@ -28,7 +28,7 @@ from ricky.schedule import (
 )
 from ricky.tasks import BackgroundTasks
 from ricky.tracing import InputKind
-from tests.fakes import FakeCompletion
+from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import TIMEZONE, llm_config, until
 
 NOW = datetime(2026, 11, 4, 6, 30, tzinfo=UTC)
@@ -83,9 +83,10 @@ def build_runner(
 
     def new_context() -> AgentContext:
         return AgentContext(
-            [StaticSection("You are Ricky.")],
+            [StaticSection("system", "You are Ricky.")],
             [current_time_tool(TIMEZONE)],
             temp=TempMount(),
+            failures=FakeFailures(),
             storage=store,
             background=True,
         )
