@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ricky.llm.tool import ToolResult
 from ricky.schedule import DueJob, Job, JobKind, JobRefusedError, Jobs
 from tests.helpers import TIMEZONE
 
@@ -242,31 +241,3 @@ async def test_an_unreadable_file_fails_the_render(tmp_path: Path) -> None:
 
     with pytest.raises(ValidationError, match="1 validation error for JobsFile"):
         await jobs.render()
-
-
-async def test_the_tools_schedule_and_cancel_jobs(tmp_path: Path) -> None:
-    jobs = build_jobs(tmp_path)
-    schedule, cancel = jobs.tools
-
-    scheduled = await schedule.run(
-        {"text": "Wake the human up.", "kind": "reminder", "cron": "0 7 * * *"}
-    )
-    listed = jobs.jobs()
-    cancelled = await cancel.run({"id": 1})
-
-    assert scheduled == ToolResult("Scheduled job 1.")
-    assert listed == [
-        Job(id=1, text="Wake the human up.", kind=JobKind.REMINDER, created=NOW, cron="0 7 * * *")
-    ]
-    assert cancelled == ToolResult("Cancelled job 1.")
-    assert jobs.jobs() == []
-
-
-async def test_a_refused_tool_call_is_an_error(tmp_path: Path) -> None:
-    schedule, cancel = build_jobs(tmp_path).tools
-
-    scheduled = await schedule.run({"text": "x", "kind": "reminder", "cron": "nope"})
-    cancelled = await cancel.run({"id": 3})
-
-    assert scheduled == ToolResult.error("'nope' is not a valid five-field cron expression")
-    assert cancelled == ToolResult.error("job 3 does not exist")

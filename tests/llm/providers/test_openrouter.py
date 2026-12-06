@@ -12,7 +12,6 @@ from pydantic import BaseModel, ConfigDict
 
 from ricky.llm.completion import CompletionError, Reasoning, Request
 from ricky.llm.providers.openrouter import OpenRouterCompletion
-from ricky.llm.tools import Move
 from ricky.llm.types import (
     Block,
     Delta,
@@ -25,6 +24,7 @@ from ricky.llm.types import (
     ToolCall,
     Usage,
 )
+from ricky.tools.session import Move
 from tests.helpers import RecordedTelemetry, spans_named
 
 

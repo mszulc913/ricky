@@ -16,9 +16,9 @@ from ricky.llm.storage import (
     SummaryEntry,
 )
 from ricky.llm.summary import SessionSummarizer
-from ricky.llm.tools import Sleep
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall, Usage, UsageEvent
 from ricky.tasks import BackgroundTasks
+from ricky.tools.session import Sleep
 from tests.fakes import FakeCompletion
 from tests.helpers import write_session_header
 

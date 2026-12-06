@@ -5,8 +5,8 @@ from pathlib import PurePosixPath
 import pytest
 
 from ricky.fs import TMP, File, FileSystem, FileView, TempMount
-from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from ricky.llm.tool import Tool, ToolResult
+from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from tests.fakes import FakeMount, FakeWritableMount
 from tests.helpers import TIMEZONE
 

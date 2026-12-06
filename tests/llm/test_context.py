@@ -22,7 +22,6 @@ from ricky.llm.prompt import (
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
 from ricky.llm.system_prompt import StaticSystemPromptSection
 from ricky.llm.tool import FunctionTool
-from ricky.llm.tools import Sleep, current_time_tool
 from ricky.llm.types import (
     Event,
     IncomingMessage,
@@ -35,6 +34,8 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.tools.clock import CurrentTime
+from ricky.tools.session import Sleep
 from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import build_config_store
 
@@ -284,7 +285,7 @@ async def test_opening_an_open_session_keeps_its_prompt() -> None:
     )
     timezone = build_config_store(timezone=ZoneInfo("UTC")).timezone
     context = AgentContext(
-        sections=[StartTimeSection(timezone, current_time_tool(timezone), now=lambda: next(clock))],
+        sections=[StartTimeSection(timezone, CurrentTime(timezone), now=lambda: next(clock))],
         temp=TempMount(),
         failures=FakeFailures(),
     )
@@ -967,7 +968,7 @@ async def test_the_start_time_is_local() -> None:
     timezone = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
     section = StartTimeSection(
         timezone,
-        current_time_tool(timezone),
+        CurrentTime(timezone),
         now=lambda: datetime(2026, 11, 3, 23, 30, tzinfo=UTC),
     )
 
@@ -1005,7 +1006,7 @@ async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() ->
         [datetime(2026, 11, 3, 9, 15, tzinfo=UTC), datetime(2026, 11, 3, 10, 40, tzinfo=UTC)]
     )
     context = AgentContext(
-        sections=[StartTimeSection(timezone, current_time_tool(timezone), now=lambda: next(clock))],
+        sections=[StartTimeSection(timezone, CurrentTime(timezone), now=lambda: next(clock))],
         temp=TempMount(),
         failures=FakeFailures(),
     )

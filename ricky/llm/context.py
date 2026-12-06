@@ -6,7 +6,6 @@ from typing import Protocol
 
 from ricky.failures import Failures, SystemPromptSectionFailed
 from ricky.fs import TempMount
-from ricky.fs.tools import spill
 from ricky.llm.completion import CompletionStream
 from ricky.llm.prompt import CUT_OFF_NOTE
 from ricky.llm.storage import (
@@ -20,6 +19,7 @@ from ricky.llm.system_prompt import SystemPromptSection
 from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
 from ricky.logging import get_logger
+from ricky.tools.files import spill
 from ricky.tracing import current_trace_id
 
 logger = get_logger()
