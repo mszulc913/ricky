@@ -1,10 +1,11 @@
 from datetime import UTC, datetime
 
+import pytest
 from opentelemetry.trace import SpanContext
 
 from ricky.conversation.inbox import Delivery, Inbox, InputSource, TakenInputs
 from ricky.llm.types import IncomingMessage, Message, Text
-from ricky.speakers import SpeakerRecognition
+from ricky.speakers import ProfileMatch, SpeakerRecognition
 from ricky.tracing import InputKind
 from tests.helpers import TIMEZONE
 
@@ -186,7 +187,9 @@ def test_a_non_waking_notice_does_not_trigger_a_turn() -> None:
 def test_a_spoken_input_is_tagged_with_its_utterance_and_speaker() -> None:
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     inbox.add_user_input(
-        "turn off", TURN_OFF, speaker_recognition=SpeakerRecognition("u1", "marcin", 0.8)
+        "turn off",
+        TURN_OFF,
+        speaker_recognition=SpeakerRecognition("u1", "marcin", ProfileMatch("marcin", 0.8)),
     )
     inbox.add_user_input("the lights", LIGHTS)
     inbox.add_user_input(
@@ -209,4 +212,26 @@ def test_a_spoken_input_is_tagged_with_its_utterance_and_speaker() -> None:
             InputSource(LIGHTS, InputKind.USER),
             InputSource(RESULT, InputKind.USER),
         ],
+    )
+
+
+@pytest.mark.parametrize("speaker", ["unknown-1", "unknown-new"])
+def test_an_unknown_voice_is_tagged_with_the_closest_known_speaker(speaker: str) -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_user_input(
+        "turn off",
+        TURN_OFF,
+        speaker_recognition=SpeakerRecognition("u1", speaker, ProfileMatch("marcin", 0.3456)),
+    )
+
+    taken = inbox.take()
+
+    assert taken == TakenInputs(
+        IncomingMessage(
+            user_message(
+                f'<utterance id="u1" speaker="{speaker}" closest="marcin 0.35">turn off</utterance>'
+            ),
+            session_name="turn off",
+        ),
+        [InputSource(TURN_OFF, InputKind.USER)],
     )

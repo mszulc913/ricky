@@ -30,6 +30,7 @@ from ricky.paths import job_history_path, listening_socket_path, settings_path, 
 from ricky.recordings import RecordingStore
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
+from ricky.speakers.store import Placement
 from ricky.voice.voiceprint import TITANET_SMALL
 from tests.fakes import speech_frame
 from tests.helpers import build_false_wake, build_recording
@@ -677,9 +678,11 @@ async def test_an_unknown_or_invalid_false_wake_is_not_found(
     [
         pytest.param("/api/voices/check", id="check"),
         pytest.param("/api/voices/name-group", id="name-group"),
+        pytest.param("/api/voices/promote-group", id="promote-group"),
         pytest.param("/api/voices/rename", id="rename"),
         pytest.param("/api/voices/forget", id="forget"),
-        pytest.param("/api/voices/undo-batch", id="undo-batch"),
+        pytest.param("/api/voices/assign", id="assign"),
+        pytest.param("/api/voices/unassign", id="unassign"),
     ],
 )
 async def test_a_voice_change_needs_the_dashboard_header(client: TestClient, path: str) -> None:
@@ -724,39 +727,23 @@ async def test_a_voice_check_is_saved(client: TestClient) -> None:
     assert store.reviews() == {"guest": Review(None, "anna")}
 
 
-@pytest.mark.parametrize(
-    "batch",
-    [pytest.param("2", id="text"), pytest.param(2.5, id="fraction"), pytest.param(True, id="bool")],
-)
-async def test_a_batch_undo_needs_a_whole_number(client: TestClient, batch: object) -> None:
-    response = await client.post(
-        "/api/voices/undo-batch",
-        headers={**signed_in(), "X-Dashboard": "1"},
-        json={"speaker_id": "marcin", "batch": batch},
-    )
-
-    assert (response.status, await response.json()) == (
-        400,
-        {"error": "batch must be a whole number"},
-    )
-
-
-async def test_a_batch_undo_takes_the_voiceprints_out_of_the_profile(client: TestClient) -> None:
+async def test_a_voice_is_assigned_and_unassigned(client: TestClient) -> None:
     store = VoiceStore(speakers_path(), model=TITANET_SMALL.name)
     voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     store.save_utterance(
         HeardUtterance("guest", "trace", 1, "hello", "unknown-new", voiceprint, pooled=True)
     )
-    store.move(Speaker("marcin", "Marcin"), [PooledUtterance("guest", 1, voiceprint)])
+    store.move(Speaker("marcin", "Marcin"), [PooledUtterance("other", 0, voiceprint)])
+    headers = {**signed_in(), "X-Dashboard": "1"}
 
-    response = await client.post(
-        "/api/voices/undo-batch",
-        headers={**signed_in(), "X-Dashboard": "1"},
-        json={"speaker_id": "marcin", "batch": 1},
+    assigned = await client.post(
+        "/api/voices/assign", headers=headers, json={"key": "guest", "speaker_id": "marcin"}
     )
+    placed = store.placement("guest")
+    unassigned = await client.post("/api/voices/unassign", headers=headers, json={"key": "guest"})
 
-    assert response.status == 204
-    assert (store.voiceprints(), [item.key for item in store.pool()]) == ({}, ["guest"])
+    assert (assigned.status, placed) == (204, Placement("marcin", 2))
+    assert (unassigned.status, [item.key for item in store.pool()]) == (204, ["guest"])
 
 
 async def test_the_voices_are_served(client: TestClient) -> None:

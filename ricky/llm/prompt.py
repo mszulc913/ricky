@@ -11,12 +11,15 @@ from ricky.config_types import ConfigView
 from ricky.llm.tool import Tool
 from ricky.llm.tools import Sleep, Wait
 from ricky.logging import get_logger
+from ricky.speakers import ProfileMatch
 from ricky.timefmt import MINUTE_FORMAT
 
 logger = get_logger()
 
 _SYSTEM_MARKUP = re.compile(r"<(system-notice|system)\b[^>]*>.*?</\1>", re.DOTALL)
-_UTTERANCE = re.compile(r'<utterance id="[^"]*" speaker="([^"]*)">(.*?)</utterance>', re.DOTALL)
+_UTTERANCE = re.compile(
+    r'<utterance id="[^"]*" speaker="([^"]*)"(?: closest="[^"]*")?>(.*?)</utterance>', re.DOTALL
+)
 
 SYSTEM_PROMPT = """\
 You are Ricky, a small robot who lives in a home with the people you talk to. Your body is a \
@@ -140,8 +143,11 @@ def system_notice(text: str, at: datetime) -> str:
     return f'<system-notice at="{at:{MINUTE_FORMAT}}">{text}</system-notice>'
 
 
-def utterance(text: str, utterance_id: str, speaker: str) -> str:
-    return f'<utterance id="{utterance_id}" speaker="{speaker}">{text}</utterance>'
+def utterance(
+    text: str, utterance_id: str, speaker: str, closest: ProfileMatch | None = None
+) -> str:
+    near = "" if closest is None else f' closest="{closest.speaker_id} {closest.score:.2f}"'
+    return f'<utterance id="{utterance_id}" speaker="{speaker}"{near}>{text}</utterance>'
 
 
 @dataclass(frozen=True)

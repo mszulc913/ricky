@@ -123,6 +123,11 @@ def _render(item: PendingInput) -> str:
         case UserInput(text=text, speaker_recognition=speaker_recognition):
             if speaker_recognition is None:
                 return text
-            return utterance(text, speaker_recognition.utterance_id, speaker_recognition.speaker)
+            return utterance(
+                text,
+                speaker_recognition.utterance_id,
+                speaker_recognition.speaker,
+                speaker_recognition.closest,
+            )
         case SystemNotice(text=text, at=at):
             return system_notice(text, at)

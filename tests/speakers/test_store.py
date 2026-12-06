@@ -369,3 +369,17 @@ def test_a_copy_of_the_first_schema_holds_no_voices(tmp_path: Path) -> None:
     copy_profiles(speakers_path(), tmp_path / "copy.db")
 
     assert table_names(tmp_path / "copy.db") == ["meta"]
+
+
+def test_returning_a_profile_voice_to_the_pool_takes_it_out_of_the_profile() -> None:
+    store = VoiceStore(speakers_path(), model="titanet")
+    store.save_utterance(heard("a", 1, pooled=False, speaker="marcin"))
+    store.move(MARCIN, [pooled("a", 1)])
+
+    store.return_to_pool("a")
+
+    assert (store.speakers(), store.voiceprints(), [item.key for item in store.pool()]) == (
+        [],
+        {},
+        ["a"],
+    )

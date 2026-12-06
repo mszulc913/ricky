@@ -27,13 +27,15 @@ flowchart TD
 
 The model sees each spoken message with its name, such as `<utterance id="u3" speaker="bob">hey</utterance>`.
 
+An unknown voice also shows the nearest profile and its similarity, such as `<utterance id="u4" speaker="unknown-2" closest="bob 0.34">hi</utterance>`. A similarity below 0.40 does not give a name. The model does not ask who `unknown-new` is. It takes the closest person as likely, but not certain.
+
 ## How ricky learns a voice
 
 ricky learns a new voice only from what people say. After that, a profile also grows from the messages that match it.
 
 When a message is very near a profile, its voiceprint goes into that profile. Each profile learns at most 3 messages in one conversation, so it keeps voiceprints from many conversations, rooms and moods. A message that is only just near enough gets the name, but does not change the profile. Thus a guest who sounds a little like you does not slowly move your profile toward their voice.
 
-When `unknown-2` speaks, the model asks one time in the conversation who is speaking. When a person says who they are, the model gives the name to ricky. One answer is enough if the voice is already near that person's profile. In other cases, ricky needs 2 answers with the same name for the group. ricky saves the first answer, and the model does not ask again in that conversation. The second answer usually comes in a later conversation, when the model asks again:
+When `unknown-2` speaks, the model asks one time in the conversation who is speaking. When a person says who they are, the model gives the name to ricky. If that person has a profile, all voiceprints of the group go into it at once. For a new name, ricky needs 2 answers with that name for the group. ricky saves the first answer, and the model does not ask again in that conversation. The second answer usually comes in a later conversation, when the model asks again:
 
 > **unknown-2:** Turn off the lights.
 >
@@ -41,7 +43,7 @@ When `unknown-2` speaks, the model asks one time in the conversation who is spea
 >
 > **Anna:** It's Anna.
 
-When the group has 3 or more voiceprints and 2 answers, its voiceprints go into Anna's profile. If Anna has no profile, ricky makes one. If the group is smaller, ricky keeps the answers until Anna speaks more. A new person thus gets a profile in the second conversation, not in the first.
+When the group has 3 or more voiceprints and 2 answers, ricky makes a profile for Anna from them. If the group is smaller, ricky keeps the answers until Anna speaks more. A new person thus gets a profile in the second conversation, not in the first.
 
 If ricky uses a wrong name, say who you are, such as "no, I'm Jake". ricky takes back only the voiceprints that went into a profile with that message. They go back into the pool, and the right name counts as a new answer.
 
@@ -51,11 +53,11 @@ flowchart TD
     name -- the same person --> unchanged[Nothing changes]
     name -- another person --> back[ricky puts the voiceprint back into the pool]
     name -- unknown --> close
-    back --> close{Is the voice near the profile of that person?}
-    close -- yes --> added[The voiceprint goes into the profile]
+    back --> close{Does that person have a profile?}
+    close -- yes --> added[The group goes into the profile]
     close -- no --> saved[ricky saves the answer on the group]
     saved --> enough{Has the group 3 or more voiceprints and 2 answers with one name?}
-    enough -- yes --> profile[The group goes into the profile of that person]
+    enough -- yes --> profile[ricky makes a profile from the group]
     enough -- no --> wait[The answers wait for more speech or a second answer]
 ```
 

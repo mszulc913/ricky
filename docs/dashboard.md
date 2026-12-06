@@ -24,6 +24,6 @@ Only your checks measure the share of wrong names. People mostly speak up when a
 
 A name that you give on this tab is trusted: the voiceprints go into that person's profile at once. ricky uses each change from its next message.
 
-A batch is the voiceprints that went into a profile in one step. The tab marks a batch that is nearer to another person's profile than to the rest of its own, for example after two wrong answers. **undo** puts its voiceprints back among the unknown voices.
+Click a person or an unknown voice to list its voices under the row, and click a name to move one voice to that person. **nobody** puts a voice back among the unknown voices. For a person, each voice shows its fit: its similarity to the rest of the profile. A low fit is probably someone else.
 
 Your browser computes the map, which can take some seconds on a phone.

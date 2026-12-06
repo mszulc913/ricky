@@ -1836,6 +1836,7 @@ const VOICE_UNKNOWN = "#7c6f64";
 const VOICE_SAMPLE_SIZE = 10;
 const SCORE_BIN = 0.05;
 const VOICE_PAGE = 50;
+const VOICE_PROFILE_LIMIT = 50;
 const VOICE_MAP_WIDTH = 900;
 const VOICE_MAP_HEIGHT = 360;
 const VOICE_MAP_MIN_ZOOM = 0.25;
@@ -1844,7 +1845,7 @@ const VOICE_MAP_MAX_ZOOM = 40;
 const VOICE_MAP_WHEEL_SPEED = 0.002;
 const VOICE_MAP_DRAG_PX = 3;
 const VOICE_DOT_RADIUS = 3.5;
-const voiceMap = { started: false, worker: null, points: [], names: {}, positions: null, anchors: [], step: 0, done: false, view: voiceMapFit(), drag: null, dragged: false };
+const voiceMap = { started: false, worker: null, points: [], names: {}, positions: null, anchors: [], step: 0, done: false, view: voiceMapFit(), drag: null, dragged: false, hovered: null };
 
 function voiceColors(people) {
   const ids = people.map((person) => person.id).sort();
@@ -1868,12 +1869,24 @@ async function voices() {
   state.voices = data;
   if (!state.voiceSample) state.voiceSample = voiceSample(data.messages);
   updateView(document.getElementById("voices"), voiceSummary(data));
-  updateView(document.getElementById("voice-details"), voiceDetails(data));
   updateView(document.getElementById("voice-messages"), voiceMessages(data));
   document.getElementById("voice-message-note").textContent = `${data.messages.length} kept on the robot`;
+  refreshVoiceViews();
   if (voiceMap.started) return;
   voiceMap.started = true;
   drawVoiceMap().catch((error) => showVoiceError(error.message));
+}
+
+function refreshVoiceViews() {
+  if (!state.voices) return;
+  updateView(document.getElementById("voice-details"), voiceDetails(state.voices));
+  applyVoiceFocus();
+}
+
+function toggleVoice(kind, id) {
+  const open = state.voiceOpen;
+  state.voiceOpen = open?.kind === kind && open.id === id ? null : { kind, id };
+  refreshVoiceViews();
 }
 
 function voiceSample(messages) {
@@ -1899,7 +1912,7 @@ function voiceDetails(data) {
   const colors = voiceColors(data.people);
   return `
     ${voicePeople(data.people, colors)}
-    ${voiceGroups(data.groups)}
+    ${voiceGroups(data.groups, data.people)}
     ${voiceScores(data.messages, data.thresholds)}`;
 }
 
@@ -1922,47 +1935,36 @@ function voiceAccuracy(accuracy) {
 function voicePeople(people, colors) {
   const rows = people.map((person) => {
     const checked = person.checked_right + person.checked_wrong;
-    const nearer = person.batches.filter((batch) => batch.nearer).length;
-    return `<tr class="nowrap">
-      <td title="id ${esc(person.id)}">${voiceSwatch(colors.get(person.id))}<b>${esc(person.name)}</b></td>
-      <td class="mono">${person.voiceprints} / 50</td>
-      <td class="mono">${person.batches.length}${nearer ? ` <span class="voice-wrong">${nearer} look like someone else</span>` : ""}</td>
-      <td class="mono">${esc(moment(person.learned_at_ns / 1e6))}</td>
-      <td class="mono">${num(person.tightness, 2)}</td>
-      <td class="mono">${person.closest ? `${esc(person.closest.name)} ${num(person.closest.similarity, 2)}` : "n/a"}</td>
-      <td class="mono">${person.named}</td>
-      <td class="mono">${checked ? `${person.checked_wrong} of ${checked} wrong` : "n/a"}</td>
-      <td><div class="actions nowrap">
+    const row = `<tr ${voiceOpener("person", person.id)}>
+      <td class="nowrap">${voiceSwatch(colors.get(person.id))}<b>${esc(person.name)}</b></td>
+      <td>${voiceFill(person.voiceprints, VOICE_PROFILE_LIMIT, `${person.voiceprints} / ${VOICE_PROFILE_LIMIT}`)}</td>
+      <td class="mono nowrap">${esc(moment(person.learned_at_ns / 1e6))}</td>
+      <td class="mono nowrap">${checked ? `${person.checked_wrong} of ${checked} wrong` : '<span class="muted">none</span>'}</td>
+      <td><div class="actions nowrap row-actions">
         <button type="button" class="action small" data-voice-action="rename" data-speaker-id="${esc(person.id)}" data-name="${esc(person.name)}">rename</button>
         <button type="button" class="action small" data-voice-action="forget" data-speaker-id="${esc(person.id)}" data-name="${esc(person.name)}">forget</button>
       </div></td>
     </tr>`;
+    return voiceIsOpen("person", person.id) ? row + voicePersonVoices(person, people) : row;
   });
   return `<section class="panel">
     <div class="panel-title"><h2>people</h2><span>${people.length} known by voice</span></div>
     ${people.length
-      ? `<table><thead><tr><th>person</th><th>voiceprints</th><th title="A batch is the voiceprints that went into the profile in one step: a named group, an answer, a check, or a close match">batches</th><th>last learned</th><th title="Mean similarity of the voiceprints to their profile">tightness</th><th title="When the closest person is near the tightness, I can mix the two voices">closest person</th><th>named</th><th>your checks</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>
-         ${people.map((person) => voiceBatches(person, colors)).join("")}`
+      ? `<table class="voice-list"><thead><tr><th>person</th><th>voiceprints</th><th>last learned</th><th>your checks</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>`
       : '<div class="empty">I know no voices yet. Tell me who speaks, or name an unknown voice below.</div>'}
   </section>`;
 }
 
-function voiceBatches(person, colors) {
-  if (!person.batches.length) return "";
-  const rows = person.batches.map((batch) => {
-    const heard = batch.first_at_ns === batch.last_at_ns ? moment(batch.first_at_ns / 1e6) : `${moment(batch.first_at_ns / 1e6)} to ${moment(batch.last_at_ns / 1e6)}`;
-    return `<tr data-batch="${batch.batch}">
-      <td class="mono">${batch.size}</td>
-      <td class="mono nowrap">${esc(heard)}</td>
-      <td class="mono nowrap">${batch.fit === null ? "n/a" : num(batch.fit, 2)}${batch.nearer ? ` <span class="voice-wrong">nearer ${esc(batch.nearer.name)} ${num(batch.nearer.similarity, 2)}</span>` : ""}</td>
-      <td>${batch.recording_id ? voicePlay(batch.recording_id) : ""}${esc(batch.transcript || "")}</td>
-      <td><button type="button" class="action small" data-voice-action="undo-batch" data-speaker-id="${esc(person.id)}" data-name="${esc(person.name)}" data-batch="${batch.batch}" data-size="${batch.size}">undo</button></td>
-    </tr>`;
-  });
-  return `<details class="voice-batches" data-key="voice-batches-${esc(person.id)}">
-    <summary>${voiceSwatch(colors.get(person.id))}${esc(person.name)}: ${person.batches.length} batches, newest first</summary>
-    <table><thead><tr><th>voiceprints</th><th>heard</th><th title="Similarity of the batch to the rest of the profile. When another person's profile is nearer, the batch is probably that person">fit</th><th>newest message</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>
-  </details>`;
+function voicePersonVoices(person, people) {
+  const others = people.filter((other) => other.id !== person.id);
+  const rows = person.voices.map((voice) => `<tr data-key="${esc(voice.key)}">
+      <td class="mono nowrap">${esc(moment(voice.at_ns / 1e6))}</td>
+      <td>${voice.transcript === null ? '<span class="muted">message no longer kept</span>' : voiceSaid(voice.transcript, voice.recording_id)}</td>
+      <td class="mono">${num(voice.fit, 2)}</td>
+      <td><div class="chips voice-assign">${others.map((other) => voiceAssign("assign", voice.key, other.id, other.name)).join("")}${voiceAssign("unassign", voice.key, "", "nobody")}${voiceAssign("check", voice.key, "", "new…")}</div></td>
+    </tr>`);
+  return voiceExpansion(5, `
+    <table><thead><tr><th>heard</th><th>transcript</th><th title="Similarity to the rest of the profile. A low fit is probably someone else">fit</th><th>move to</th></tr></thead><tbody>${rows.join("")}</tbody></table>`);
 }
 
 function voicePlay(recordingId) {
@@ -1970,28 +1972,72 @@ function voicePlay(recordingId) {
   return `<button type="button" class="chip play" data-recording-id="${esc(recordingId)}" aria-pressed="${playing}">${playing ? "stop" : "play"}</button>`;
 }
 
-function voiceGroups(groups) {
-  const leftover = (group) => group.size < 3 && !group.answers.length;
-  const row = (group) => `<tr>
-    <td class="mono">${esc(group.tag)}</td>
-    <td class="mono">${group.size}</td>
-    <td class="mono">${esc(moment(group.first_at_ns / 1e6))} to ${esc(moment(group.last_at_ns / 1e6))}</td>
-    <td class="mono">${group.closest ? `${esc(group.closest.name)} ${num(group.closest.similarity, 2)}` : "n/a"}</td>
-    <td><div class="chips">${group.answers.map((answer) => `<span class="chip"><b>${esc(answer.name)}</b> ×${answer.count}</span>`).join("") || '<span class="muted">none</span>'}</div></td>
-    <td>${group.transcripts.map((item) => `<div class="voice-said">${item.recording_id ? voicePlay(item.recording_id) : ""}${esc(item.text)}</div>`).join("")}</td>
-    <td><button type="button" class="action small" data-voice-action="name-group" data-key="${esc(group.key)}">name</button></td>
-  </tr>`;
-  const head = `<thead><tr><th>tag</th><th>messages</th><th>heard</th><th title="Similarity of the group to the nearest profile. Near the match threshold, it is probably that person">closest person</th><th title="A group gets a name at 3 messages and 2 answers with that name. A name that you give here goes into the profile at once">answers</th><th>newest</th><th></th></tr></thead>`;
-  const shown = groups.filter((group) => !leftover(group));
-  const folded = groups.filter(leftover);
+function voiceGroups(groups, people) {
+  const row = (group) => {
+    const closest = group.similarities[0];
+    const newest = group.voices[0];
+    const line = `<tr ${voiceOpener("group", group.key)}>
+      <td class="mono nowrap">${voiceSwatch(VOICE_UNKNOWN)}${esc(group.tag)}</td>
+      <td class="mono">${group.size}</td>
+      <td class="mono nowrap">${esc(moment(group.last_at_ns / 1e6))}</td>
+      <td class="mono nowrap">${closest ? `${esc(closest.name)} <span class="muted">${num(closest.similarity, 2)}</span>` : '<span class="muted">none</span>'}</td>
+      <td class="mono nowrap">${group.answers.map((answer) => `${esc(answer.name)} <span class="muted">×${answer.count}</span>`).join(", ") || '<span class="muted">none</span>'}</td>
+      <td class="voice-newest">${newest?.transcript ? voiceSaid(newest.transcript, newest.recording_id) : ""}</td>
+    </tr>`;
+    return voiceIsOpen("group", group.key) ? line + voiceGroupVoices(group, people) : line;
+  };
+  const head = '<thead><tr><th>tag</th><th>messages</th><th>last heard</th><th title="The profile most similar to this voice">closest person</th><th title="A group gets a name at 3 messages and 2 answers with that name">answers</th><th>newest</th></tr></thead>';
   return `<section class="panel">
     <div class="panel-title"><h2>unknown voices</h2><span>${groups.length} groups in the pool</span></div>
-    ${shown.length ? `<table class="voice-groups">${head}<tbody>${shown.map(row).join("")}</tbody></table>` : ""}
-    ${folded.length
-      ? `<details class="voice-leftovers" data-key="voice-leftovers"><summary>${folded.length} more voices heard once or twice, with no answers</summary><table class="voice-groups">${head}<tbody>${folded.map(row).join("")}</tbody></table></details>`
-      : ""}
-    ${groups.length ? "" : '<div class="empty">No unknown voices.</div>'}
+    ${groups.length
+      ? `<table class="voice-list">${head}<tbody>${groups.map(row).join("")}</tbody></table>`
+      : '<div class="empty">No unknown voices.</div>'}
   </section>`;
+}
+
+function voiceGroupVoices(group, people) {
+  const everyone = group.similarities.map((item) => `<button type="button" class="chip" data-voice-action="promote" data-key="${esc(group.key)}" data-speaker-id="${esc(item.id)}" data-name="${esc(item.name)}" data-size="${group.size}"><b>${esc(item.name)}</b> ${num(item.similarity, 2)}</button>`).join("");
+  const rows = group.voices.map((voice) => `<tr data-key="${esc(voice.key)}">
+      <td class="mono nowrap">${esc(moment(voice.at_ns / 1e6))}</td>
+      <td>${voiceSaid(voice.transcript || "", voice.recording_id)}</td>
+      <td class="mono">${num(voice.score, 2)}</td>
+      <td><div class="chips voice-assign">${people.map((person) => voiceAssign("assign", voice.key, person.id, person.name)).join("")}${voiceAssign("check", voice.key, "", "new…")}</div></td>
+    </tr>`);
+  const all = group.voices.length < 2 ? "" : `<tr class="voice-all">
+      <td></td>
+      <td>all ${group.size} voices</td>
+      <td></td>
+      <td><div class="chips voice-assign">${everyone}<button type="button" class="chip" data-voice-action="name-group" data-key="${esc(group.key)}">new…</button></div></td>
+    </tr>`;
+  return voiceExpansion(6, `
+    <table><thead><tr><th>heard</th><th>transcript</th><th title="Best score against the profiles when I heard it">score</th><th>move to</th></tr></thead><tbody>${all}${rows.join("")}</tbody></table>`);
+}
+
+function voiceExpansion(columns, content) {
+  return `<tr class="voice-expand"><td colspan="${columns}">${content}</td></tr>`;
+}
+
+function voiceAssign(action, key, speakerId, label) {
+  return `<button type="button" class="chip" data-voice-action="${action}" data-key="${esc(key)}" data-speaker-id="${esc(speakerId)}" data-name="${esc(label)}">${esc(label)}</button>`;
+}
+
+function voiceIsOpen(kind, id) {
+  const open = state.voiceOpen;
+  return open?.kind === kind && open.id === id;
+}
+
+function voiceOpener(kind, id) {
+  const open = voiceIsOpen(kind, id);
+  return `class="voice-row${open ? " selected" : ""}" tabindex="0" aria-expanded="${open}" data-voice-open="${kind}" data-id="${esc(id)}"`;
+}
+
+function voiceFill(value, whole, label) {
+  const share = Math.max(0, Math.min(1, value / whole));
+  return `<span class="voice-fill"><span class="voice-fill-track"><span style="width:${(100 * share).toFixed(1)}%"></span></span><span class="mono">${esc(label)}</span></span>`;
+}
+
+function voiceSaid(text, recordingId) {
+  return `<div class="voice-said">${recordingId ? voicePlay(recordingId) : ""}<span>${esc(text)}</span></div>`;
 }
 
 function voiceScores(messages, thresholds) {
@@ -2014,7 +2060,6 @@ function scoreHistogram(messages, thresholds) {
   const at = (value) => `${(((value - low) / (1 - low)) * 100).toFixed(2)}%`;
   const share = (part) => percent((100 * part) / scores.length);
   const named = scores.filter((score) => score >= thresholds.match).length;
-  const joined = scores.filter((score) => score >= thresholds.join && score < thresholds.match).length;
   const bars = bins
     .map((bin) => {
       const kind = bin.from + SCORE_BIN / 2 >= thresholds.match ? "named" : "unknown";
@@ -2024,7 +2069,7 @@ function scoreHistogram(messages, thresholds) {
   const grid = [top, top / 2]
     .map((value) => `<div class="score-grid" style="bottom:${((100 * value) / top).toFixed(1)}%"><span>${compact(value)}</span></div>`)
     .join("");
-  const rules = [["join", thresholds.join], ["match", thresholds.match], ["learn", thresholds.learn]]
+  const rules = [["match", thresholds.match], ["learn", thresholds.learn]]
     .map(([label, value]) => `<div class="score-rule ${label}" style="left:${at(value)}"><span>${label} ${value.toFixed(2)}</span></div>`)
     .join("");
   const ticks = Array.from({ length: Math.round((1 - low) / 0.2) + 1 }, (_, index) => low + index * 0.2)
@@ -2034,16 +2079,15 @@ function scoreHistogram(messages, thresholds) {
       <div class="score-plot">${grid}${bars}${rules}</div>
       <div class="score-ticks mono">${ticks}</div>
     </div>
-    <div class="grid three score-stats">
+    <div class="grid two score-stats">
       ${stat("named by score", share(named), `${named} at or above match`)}
-      ${stat("close to a profile", share(joined), `${joined} between join and match: one answer adds them`)}
-      ${stat("far from all profiles", share(scores.length - named - joined), `${scores.length - named - joined} below join: they wait in the pool`)}
+      ${stat("unknown", share(scores.length - named), `${scores.length - named} below match: they wait in the pool`)}
     </div>`;
 }
 
 function voiceMessages(data) {
   const colors = voiceColors(data.people);
-  const names = new Map(data.people.map((person) => [person.id, person.name]));
+  const names = voiceNames(data);
   const filter = state.voiceFilter || "all";
   const shown = data.messages.filter((message) => {
     if (filter === "named") return !isUnknownVoice(message.heard_as);
@@ -2057,20 +2101,13 @@ function voiceMessages(data) {
   const limit = state.voiceShown || VOICE_PAGE;
   const rows = shown.slice(0, limit).map((message) => {
     const named = !isUnknownVoice(message.heard_as);
-    const verdict = message.checked
-      ? message.checked === message.heard_as
-        ? '<span class="voice-right">right</span>'
-        : `<span class="voice-wrong">${named ? "wrong" : "was"}: ${esc(names.get(message.checked) || message.checked)}</span>`
-      : "";
-    return `<tr>
+    return `<tr class="voice-message">
       <td class="mono nowrap">${esc(moment(message.at_ns / 1e6))}</td>
-      <td>${message.recording_id ? voicePlay(message.recording_id) : ""}${esc(message.transcript)}</td>
-      <td class="mono">${named ? voiceSwatch(colors.get(message.heard_as) || VOICE_OTHER_PERSON) : voiceSwatch(VOICE_UNKNOWN)}${esc(names.get(message.heard_as) || message.heard_as)}</td>
+      <td>${voiceSaid(message.transcript, message.recording_id)}</td>
+      <td class="mono nowrap">${voiceHeardAs(message, names, colors)}</td>
       <td class="mono">${num(message.score, 2)}</td>
-      <td class="mono">${message.profile ? esc(names.get(message.profile) || message.profile) : message.group ? `pool ${esc(message.group)}` : "—"}</td>
-      <td class="mono">${esc(message.answered_name || "")}</td>
-      <td>${verdict}</td>
-      <td><div class="actions nowrap">
+      <td class="mono nowrap">${voiceCorrection(message, names)}</td>
+      <td><div class="actions nowrap row-actions">
         ${named ? `<button type="button" class="action small" data-voice-action="right" data-key="${esc(message.key)}" data-name="${esc(message.heard_as)}">right</button>` : ""}
         <button type="button" class="action small" data-voice-action="check" data-key="${esc(message.key)}">${named ? "wrong" : "who"}</button>
       </div></td>
@@ -2078,14 +2115,71 @@ function voiceMessages(data) {
   });
   return `<div class="voice-filters"><div class="range compact" role="group" aria-label="Messages">${buttons}</div>${filter === "check" ? '<button type="button" class="action small" data-voice-action="new-sample">new sample</button>' : ""}</div>
     ${rows.length
-      ? `<table class="voice-table"><thead><tr><th>heard</th><th>transcript</th><th>I said</th><th>score</th><th>now in</th><th>people said</th><th>you said</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>`
+      ? `<table class="voice-table"><thead><tr><th>heard</th><th>transcript</th><th title="The name I gave, and where the voiceprint is now when that changed">I said</th><th>score</th><th title="The name that people or you gave later">correction</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table>`
       : '<div class="empty">No messages here.</div>'}
     ${shown.length > limit ? `<div class="voice-more"><button type="button" class="action small" data-voice-action="more">show ${Math.min(VOICE_PAGE, shown.length - limit)} more of ${shown.length - limit}</button></div>` : ""}`;
 }
 
+function voiceNames(data) {
+  return new Map([
+    ...data.people.map((person) => [person.id, person.name]),
+    ...data.groups.map((group) => [group.key, group.tag]),
+  ]);
+}
+
+function voiceHeardAs(message, names, colors) {
+  const color = isUnknownVoice(message.heard_as) ? VOICE_UNKNOWN : colors.get(message.heard_as) || VOICE_OTHER_PERSON;
+  const heard = names.get(message.heard_as) || message.heard_as;
+  const now = message.profile || message.group;
+  const moved = now ? names.get(now) || now : heard;
+  const said = `${voiceSwatch(color)}${esc(heard)}`;
+  return moved === heard ? said : `${said} <span class="muted">→ ${esc(moved)}</span>`;
+}
+
+function voiceCorrection(message, names) {
+  const parts = [];
+  if (message.answered_name) parts.push(`<span class="muted">people:</span> ${esc(message.answered_name)}`);
+  if (message.checked) {
+    parts.push(message.checked === message.heard_as
+      ? '<span class="muted">you:</span> <span class="voice-right">right</span>'
+      : `<span class="muted">you:</span> <span class="voice-wrong">${esc(names.get(message.checked) || message.checked)}</span>`);
+  }
+  return parts.join(" · ");
+}
+
+function voiceFocus() {
+  if (voiceMap.hovered !== null) return (point) => point.key === voiceMap.hovered;
+  const open = state.voiceOpen;
+  if (open?.kind === "person") return (point) => point.kind === "profile" && point.label === open.id;
+  if (open?.kind === "group") return (point) => point.group === open.id;
+  return null;
+}
+
+function applyVoiceFocus() {
+  const svg = document.querySelector("#voice-map svg.voice-map");
+  if (!svg) return;
+  const focus = voiceFocus();
+  svg.classList.toggle("focus", Boolean(focus));
+  svg.querySelectorAll(".voice-dot").forEach((dot) => {
+    dot.classList.toggle("focused", Boolean(focus?.(voiceMap.points[Number(dot.dataset.index)])));
+  });
+}
+
 async function drawVoiceMap() {
-  const root = document.getElementById("voice-map");
+  startVoiceMap(await get("/api/voices/map"));
+}
+
+async function refreshVoiceMap() {
   const data = await get("/api/voices/map");
+  const sameNames = JSON.stringify(data.names) === JSON.stringify(voiceMap.names);
+  const samePoints = data.points.length === voiceMap.points.length && data.points.every((point, index) => point.key === voiceMap.points[index].key);
+  if (!voiceMap.positions || !sameNames || !samePoints) return startVoiceMap(data);
+  voiceMap.points = data.points;
+  renderVoiceMap();
+}
+
+function startVoiceMap(data) {
+  const root = document.getElementById("voice-map");
   voiceMap.worker?.terminate();
   Object.assign(voiceMap, { worker: null, points: data.points, names: data.names, positions: null, anchors: [], step: 0, done: false, view: voiceMapFit() });
   if (data.problem || data.points.length < 3) {
@@ -2165,8 +2259,7 @@ function renderVoiceMap() {
     const point = points[index];
     const color = point.kind === "pool" ? VOICE_UNKNOWN : colors.get(point.label) || VOICE_OTHER_PERSON;
     const hollow = point.kind === "heard";
-    const batch = point.batch === null ? "" : ` data-batch="${point.batch}"`;
-    return `<circle cx="${scaleX(xs[index]).toFixed(1)}" cy="${scaleY(ys[index]).toFixed(1)}" r="${radius}" class="voice-dot${hollow ? " hollow" : ""}" style="--dot:${color}" data-index="${index}"${batch}/>`;
+    return `<circle cx="${scaleX(xs[index]).toFixed(1)}" cy="${scaleY(ys[index]).toFixed(1)}" r="${radius}" class="voice-dot${hollow ? " hollow" : ""}" style="--dot:${color}" data-index="${index}"/>`;
   });
   voiceMap.anchors = [...colors.keys()].flatMap((id) => {
     const own = points.flatMap((point, index) => (point.kind === "profile" && point.label === id ? [index] : []));
@@ -2178,6 +2271,7 @@ function renderVoiceMap() {
   svg.querySelector(".voice-map-view").innerHTML = marks.join("");
   document.querySelector("#voice-map .voice-map-status").textContent = voiceMap.done ? `${points.length} voiceprints` : `computing, step ${voiceMap.step}`;
   placeVoiceMap();
+  applyVoiceFocus();
 }
 
 function placeVoiceMap() {
@@ -2341,46 +2435,56 @@ async function runVoiceAction(button) {
     const answer = window.prompt("Who spoke this message? Give a name or an id.");
     if (!answer) return;
     await voicePost("check", { key, name: answer });
+  } else if (action === "assign") {
+    await voicePost("assign", { key, speaker_id: speakerId });
+  } else if (action === "unassign") {
+    await voicePost("unassign", { key });
   } else if (action === "name-group") {
     const answer = window.prompt("Who is this voice? All its messages go into that person's profile.");
     if (!answer) return;
     await voicePost("name-group", { key, name: answer });
+  } else if (action === "promote") {
+    const count = Number(button.dataset.size);
+    if (!window.confirm(`Put ${count} message${count === 1 ? "" : "s"} of this voice into the profile of ${name}?`)) return;
+    await voicePost("promote-group", { key, speaker_id: speakerId });
   } else if (action === "rename") {
     const answer = window.prompt(`New name for ${name}:`, name);
     if (!answer || answer === name) return;
     await voicePost("rename", { speaker_id: speakerId, name: answer });
-  } else if (action === "undo-batch") {
-    const count = Number(button.dataset.size);
-    if (!window.confirm(`Take ${count} voiceprint${count === 1 ? "" : "s"} out of the profile of ${name}? They go back to the unknown voices.`)) return;
-    await voicePost("undo-batch", { speaker_id: speakerId, batch: Number(button.dataset.batch) });
   } else if (action === "forget") {
     if (!window.confirm(`Forget the voice of ${name}? Ricky deletes the profile. The messages stay.`)) return;
     await voicePost("forget", { speaker_id: speakerId });
   }
   showVoiceError("");
+  voiceMap.hovered = null;
   await voices();
-  await drawVoiceMap();
+  await refreshVoiceMap();
 }
 
-function focusVoiceBatch(batch) {
-  const svg = document.querySelector("#voice-map svg.voice-map");
-  if (!svg) return;
-  svg.classList.toggle("focus", batch !== null);
-  svg.querySelectorAll(".voice-dot.focused").forEach((dot) => dot.classList.remove("focused"));
-  if (batch !== null) svg.querySelectorAll(`.voice-dot[data-batch="${batch}"]`).forEach((dot) => dot.classList.add("focused"));
+function hoverVoice(key) {
+  if (voiceMap.hovered === key) return;
+  voiceMap.hovered = key;
+  applyVoiceFocus();
 }
 
 document.getElementById("voice-details")?.addEventListener("mouseover", (event) => {
-  const row = event.target instanceof Element ? event.target.closest("tr[data-batch]") : null;
-  focusVoiceBatch(row ? row.dataset.batch : null);
+  const row = event.target instanceof Element ? event.target.closest(".voice-expand tr[data-key]") : null;
+  hoverVoice(row ? row.dataset.key : null);
 });
 
-document.getElementById("voice-details")?.addEventListener("mouseleave", () => focusVoiceBatch(null));
+document.getElementById("voice-details")?.addEventListener("mouseleave", () => hoverVoice(null));
+
+document.addEventListener("keydown", (event) => {
+  const row = event.target instanceof Element ? event.target.closest("[data-voice-open]") : null;
+  if (row && event.key === "Enter") toggleVoice(row.dataset.voiceOpen, row.dataset.id);
+});
 
 ["voices", "voice-details", "voice-messages", "voice-map"].forEach((id) => {
   document.getElementById(id)?.addEventListener("click", (event) => {
     const button = event.target instanceof Element ? event.target.closest("button[data-voice-action]") : null;
     if (button) markBusy(button, () => runVoiceAction(button)).catch((error) => showVoiceError(error.message));
+    const row = event.target instanceof Element && !event.target.closest("button") ? event.target.closest("[data-voice-open]") : null;
+    if (row) toggleVoice(row.dataset.voiceOpen, row.dataset.id);
     const filter = event.target instanceof Element ? event.target.closest("button[data-voice-filter]") : null;
     if (filter) {
       state.voiceFilter = filter.dataset.voiceFilter;

@@ -103,9 +103,11 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_get("/api/voices/map", _voice_map)
     app.router.add_post("/api/voices/check", _voice_action(_check_voice))
     app.router.add_post("/api/voices/name-group", _voice_action(_name_voice_group))
+    app.router.add_post("/api/voices/promote-group", _voice_action(_promote_voice_group))
     app.router.add_post("/api/voices/rename", _voice_action(_rename_speaker))
     app.router.add_post("/api/voices/forget", _voice_action(_forget_speaker))
-    app.router.add_post("/api/voices/undo-batch", _voice_action(_undo_voice_batch))
+    app.router.add_post("/api/voices/assign", _voice_action(_assign_voice))
+    app.router.add_post("/api/voices/unassign", _voice_action(_unassign_voice))
     app.router.add_get("/api/memory", _memory)
     app.router.add_get("/api/jobs", _jobs)
     app.router.add_get("/api/jobs/history", _job_history)
@@ -381,6 +383,10 @@ def _name_voice_group(config: Config, body: dict[str, object]) -> None:
     voices.name_group(config, _text(body, "key"), _text(body, "name"))
 
 
+def _promote_voice_group(config: Config, body: dict[str, object]) -> None:
+    voices.promote_group(config, _text(body, "key"), _text(body, "speaker_id"))
+
+
 def _rename_speaker(config: Config, body: dict[str, object]) -> None:
     voices.rename(config, _text(body, "speaker_id"), _text(body, "name"))
 
@@ -389,21 +395,18 @@ def _forget_speaker(config: Config, body: dict[str, object]) -> None:
     voices.forget(config, _text(body, "speaker_id"))
 
 
-def _undo_voice_batch(config: Config, body: dict[str, object]) -> None:
-    voices.undo_batch(config, _text(body, "speaker_id"), _number(body, "batch"))
+def _assign_voice(config: Config, body: dict[str, object]) -> None:
+    voices.assign(config, _text(body, "key"), _text(body, "speaker_id"))
+
+
+def _unassign_voice(config: Config, body: dict[str, object]) -> None:
+    voices.unassign(config, _text(body, "key"))
 
 
 def _text(body: dict[str, object], field: str) -> str:
     value = body.get(field)
     if not isinstance(value, str):
         raise DashboardError(f"{field} must be a string")
-    return value
-
-
-def _number(body: dict[str, object], field: str) -> int:
-    value = body.get(field)
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise DashboardError(f"{field} must be a whole number")
     return value
 
 

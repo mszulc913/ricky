@@ -161,7 +161,7 @@ def test_a_voice_near_a_known_speaker_joins_with_one_answer() -> None:
     assert profile_sizes(store) == {"marcin": 4}
 
 
-def test_only_the_group_members_near_a_known_speaker_join_it() -> None:
+def test_a_known_speaker_takes_the_whole_group_of_the_named_voice() -> None:
     store = open_store()
     speakers = Speakers(store, SPEAKER_MODEL)
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
@@ -169,14 +169,12 @@ def test_only_the_group_members_near_a_known_speaker_join_it() -> None:
     hear(speakers, GUEST_VOICE)
 
     answered = speakers.answer("u1", "Marcin")
-    heard = hear(speakers, GUEST_VOICE)
 
-    assert answered == AnswerResult(Outcome.ADDED, MARCIN, "Marcin", ["u1", "u2"])
-    assert heard == ["unknown-2"]
-    assert profile_sizes(store) == {"marcin": 5}
+    assert answered == AnswerResult(Outcome.ADDED, MARCIN, "Marcin", ["u1", "u2", "u3"])
+    assert (profile_sizes(store), store.pool()) == ({"marcin": 6}, [])
 
 
-def test_a_group_member_named_as_someone_else_does_not_join_a_known_speaker() -> None:
+def test_a_known_speaker_takes_a_group_member_named_as_someone_else() -> None:
     store = open_store()
     speakers = Speakers(store, SPEAKER_MODEL)
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
@@ -185,38 +183,20 @@ def test_a_group_member_named_as_someone_else_does_not_join_a_known_speaker() ->
 
     answered = speakers.answer("u1", "Marcin")
 
-    assert answered == AnswerResult(Outcome.ADDED, MARCIN, "Marcin", ["u1", "u2"])
-    assert profile_sizes(store) == {"marcin": 5}
-
-
-def test_a_far_voice_joins_a_known_speaker_only_after_a_second_answer() -> None:
-    store = open_store()
-    speakers = Speakers(store, SPEAKER_MODEL)
-    teach_voice(speakers, "Marcin", MARCIN_VOICE)
-    hear(speakers, OTHER_GUEST_VOICE, times=3)
-
-    first = speakers.answer("u1", "Marcin")
-    sizes_after_one_answer = profile_sizes(store)
-    second = speakers.answer("u2", "Marcin")
-
-    assert first == AnswerResult(Outcome.SAVED, None, "Marcin", [])
-    assert sizes_after_one_answer == {"marcin": 3}
-    assert second == AnswerResult(Outcome.ADDED, MARCIN, "Marcin", ["u1", "u2", "u3"])
+    assert answered == AnswerResult(Outcome.ADDED, MARCIN, "Marcin", ["u1", "u2", "u3"])
     assert profile_sizes(store) == {"marcin": 6}
 
 
-def test_a_new_utterance_can_complete_a_group_that_joins_a_known_speaker() -> None:
+def test_a_far_voice_joins_a_known_speaker_with_one_answer() -> None:
     store = open_store()
     speakers = Speakers(store, SPEAKER_MODEL)
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
-    hear(speakers, OTHER_GUEST_VOICE, times=2)
-    speakers.answer("u1", "Marcin")
-    speakers.answer("u2", "Marcin")
+    hear(speakers, OTHER_GUEST_VOICE)
 
-    heard = hear(speakers, OTHER_GUEST_VOICE)
+    answered = speakers.answer("u1", "Marcin")
 
-    assert heard == ["marcin"]
-    assert profile_sizes(store) == {"marcin": 6}
+    assert answered == AnswerResult(Outcome.ADDED, MARCIN, "Marcin", ["u1"])
+    assert profile_sizes(store) == {"marcin": 4}
 
 
 def test_an_answer_on_another_voice_does_not_count_for_a_group() -> None:
@@ -398,15 +378,15 @@ def test_an_utterance_is_saved_with_the_speaker_and_the_score_it_got() -> None:
     speakers = Speakers(store, SPEAKER_MODEL, now=Clock(step=1))
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
 
-    known = speakers.recognize(MARCIN_VOICE, transcript="hello", trace_id="trace")
-    guest = speakers.recognize(GUEST_VOICE, transcript="hello", trace_id="trace")
+    speakers.recognize(MARCIN_VOICE, transcript="hello", trace_id="trace")
+    speakers.recognize(GUEST_VOICE, transcript="hello", trace_id="trace")
 
     assert [(item.speaker, item.pooled, item.score) for item in store.utterances()] == [
         ("unknown-new", False, None),
         ("unknown-new", False, None),
         ("unknown-1", False, None),
-        ("marcin", False, known.best_score),
-        ("unknown-new", True, guest.best_score),
+        ("marcin", False, pytest.approx(1.0)),
+        ("unknown-new", True, pytest.approx(0.0)),
     ]
 
 
@@ -622,13 +602,36 @@ async def test_the_tool_reports_a_refused_answer_as_an_error() -> None:
     )
 
 
-def test_a_recognition_carries_the_best_score() -> None:
+def test_a_known_voice_carries_its_best_match_and_no_closest_speaker() -> None:
     speakers = build_speakers()
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
 
     heard = speakers.recognize(MARCIN_VOICE, transcript="hi", trace_id="trace")
 
-    assert astuple(heard) == ("u1", "marcin", pytest.approx(1.0))
+    assert (astuple(heard), heard.closest) == (
+        ("u1", "marcin", ("marcin", pytest.approx(1.0))),
+        None,
+    )
+
+
+def test_an_unknown_voice_carries_the_closest_known_speaker() -> None:
+    speakers = build_speakers()
+    teach_voice(speakers, "Marcin", MARCIN_VOICE)
+
+    heard = speakers.recognize(NEAR_MARCIN_VOICE, transcript="hi", trace_id="trace")
+
+    assert (astuple(heard), heard.closest == heard.best_match) == (
+        ("u1", "unknown-new", ("marcin", pytest.approx(1 / np.sqrt(5)))),
+        True,
+    )
+
+
+def test_a_voice_heard_before_any_profile_has_no_closest_speaker() -> None:
+    speakers = build_speakers()
+
+    heard = speakers.recognize(MARCIN_VOICE, transcript="hi", trace_id="trace")
+
+    assert heard == SpeakerRecognition("u1", "unknown-new", None)
 
 
 def test_no_profiles_match_nothing() -> None:
