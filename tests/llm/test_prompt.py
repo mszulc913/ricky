@@ -14,6 +14,7 @@ from ricky.llm.prompt import (
     utterance,
     wait_over,
 )
+from ricky.speakers import ProfileMatch
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
@@ -94,6 +95,11 @@ def test_the_silence_limit_asks_for_a_goodbye() -> None:
             f"{utterance('and eggs\nplease', 'u-2', 'unknown-3')}",
             [SpokenPart("anna", "buy milk"), SpokenPart("unknown-3", "and eggs\nplease")],
             id="notice and two speakers",
+        ),
+        pytest.param(
+            utterance("buy milk", "u-1", "unknown-3", ProfileMatch("anna", 0.34)),
+            [SpokenPart("unknown-3", "buy milk")],
+            id="utterance with the closest speaker",
         ),
         pytest.param(
             f"hi {utterance('buy milk', 'u-1', 'anna')} bye",

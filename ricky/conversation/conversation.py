@@ -208,8 +208,8 @@ class Conversation:
             trace_id=format_trace_id(span.get_span_context().trace_id),
         )
         span.set_attribute(SPEAKER_ID, recognition.speaker)
-        if recognition.best_score is not None:
-            span.set_attribute(SPEAKER_BEST_SCORE, recognition.best_score)
+        if recognition.best_match is not None:
+            span.set_attribute(SPEAKER_BEST_SCORE, recognition.best_match.score)
         return recognition
 
     def _open_session(self) -> None:

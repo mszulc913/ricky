@@ -16,7 +16,7 @@ DOMINIKA = Speaker("dominika", "Dominika")
 MARCIN_VOICE = np.array([1.0, 0.0, 0.0], dtype=np.float32)
 DOMINIKA_VOICE = np.array([0.6, 0.8, 0.0], dtype=np.float32)
 GUEST_VOICE = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-THRESHOLDS = {"match": 0.40, "join": 0.35, "cluster": 0.30, "learn": 0.60}
+THRESHOLDS = {"match": 0.40, "cluster": 0.30, "learn": 0.60}
 
 
 def open_store() -> VoiceStore:
@@ -47,16 +47,13 @@ def encoded(voiceprint: Voiceprint) -> str:
     return base64.b64encode(voiceprint.astype("<f4").tobytes()).decode()
 
 
-def batch(number: int, key: str, fit: object, nearer: object) -> dict[str, object]:
+def pooled_voice(key: str, at_ns: int) -> dict[str, object]:
     return {
-        "batch": number,
-        "size": 1,
-        "first_at_ns": 0,
-        "last_at_ns": 0,
-        "fit": fit,
-        "nearer": nearer,
+        "key": key,
+        "at_ns": at_ns,
         "transcript": f"said {key}",
         "recording_id": None,
+        "score": None,
     }
 
 
@@ -112,10 +109,13 @@ def test_an_action_on_a_store_of_another_model_is_refused() -> None:
         voices.forget(Config(), "marcin")
 
 
-def test_people_show_their_profile_and_the_closest_person() -> None:
+def test_people_show_the_voices_in_their_profile_newest_first_with_their_fit() -> None:
     store = open_store()
-    teach(store, MARCIN, MARCIN_VOICE, "m1", "m2")
     teach(store, DOMINIKA, DOMINIKA_VOICE, "d1")
+    profile = [(1, "m1", MARCIN_VOICE), (2, "m2", MARCIN_VOICE), (3, "wrong", DOMINIKA_VOICE)]
+    for at_ns, key, voiceprint in profile:
+        store.save_utterance(heard(key, at_ns, voiceprint, speaker="marcin", pooled=False))
+    store.move(MARCIN, [PooledUtterance(key, at_ns, vector) for at_ns, key, vector in profile])
     store.save_utterance(heard("m3", 5, MARCIN_VOICE, speaker="marcin", pooled=False))
 
     people = voices.voices(Config())["people"]
@@ -126,24 +126,50 @@ def test_people_show_their_profile_and_the_closest_person() -> None:
             "name": "Dominika",
             "voiceprints": 1,
             "learned_at_ns": 0,
-            "tightness": pytest.approx(1.0),
-            "closest": {"id": "marcin", "name": "Marcin", "similarity": pytest.approx(0.6)},
             "named": 0,
             "checked_right": 0,
             "checked_wrong": 0,
-            "batches": [batch(2, "d1", None, None)],
+            "voices": [
+                {
+                    "key": "d1",
+                    "at_ns": 0,
+                    "transcript": "said d1",
+                    "recording_id": None,
+                    "fit": None,
+                },
+            ],
         },
         {
             "id": "marcin",
             "name": "Marcin",
-            "voiceprints": 2,
-            "learned_at_ns": 0,
-            "tightness": pytest.approx(1.0),
-            "closest": {"id": "dominika", "name": "Dominika", "similarity": pytest.approx(0.6)},
-            "named": 1,
+            "voiceprints": 3,
+            "learned_at_ns": 3,
+            "named": 4,
             "checked_right": 0,
             "checked_wrong": 0,
-            "batches": [{**batch(1, "m2", None, None), "size": 2}],
+            "voices": [
+                {
+                    "key": "wrong",
+                    "at_ns": 3,
+                    "transcript": "said wrong",
+                    "recording_id": None,
+                    "fit": pytest.approx(0.6),
+                },
+                {
+                    "key": "m2",
+                    "at_ns": 2,
+                    "transcript": "said m2",
+                    "recording_id": None,
+                    "fit": pytest.approx(1.6 / np.sqrt(3.2)),
+                },
+                {
+                    "key": "m1",
+                    "at_ns": 1,
+                    "transcript": "said m1",
+                    "recording_id": None,
+                    "fit": pytest.approx(1.6 / np.sqrt(3.2)),
+                },
+            ],
         },
     ]
 
@@ -182,7 +208,7 @@ def test_accuracy_counts_the_checks_and_the_answers_of_people() -> None:
     )
 
 
-def test_unknown_voices_are_grouped_with_their_tag_answers_and_newest_transcripts() -> None:
+def test_unknown_voices_are_grouped_with_their_tag_answers_and_newest_message() -> None:
     store = open_store()
     tags = [(1, "a", "unknown-new"), (2, "b", "unknown-new"), (3, "c", "unknown-1")]
     for at_ns, key, tag in tags:
@@ -200,8 +226,8 @@ def test_unknown_voices_are_grouped_with_their_tag_answers_and_newest_transcript
             "first_at_ns": 4,
             "last_at_ns": 4,
             "answers": [],
-            "closest": None,
-            "transcripts": [{"text": "said far", "recording_id": None}],
+            "similarities": [],
+            "voices": [pooled_voice("far", 4)],
         },
         {
             "key": "a",
@@ -210,12 +236,8 @@ def test_unknown_voices_are_grouped_with_their_tag_answers_and_newest_transcript
             "first_at_ns": 1,
             "last_at_ns": 3,
             "answers": [{"name": "Anna", "count": 1}],
-            "closest": None,
-            "transcripts": [
-                {"text": "said c", "recording_id": None},
-                {"text": "said b", "recording_id": None},
-                {"text": "said a", "recording_id": None},
-            ],
+            "similarities": [],
+            "voices": [pooled_voice("c", 3), pooled_voice("b", 2), pooled_voice("a", 1)],
         },
     ]
 
@@ -239,7 +261,7 @@ def test_messages_are_listed_newest_first_with_where_their_voice_is_now() -> Non
             "heard_as": "unknown-new",
             "score": pytest.approx(0.1),
             "profile": None,
-            "group": "unknown-new",
+            "group": "guest",
             "answered_name": "Anna",
             "checked": None,
             "recording_id": None,
@@ -271,10 +293,11 @@ def test_messages_are_listed_newest_first_with_where_their_voice_is_now() -> Non
     ]
 
 
-def test_unknown_voices_show_the_closest_person() -> None:
+def test_unknown_voices_show_the_similarity_to_each_known_voice_highest_first() -> None:
     store = open_store()
     teach(store, MARCIN, MARCIN_VOICE, "taught")
-    store.save_utterance(heard("near", 1, DOMINIKA_VOICE, speaker="unknown-1"))
+    teach(store, DOMINIKA, DOMINIKA_VOICE, "taught-dominika")
+    store.save_utterance(heard("near", 1, np.array([0.8, 0.6, 0.0], dtype=np.float32)))
     store.save_utterance(heard("far", 2, GUEST_VOICE))
 
     groups = voices.voices(Config())["groups"]
@@ -287,101 +310,26 @@ def test_unknown_voices_show_the_closest_person() -> None:
             "first_at_ns": 2,
             "last_at_ns": 2,
             "answers": [],
-            "closest": {"id": "marcin", "name": "Marcin", "similarity": pytest.approx(0.0)},
-            "transcripts": [{"text": "said far", "recording_id": None}],
+            "similarities": [
+                {"id": "dominika", "name": "Dominika", "similarity": pytest.approx(0.0)},
+                {"id": "marcin", "name": "Marcin", "similarity": pytest.approx(0.0)},
+            ],
+            "voices": [pooled_voice("far", 2)],
         },
         {
             "key": "near",
-            "tag": "unknown-1",
+            "tag": "unknown-new",
             "size": 1,
             "first_at_ns": 1,
             "last_at_ns": 1,
             "answers": [],
-            "closest": {"id": "marcin", "name": "Marcin", "similarity": pytest.approx(0.6)},
-            "transcripts": [{"text": "said near", "recording_id": None}],
-        },
-    ]
-
-
-def test_a_batch_nearer_to_another_person_than_to_its_own_profile_is_marked() -> None:
-    store = open_store()
-    teach(store, MARCIN, MARCIN_VOICE, "m1")
-    teach(store, MARCIN, MARCIN_VOICE, "m2")
-    teach(store, DOMINIKA, DOMINIKA_VOICE, "d1")
-    teach(store, MARCIN, DOMINIKA_VOICE, "wrong")
-    marcin_to_dominika = pytest.approx(2.2 / np.sqrt(7.4))
-
-    people = voices.voices(Config())["people"]
-
-    assert people == [
-        {
-            "id": "dominika",
-            "name": "Dominika",
-            "voiceprints": 1,
-            "learned_at_ns": 0,
-            "tightness": pytest.approx(1.0),
-            "closest": {"id": "marcin", "name": "Marcin", "similarity": marcin_to_dominika},
-            "named": 0,
-            "checked_right": 0,
-            "checked_wrong": 0,
-            "batches": [batch(3, "d1", None, None)],
-        },
-        {
-            "id": "marcin",
-            "name": "Marcin",
-            "voiceprints": 3,
-            "learned_at_ns": 0,
-            "tightness": pytest.approx((2 * 2.6 + 2.2) / 3 / np.sqrt(7.4)),
-            "closest": {"id": "dominika", "name": "Dominika", "similarity": marcin_to_dominika},
-            "named": 0,
-            "checked_right": 0,
-            "checked_wrong": 0,
-            "batches": [
-                batch(
-                    4,
-                    "wrong",
-                    pytest.approx(0.6),
-                    {"id": "dominika", "name": "Dominika", "similarity": pytest.approx(1.0)},
-                ),
-                batch(2, "m2", pytest.approx(1.6 / np.sqrt(3.2)), None),
-                batch(1, "m1", pytest.approx(1.6 / np.sqrt(3.2)), None),
+            "similarities": [
+                {"id": "dominika", "name": "Dominika", "similarity": pytest.approx(0.96)},
+                {"id": "marcin", "name": "Marcin", "similarity": pytest.approx(0.8)},
             ],
+            "voices": [pooled_voice("near", 1)],
         },
     ]
-
-
-def test_an_undone_batch_goes_back_to_the_unknown_voices() -> None:
-    store = open_store()
-    teach(store, MARCIN, MARCIN_VOICE, "m1")
-    teach(store, MARCIN, DOMINIKA_VOICE, "wrong")
-
-    voices.undo_batch(Config(), "marcin", 2)
-
-    profiles = {
-        speaker_id: [item.key for item in items]
-        for speaker_id, items in store.voiceprints().items()
-    }
-    assert profiles == {"marcin": ["m1"]}
-    assert [item.key for item in store.pool()] == ["wrong"]
-
-
-@pytest.mark.parametrize(
-    ("speaker_id", "batch", "error"),
-    [
-        ("marcin", 7, "these voiceprints are no longer in this profile"),
-        ("anna", 1, "anna is not a known speaker"),
-    ],
-)
-def test_an_undo_of_a_batch_outside_the_profile_is_refused(
-    speaker_id: str, batch: int, error: str
-) -> None:
-    store = open_store()
-    teach(store, MARCIN, MARCIN_VOICE, "m1")
-
-    with pytest.raises(DashboardError, match=error):
-        voices.undo_batch(Config(), speaker_id, batch)
-
-    assert [item.key for item in store.voiceprints()["marcin"]] == ["m1"]
 
 
 def test_the_map_lists_profile_pool_and_heard_voiceprints_newest_first() -> None:
@@ -404,7 +352,7 @@ def test_the_map_lists_profile_pool_and_heard_voiceprints_newest_first() -> None
                 "at_ns": 2,
                 "transcript": "said guest",
                 "recording_id": None,
-                "batch": None,
+                "group": "guest",
                 "vector": encoded(GUEST_VOICE),
             },
             {
@@ -414,7 +362,7 @@ def test_the_map_lists_profile_pool_and_heard_voiceprints_newest_first() -> None
                 "at_ns": 1,
                 "transcript": "said matched",
                 "recording_id": None,
-                "batch": None,
+                "group": None,
                 "vector": encoded(MARCIN_VOICE),
             },
             {
@@ -424,7 +372,7 @@ def test_the_map_lists_profile_pool_and_heard_voiceprints_newest_first() -> None
                 "at_ns": 0,
                 "transcript": "said taught",
                 "recording_id": None,
-                "batch": 1,
+                "group": None,
                 "vector": encoded(MARCIN_VOICE),
             },
         ],
@@ -470,6 +418,51 @@ def test_a_check_with_a_new_name_makes_a_profile() -> None:
     assert store.pool() == []
 
 
+def test_assigning_moves_a_voice_from_one_profile_to_another_known_person() -> None:
+    store = open_store()
+    teach(store, MARCIN, MARCIN_VOICE, "m1", "wrong")
+    teach(store, DOMINIKA, DOMINIKA_VOICE, "d1")
+
+    voices.assign(Config(), "wrong", "dominika")
+
+    profiles = store.voiceprints()
+    assert {speaker_id: [item.key for item in items] for speaker_id, items in profiles.items()} == {
+        "dominika": ["d1", "wrong"],
+        "marcin": ["m1"],
+    }
+    assert store.reviews() == {"wrong": Review(None, "dominika")}
+
+
+def test_assigning_a_voice_whose_message_is_gone_still_moves_its_voiceprint() -> None:
+    store = open_store()
+    store.move(MARCIN, [PooledUtterance("old", 0, DOMINIKA_VOICE)])
+    teach(store, DOMINIKA, DOMINIKA_VOICE, "d1")
+
+    voices.assign(Config(), "old", "dominika")
+
+    assert store.speakers() == [DOMINIKA]
+    assert sorted(item.key for item in store.voiceprints()["dominika"]) == ["d1", "old"]
+
+
+def test_unassigning_puts_a_voice_back_among_the_unknown_voices() -> None:
+    store = open_store()
+    teach(store, MARCIN, MARCIN_VOICE, "m1", "tv")
+
+    voices.unassign(Config(), "tv")
+
+    assert [item.key for item in store.voiceprints()["marcin"]] == ["m1"]
+    assert [item.key for item in store.pool()] == ["tv"]
+
+
+def test_unassigning_the_last_voice_of_a_person_forgets_the_person() -> None:
+    store = open_store()
+    teach(store, MARCIN, MARCIN_VOICE, "tv")
+
+    voices.unassign(Config(), "tv")
+
+    assert (store.speakers(), [item.key for item in store.pool()]) == ([], ["tv"])
+
+
 def test_naming_a_group_moves_all_its_messages_into_the_profile() -> None:
     store = open_store()
     for at_ns, key in enumerate(["a", "b", "c"], start=1):
@@ -481,6 +474,35 @@ def test_naming_a_group_moves_all_its_messages_into_the_profile() -> None:
     assert store.speakers() == [Speaker("anna", "Anna")]
     assert [item.key for item in store.voiceprints()["anna"]] == ["a", "b", "c"]
     assert [item.key for item in store.pool()] == ["far"]
+
+
+def test_promoting_a_group_moves_all_its_messages_into_that_known_profile() -> None:
+    store = open_store()
+    teach(store, MARCIN, MARCIN_VOICE, "taught")
+    for at_ns, key in enumerate(["a", "b", "c"], start=1):
+        store.save_utterance(heard(key, at_ns, GUEST_VOICE))
+    store.save_utterance(heard("far", 4, DOMINIKA_VOICE))
+
+    voices.promote_group(Config(), "b", "marcin")
+
+    assert store.speakers() == [MARCIN]
+    assert [item.key for item in store.voiceprints()["marcin"]] == ["taught", "a", "b", "c"]
+    assert [item.key for item in store.pool()] == ["far"]
+
+
+def test_promoting_picks_the_speaker_by_id_even_when_another_has_that_name() -> None:
+    store = open_store()
+    teach(store, MARCIN, MARCIN_VOICE, "taught")
+    teach(store, Speaker("tom", "MARCIN"), DOMINIKA_VOICE, "taught-tom")
+    store.save_utterance(heard("guest", 1, GUEST_VOICE))
+
+    voices.promote_group(Config(), "guest", "marcin")
+
+    profiles = store.voiceprints()
+    assert {speaker_id: [item.key for item in items] for speaker_id, items in profiles.items()} == {
+        "marcin": ["taught", "guest"],
+        "tom": ["taught-tom"],
+    }
 
 
 def test_a_renamed_person_keeps_the_voice() -> None:
@@ -505,8 +527,13 @@ def test_a_forgotten_person_loses_the_profile() -> None:
 @pytest.mark.parametrize(
     ("action", "arguments", "error"),
     [
-        pytest.param("check", ("gone", "Anna"), "ricky no longer keeps this message", id="gone"),
+        pytest.param("check", ("gone", "Anna"), "ricky no longer keeps this voice", id="gone"),
+        pytest.param("assign", ("kept", "nobody"), "nobody is not a known speaker", id="assign"),
+        pytest.param("unassign", ("kept",), "this voice is in no profile", id="unassign"),
         pytest.param("name_group", ("gone", "Anna"), "no longer among the unknown", id="no-group"),
+        pytest.param(
+            "promote_group", ("kept", "nobody"), "nobody is not a known speaker", id="promote"
+        ),
         pytest.param("rename", ("nobody", "Anna"), "nobody is not a known speaker", id="rename"),
         pytest.param("forget", ("nobody",), "nobody is not a known speaker", id="forget"),
         pytest.param("rename", ("marcin", " "), "give a name", id="empty-name"),

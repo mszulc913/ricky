@@ -36,7 +36,6 @@ class SpeakerModel:
     name: str
     url: str
     match_threshold: float
-    join_threshold: float
     cluster_threshold: float
     learn_threshold: float
 
@@ -48,7 +47,6 @@ TITANET_SMALL = SpeakerModel(
         "speaker-recongition-models/nemo_en_titanet_small.onnx"
     ),
     match_threshold=0.40,
-    join_threshold=0.35,
     cluster_threshold=0.30,
     learn_threshold=0.60,
 )

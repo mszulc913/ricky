@@ -30,7 +30,6 @@ from ricky.storage import Storage
 from ricky.voice.voiceprint import TITANET_SMALL, Voiceprint
 
 MAP_LIMIT = 1200
-SHOWN_TRANSCRIPTS = 3
 _WILSON_Z = 1.96
 
 
@@ -53,11 +52,10 @@ def voices(config: Config) -> dict[str, object]:
         "problem": snapshot.problem,
         "thresholds": {
             "match": TITANET_SMALL.match_threshold,
-            "join": TITANET_SMALL.join_threshold,
             "cluster": TITANET_SMALL.cluster_threshold,
             "learn": TITANET_SMALL.learn_threshold,
         },
-        "people": [_person(speaker, snapshot, means, recordings) for speaker in snapshot.speakers],
+        "people": [_person(speaker, snapshot, recordings) for speaker in snapshot.speakers],
         "groups": [
             _group(group, tags[group.id], snapshot, means, recordings)
             for group in sorted(
@@ -68,7 +66,7 @@ def voices(config: Config) -> dict[str, object]:
         ],
         "accuracy": _accuracy(snapshot.heard, snapshot.reviews, names),
         "messages": [
-            _message(item, snapshot.reviews.get(item.key), placements, group_of, tags, recordings)
+            _message(item, snapshot.reviews.get(item.key), placements, group_of, recordings)
             for item in reversed(snapshot.heard)
         ],
     }
@@ -77,24 +75,24 @@ def voices(config: Config) -> dict[str, object]:
 def voice_map(config: Config) -> dict[str, object]:
     snapshot = _snapshot()
     tags = _tags(snapshot)
-    pooled = {item.key: tags[group.id] for group in snapshot.groups for item in group.utterances}
     transcripts = {item.key: item.transcript for item in snapshot.heard}
     recordings = _recordings(config, snapshot.heard)
     traces = {item.key: item.trace_id for item in snapshot.heard}
     points = [
-        _Point(item.key, "profile", speaker_id, item.at_ns, item.voiceprint, item.batch)
+        _Point(item.key, "profile", speaker_id, item.at_ns, item.voiceprint)
         for speaker_id, items in snapshot.voiceprints.items()
         for item in items
     ]
-    placed = {point.key for point in points}
     points += [
         _Point(
-            item.key,
-            "pool" if item.key in pooled else "heard",
-            pooled.get(item.key, item.speaker),
-            item.at_ns,
-            item.voiceprint,
+            item.key, "pool", tags[group.id], item.at_ns, item.voiceprint, group=_group_key(group)
         )
+        for group in snapshot.groups
+        for item in group.utterances
+    ]
+    placed = {point.key for point in points}
+    points += [
+        _Point(item.key, "heard", item.speaker, item.at_ns, item.voiceprint)
         for item in snapshot.heard
         if item.key not in placed
     ]
@@ -111,7 +109,7 @@ def voice_map(config: Config) -> dict[str, object]:
                 "at_ns": point.at_ns,
                 "transcript": transcripts.get(point.key, ""),
                 "recording_id": recordings.get(traces.get(point.key, "")),
-                "batch": point.batch,
+                "group": point.group,
                 "vector": base64.b64encode(point.voiceprint.astype("<f4").tobytes()).decode(),
             }
             for point in newest
@@ -122,25 +120,30 @@ def voice_map(config: Config) -> dict[str, object]:
 def check(config: Config, key: str, name: str) -> None:
     given = _valid_name(name)
     with _required_store(config) as store:
-        utterance = next((item for item in store.utterances() if item.key == key), None)
-        if utterance is None:
-            raise DashboardError("ricky no longer keeps this message")
-        target = speaker_for(given, store.speakers())
-        store.save_check(key, target.id)
-        placement = store.placement(key)
-        if placement is None or placement.speaker_id != target.id:
-            store.move(
-                target, [PooledUtterance(utterance.key, utterance.at_ns, utterance.voiceprint)]
-            )
+        _assign(store, key, speaker_for(given, store.speakers()))
+
+
+def assign(config: Config, key: str, speaker_id: str) -> None:
+    with _required_store(config) as store:
+        _assign(store, key, _require_known(store, speaker_id))
+
+
+def unassign(config: Config, key: str) -> None:
+    with _required_store(config) as store:
+        if store.placement(key) is None:
+            raise DashboardError("this voice is in no profile")
+        store.return_to_pool(key)
 
 
 def name_group(config: Config, key: str, name: str) -> None:
     given = _valid_name(name)
     with _required_store(config) as store:
-        group = _pool(store).group_of(key)
-        if group is None:
-            raise DashboardError("this voice is no longer among the unknown voices")
-        store.move(speaker_for(given, store.speakers()), list(group.utterances))
+        _move_group(store, key, speaker_for(given, store.speakers()))
+
+
+def promote_group(config: Config, key: str, speaker_id: str) -> None:
+    with _required_store(config) as store:
+        _move_group(store, key, _require_known(store, speaker_id))
 
 
 def rename(config: Config, speaker_id: str, name: str) -> None:
@@ -156,14 +159,6 @@ def forget(config: Config, speaker_id: str) -> None:
         store.forget(speaker_id)
 
 
-def undo_batch(config: Config, speaker_id: str, batch: int) -> None:
-    with _required_store(config) as store:
-        _require_known(store, speaker_id)
-        if all(item.batch != batch for item in store.voiceprints().get(speaker_id, [])):
-            raise DashboardError("these voiceprints are no longer in this profile")
-        store.undo_batch(batch)
-
-
 @dataclass(frozen=True)
 class _Point:
     key: str
@@ -171,11 +166,11 @@ class _Point:
     label: str
     at_ns: int
     voiceprint: Voiceprint
-    batch: int | None = None
+    group: str | None = None
 
 
 @dataclass(frozen=True)
-class _Closest:
+class _Similarity:
     speaker: Speaker
     similarity: float
 
@@ -255,68 +250,28 @@ def _tags(snapshot: _Snapshot) -> dict[int, str]:
     }
 
 
-def _person(
-    speaker: Speaker,
-    snapshot: _Snapshot,
-    means: dict[str, Voiceprint],
-    recordings: dict[str, str],
-) -> dict[str, object]:
+def _person(speaker: Speaker, snapshot: _Snapshot, recordings: dict[str, str]) -> dict[str, object]:
     items = snapshot.voiceprints.get(speaker.id, [])
-    mean = means.get(speaker.id)
     named = [item for item in snapshot.heard if item.speaker == speaker.id]
     checks = _checks(named, snapshot.reviews)
+    said = {item.key: item for item in snapshot.heard}
+    total = np.sum([item.voiceprint for item in items], axis=0)
     return {
         "id": speaker.id,
         "name": speaker.name,
         "voiceprints": len(items),
         "learned_at_ns": max((item.at_ns for item in items), default=None),
-        "tightness": None
-        if mean is None
-        else float(np.mean([mean @ item.voiceprint for item in items])),
-        "closest": None
-        if mean is None
-        else _closest_json(_closest(mean, snapshot.speakers, means, other_than=speaker.id)),
         "named": len(named),
         "checked_right": checks.count(True),
         "checked_wrong": checks.count(False),
-        "batches": _batches(speaker, items, snapshot, means, recordings),
-    }
-
-
-def _batches(
-    speaker: Speaker,
-    items: list[ProfileVoiceprint],
-    snapshot: _Snapshot,
-    means: dict[str, Voiceprint],
-    recordings: dict[str, str],
-) -> list[dict[str, object]]:
-    by_batch: dict[int, list[ProfileVoiceprint]] = {}
-    for item in items:
-        by_batch.setdefault(item.batch, []).append(item)
-    said = {item.key: item for item in snapshot.heard}
-    batches: list[dict[str, object]] = []
-    for batch in sorted(by_batch, reverse=True):
-        members = by_batch[batch]
-        mean = unit_mean([item.voiceprint for item in members])
-        rest = [item.voiceprint for item in items if item.batch != batch]
-        fit = float(mean @ unit_mean(rest)) if rest else None
-        closest = _closest(mean, snapshot.speakers, means, other_than=speaker.id)
-        newest = said.get(max(members, key=lambda item: (item.at_ns, item.key)).key)
-        batches.append(
+        "voices": [
             {
-                "batch": batch,
-                "size": len(members),
-                "first_at_ns": min(item.at_ns for item in members),
-                "last_at_ns": max(item.at_ns for item in members),
-                "fit": fit,
-                "nearer": _closest_json(closest)
-                if closest is not None and fit is not None and closest.similarity > fit
-                else None,
-                "transcript": None if newest is None else newest.transcript,
-                "recording_id": None if newest is None else recordings.get(newest.trace_id),
+                **_voice(item.key, item.at_ns, said.get(item.key), recordings),
+                "fit": _fit(item.voiceprint, total - item.voiceprint),
             }
-        )
-    return batches
+            for item in sorted(items, key=lambda item: item.at_ns, reverse=True)
+        ],
+    }
 
 
 def _group(
@@ -328,48 +283,65 @@ def _group(
 ) -> dict[str, object]:
     ordered = sorted(group.utterances, key=lambda item: item.at_ns)
     answers = Counter(item.answer.name for item in ordered if item.answer is not None)
-    keys = {item.key for item in ordered}
-    newest = [item for item in reversed(snapshot.heard) if item.key in keys][:SHOWN_TRANSCRIPTS]
+    said = {item.key: item for item in snapshot.heard}
     mean = unit_mean([item.voiceprint for item in ordered])
     return {
-        "key": ordered[0].key,
+        "key": _group_key(group),
         "tag": tag,
         "size": len(ordered),
         "first_at_ns": ordered[0].at_ns,
         "last_at_ns": ordered[-1].at_ns,
         "answers": [{"name": name, "count": count} for name, count in answers.most_common()],
-        "closest": _closest_json(_closest(mean, snapshot.speakers, means)),
-        "transcripts": [
-            {"text": item.transcript, "recording_id": recordings.get(item.trace_id)}
-            for item in newest
+        "similarities": [
+            _similarity_json(similarity)
+            for similarity in _similarities(mean, snapshot.speakers, means)
+        ],
+        "voices": [
+            {
+                **_voice(item.key, item.at_ns, said.get(item.key), recordings),
+                "score": None if item.key not in said else said[item.key].score,
+            }
+            for item in reversed(ordered)
         ],
     }
 
 
-def _closest(
-    mean: Voiceprint,
-    speakers: list[Speaker],
-    means: dict[str, Voiceprint],
-    *,
-    other_than: str | None = None,
-) -> _Closest | None:
-    scored = [
-        _Closest(speaker, float(mean @ means[speaker.id]))
-        for speaker in speakers
-        if speaker.id != other_than and speaker.id in means
-    ]
-    if not scored:
-        return None
-    return max(scored, key=lambda closest: closest.similarity)
-
-
-def _closest_json(closest: _Closest | None) -> dict[str, object] | None:
-    if closest is None:
-        return None
+def _voice(
+    key: str, at_ns: int, heard: HeardUtterance | None, recordings: dict[str, str]
+) -> dict[str, object]:
     return {
-        "id": closest.speaker.id,
-        "name": closest.speaker.name,
-        "similarity": closest.similarity,
+        "key": key,
+        "at_ns": at_ns,
+        "transcript": None if heard is None else heard.transcript,
+        "recording_id": None if heard is None else recordings.get(heard.trace_id),
+    }
+
+
+def _fit(voiceprint: Voiceprint, rest: Voiceprint) -> float | None:
+    norm = float(np.linalg.norm(rest))
+    return None if norm == 0 else float(voiceprint @ rest) / norm
+
+
+def _group_key(group: Group) -> str:
+    return min(group.utterances, key=lambda item: item.at_ns).key
+
+
+def _similarities(
+    mean: Voiceprint, speakers: list[Speaker], means: dict[str, Voiceprint]
+) -> list[_Similarity]:
+    scored = [
+        _Similarity(speaker, float(mean @ means[speaker.id]))
+        for speaker in speakers
+        if speaker.id in means
+    ]
+    return sorted(scored, key=lambda item: item.similarity, reverse=True)
+
+
+def _similarity_json(similarity: _Similarity) -> dict[str, object]:
+    return {
+        "id": similarity.speaker.id,
+        "name": similarity.speaker.name,
+        "similarity": similarity.similarity,
     }
 
 
@@ -435,7 +407,6 @@ def _message(
     review: Review | None,
     placements: dict[str, str],
     group_of: dict[str, Group],
-    tags: dict[int, str],
     recordings: dict[str, str],
 ) -> dict[str, object]:
     group = group_of.get(item.key)
@@ -446,7 +417,7 @@ def _message(
         "heard_as": item.speaker,
         "score": item.score,
         "profile": placements.get(item.key),
-        "group": None if group is None else tags[group.id],
+        "group": None if group is None else _group_key(group),
         "answered_name": None if review is None else review.answered_name,
         "checked": None if review is None else review.checked,
         "recording_id": recordings.get(item.trace_id),
@@ -462,6 +433,34 @@ def _valid_name(name: str) -> str:
     return given
 
 
-def _require_known(store: VoiceStore, speaker_id: str) -> None:
-    if all(item.id != speaker_id for item in store.speakers()):
+def _assign(store: VoiceStore, key: str, speaker: Speaker) -> None:
+    voice = _stored_voice(store, key)
+    if voice is None:
+        raise DashboardError("ricky no longer keeps this voice")
+    store.save_check(key, speaker.id)
+    placement = store.placement(key)
+    if placement is None or placement.speaker_id != speaker.id:
+        store.move(speaker, [voice])
+
+
+def _stored_voice(store: VoiceStore, key: str) -> PooledUtterance | None:
+    heard = next((item for item in store.utterances() if item.key == key), None)
+    if heard is not None:
+        return PooledUtterance(heard.key, heard.at_ns, heard.voiceprint)
+    placed = (item for items in store.voiceprints().values() for item in items if item.key == key)
+    found = next(placed, None)
+    return None if found is None else PooledUtterance(found.key, found.at_ns, found.voiceprint)
+
+
+def _move_group(store: VoiceStore, key: str, speaker: Speaker) -> None:
+    group = _pool(store).group_of(key)
+    if group is None:
+        raise DashboardError("this voice is no longer among the unknown voices")
+    store.move(speaker, list(group.utterances))
+
+
+def _require_known(store: VoiceStore, speaker_id: str) -> Speaker:
+    speaker = next((item for item in store.speakers() if item.id == speaker_id), None)
+    if speaker is None:
         raise DashboardError(f"{speaker_id} is not a known speaker")
+    return speaker

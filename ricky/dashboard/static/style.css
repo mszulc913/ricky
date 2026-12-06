@@ -2656,7 +2656,11 @@ a.chip {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 4px;
+  min-width: 0;
+}
+
+.voice-said > span {
+  min-width: 0;
 }
 
 .voice-said .chip.play,
@@ -2736,10 +2740,6 @@ button.action.small {
   font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
-}
-
-.score-rule.join span {
-  right: 6px;
 }
 
 .score-rule.match span,
@@ -2857,10 +2857,6 @@ button.action.small {
   flex-wrap: nowrap;
 }
 
-.voice-groups td {
-  white-space: normal;
-}
-
 .voice-table th {
   white-space: nowrap;
 }
@@ -2872,38 +2868,8 @@ button.action.small {
   border-top: 1px dashed var(--dash);
 }
 
-.voice-leftovers summary {
-  padding: 10px 18px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--muted);
-  cursor: pointer;
-}
-
 #voice-details:empty {
   display: none;
-}
-
-.voice-batches {
-  border-top: 1px dashed var(--dash);
-}
-
-.voice-batches summary {
-  display: flex;
-  align-items: center;
-  padding: 10px 18px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.voice-batches[open] summary {
-  color: var(--text);
-}
-
-.voice-batches tr[data-batch]:hover td {
-  background: rgba(235, 219, 178, 0.04);
 }
 
 .voice-map.focus .voice-dot {
@@ -2915,8 +2881,107 @@ button.action.small {
   stroke: var(--text);
 }
 
-.voice-batches th,
-.voice-batches td {
-  padding-top: 6px;
-  padding-bottom: 6px;
+.voice-list td,
+.voice-table td {
+  vertical-align: middle;
+}
+
+.voice-list > tbody > tr:not(.voice-expand) > td {
+  white-space: nowrap;
+}
+
+.voice-row {
+  cursor: pointer;
+}
+
+.voice-row:hover td,
+.voice-row:focus-visible td {
+  background: rgba(235, 219, 178, 0.04);
+}
+
+.voice-row:focus-visible {
+  outline: none;
+}
+
+.voice-row.selected td {
+  background: rgba(235, 219, 178, 0.07);
+}
+
+.voice-row.selected td:first-child {
+  box-shadow: inset 2px 0 0 var(--text);
+}
+
+.voice-newest {
+  width: 40%;
+  max-width: 0;
+}
+
+.voice-newest .voice-said > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-fill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.voice-fill-track {
+  position: relative;
+  width: 72px;
+  height: 4px;
+  background: var(--line);
+}
+
+.voice-fill-track span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--muted);
+}
+
+.row-actions {
+  justify-content: flex-end;
+}
+
+@media (hover: hover) {
+  .voice-message .row-actions,
+  .voice-row .row-actions {
+    opacity: 0;
+  }
+
+  .voice-message:hover .row-actions,
+  .voice-message:focus-within .row-actions,
+  .voice-row:hover .row-actions,
+  .voice-row:focus-within .row-actions {
+    opacity: 1;
+  }
+}
+
+.voice-expand > td {
+  padding: 0 0 6px;
+  background: var(--bg);
+  white-space: normal;
+}
+
+.voice-expand table th,
+.voice-expand table td {
+  padding: 6px 18px;
+  border-bottom: 1px dashed var(--dash);
+}
+
+.voice-expand tr[data-key]:hover td {
+  background: rgba(235, 219, 178, 0.04);
+}
+
+.voice-assign {
+  gap: 4px;
+}
+
+.voice-all td {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
 }

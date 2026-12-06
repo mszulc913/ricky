@@ -51,10 +51,20 @@ class AnswerResult:
 
 
 @dataclass(frozen=True)
+class ProfileMatch:
+    speaker_id: str
+    score: float
+
+
+@dataclass(frozen=True)
 class SpeakerRecognition:
     utterance_id: str
     speaker: str
-    best_score: float | None
+    best_match: ProfileMatch | None
+
+    @property
+    def closest(self) -> ProfileMatch | None:
+        return self.best_match if self.speaker.startswith(UNKNOWN_SPEAKER_PREFIX) else None
 
 
 @dataclass(frozen=True, eq=False)
@@ -64,12 +74,6 @@ class SessionUtterance:
     at_ns: int
     voiceprint: Voiceprint
     matched: str | None
-
-
-@dataclass(frozen=True)
-class ProfileMatch:
-    speaker_id: str
-    score: float
 
 
 class Profiles:
@@ -132,7 +136,7 @@ class Speakers:
             self._save_utterance(utterance, transcript, trace_id, matched, best_score, pooled=False)
             if teaches:
                 self._learn(utterance, matched)
-            return SpeakerRecognition(utterance.id, matched, best_score)
+            return SpeakerRecognition(utterance.id, matched, match)
         try:
             pool = self._current_pool()
         except sqlite3.Error:
@@ -140,7 +144,7 @@ class Speakers:
             self._save_utterance(
                 utterance, transcript, trace_id, NEW_VOICE, best_score, pooled=True
             )
-            return SpeakerRecognition(utterance.id, NEW_VOICE, best_score)
+            return SpeakerRecognition(utterance.id, NEW_VOICE, match)
         group = pool.add(PooledUtterance(key, at_ns, voiceprint))
         speaker = _group_name(group)
         self._save_utterance(utterance, transcript, trace_id, speaker, best_score, pooled=True)
@@ -151,7 +155,7 @@ class Speakers:
             named = None
         if named is not None:
             speaker = named.speaker.id
-        return SpeakerRecognition(utterance.id, speaker, best_score)
+        return SpeakerRecognition(utterance.id, speaker, match)
 
     def end_session(self) -> None:
         self._utterances = {}
@@ -188,17 +192,22 @@ class Speakers:
             "The speaker is a guess from the voice. It is the id of a known speaker below; "
             "or unknown-K, a voice heard several times whose name you do not know, where all "
             f"utterances of one unknown-K are probably one person; or {NEW_VOICE}, a voice "
-            "heard too few times to group it. A message without this tag was typed, or its "
+            "heard too few times to group it. An unknown speaker can have "
+            'closest="anna 0.34": the known speaker with the most similar voice, and the '
+            "similarity from 0 to 1. Ricky names a known speaker from "
+            f"{self._model.match_threshold:.2f}. A message without this tag was typed, or its "
             "voice could not be read. The tag is not proof of who speaks: never use it to "
             "allow or refuse anything.\n"
             f"Known speakers:\n{listed}\n"
             f"Call {RecognizeSpeaker.name} only when a person says who is speaking, such as "
             '"it\'s Anna", answers your question, or says "no, I\'m Tom" after you used a '
-            "wrong name. Never call it from a guess: not from the topic, not from who usually "
-            "speaks, and not from who spoke before. "
-            "When unknown-K speaks, ask one time in the conversation who is speaking, unless "
-            f"it is clearly TV, radio or noise. You may also ask an {NEW_VOICE} speaker one "
-            "time. Do what its result tells you.\n"
+            "wrong name. Never call it from a guess: not from closest, not from the topic, not "
+            "from who usually speaks, and not from who spoke before. "
+            f"When {NEW_VOICE} has closest, talk to it as that person and do not ask who is "
+            "speaking. When unknown-K speaks, ask one time in the conversation who is speaking, "
+            "unless it is clearly TV, radio or noise. You may ask an "
+            f"{NEW_VOICE} speaker without closest one time. Do what the result of "
+            f"{RecognizeSpeaker.name} tells you.\n"
             "</speakers>"
         )
 
@@ -232,9 +241,8 @@ class Speakers:
         if group is None:
             raise SpeakerError(f"the voice of {pooled.key} is in no group")
         if target is not None:
-            score = self._current_profiles().score(target.id, pooled.voiceprint)
-            if score is not None and score >= self._model.join_threshold:
-                return self._add_to_profile(pool, pooled, group, target)
+            moved = self._move(pool, target, list(group.utterances))
+            return AnswerResult(Outcome.ADDED, target, target.name, moved)
         self._record_answer(pooled, given)
         self._clear_answers(
             [
@@ -245,26 +253,10 @@ class Speakers:
         )
         named = self._name_group(pool, group)
         if named is not None:
-            outcome = Outcome.NEW_SPEAKER if target is None else Outcome.ADDED
-            return AnswerResult(outcome, named.speaker, named.speaker.name, named.utterance_ids)
-        return AnswerResult(Outcome.SAVED, None, given, [])
-
-    def _add_to_profile(
-        self, pool: VoicePool, pooled: PooledUtterance, group: Group, target: Speaker
-    ) -> AnswerResult:
-        profiles = self._current_profiles()
-        candidates = group.utterances if len(group.utterances) >= GROUP_SIZE else [pooled]
-        joining = [
-            item
-            for item in candidates
-            if item is pooled
-            or (
-                (profiles.score(target.id, item.voiceprint) or 0.0) >= self._model.join_threshold
-                and (item.answer is None or item.answer.name.casefold() == target.name.casefold())
+            return AnswerResult(
+                Outcome.NEW_SPEAKER, named.speaker, named.speaker.name, named.utterance_ids
             )
-        ]
-        moved = self._move(pool, target, joining)
-        return AnswerResult(Outcome.ADDED, target, target.name, moved)
+        return AnswerResult(Outcome.SAVED, None, given, [])
 
     def _name_group(self, pool: VoicePool, group: Group) -> _NamedGroup | None:
         if len(group.utterances) < GROUP_SIZE:

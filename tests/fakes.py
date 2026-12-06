@@ -189,7 +189,6 @@ SPEAKER_MODEL = SpeakerModel(
     name="fake",
     url="https://example.com/fake.onnx",
     match_threshold=0.5,
-    join_threshold=0.3,
     cluster_threshold=0.5,
     learn_threshold=0.9,
 )

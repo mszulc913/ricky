@@ -218,7 +218,11 @@ class VoiceStore:
     def return_to_pool(self, key: str) -> None:
         connection = self._open()
         with connection:
+            connection.execute("DELETE FROM voiceprints WHERE key = ?", (key,))
             connection.execute("UPDATE utterances SET pooled = 1 WHERE key = ?", (key,))
+            connection.execute(
+                "DELETE FROM speakers WHERE id NOT IN (SELECT speaker_id FROM voiceprints)"
+            )
 
     def move(self, speaker: Speaker, utterances: Sequence[PooledUtterance]) -> None:
         connection = self._open()
