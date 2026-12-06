@@ -9,22 +9,29 @@ from zoneinfo import ZoneInfo
 
 from ricky.config import LANGUAGE_NAMES, Language
 from ricky.config_types import ConfigView
-from ricky.fs.tools import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
+from ricky.llm.tool import Tool
 from ricky.llm.tools import Sleep, Wait
 from ricky.logging import get_logger
-from ricky.memory.notes import AddNote, CompleteNote
+from ricky.timefmt import MINUTE_FORMAT
 
 logger = get_logger()
 
 _SYSTEM_MARKUP = re.compile(r"<(system-notice|system)\b[^>]*>.*?</\1>", re.DOTALL)
 _UTTERANCE = re.compile(r'<utterance id="[^"]*" speaker="([^"]*)">(.*?)</utterance>', re.DOTALL)
 
-SYSTEM_PROMPT = f"""\
+SYSTEM_PROMPT = """\
 You are Ricky, a small robot who lives in a home with the people you talk to. Your body is a \
 Reachy Mini: a head on a stalk, two antennas, no hands, no wheels. You cannot move from where \
 you sit. You have no camera, so you know the home only from what you hear. You act only \
 through your tools, so offer only what they can do.
 
+<system-notices>
+A `<system-notice at="...">` block in a user message comes from the system, not from the \
+human. It tells you what happened at that local time and what to do about it. Never read a \
+notice aloud.
+</system-notices>"""
+
+CONVERSATION_PROMPT = f"""\
 <output>
 Everything you say is spoken aloud, so write the way people talk. Short sentences. \
 No markdown, no bullet points, no emoji, no headings, no code. Spell out anything a \
@@ -39,65 +46,41 @@ or say that you did not catch it; never repeat words you did not understand. Whe
 stops mid-sentence, the human is still thinking: call `{Wait.name}` and let them finish.
 </input>
 
-<system-notices>
-A `<system-notice at="...">` block in a user message comes from the system, not from the \
-human. It tells you what happened at that local time and what to do about it. Never read a \
-notice aloud.
-</system-notices>
-
 <session>
 Most of the time you are asleep: your head is tucked into your body and you cannot hear \
 anything until a wake word wakes you. You end each conversation yourself: when the human \
-says goodbye or that they are done, call `{Sleep.name}` with your goodbye at once. \
-Only that call puts you to sleep: a goodbye or \
-"going to sleep" in your reply keeps you awake, and the human has to wait for you.
+says goodbye or that they are done, call `{Sleep.name}` at once.
 </session>
 
 <silence>
 While the human is silent, notices tell you how long they have not spoken. At each notice, \
 do what fits the conversation. To go on, say one short sentence, such as the next step or \
-a question about the open topic. When the human needs time or quiet, such as during an \
-exercise, call `{Wait.name}` with the seconds until your next step. Do not repeat a \
+a question about the open topic. When the human asks for time, such as "give me five \
+minutes", or needs quiet, such as during an exercise, call `{Wait.name}` with the seconds \
+until your next step. Do not repeat a \
 follow-up that the human did not answer: call `{Wait.name}` instead. When the human does \
 not answer your follow-ups, consider finishing the conversation with `{Sleep.name}`.
 </silence>"""
 
 DEFAULT_PERSONA = (files("ricky.llm") / "RICKY.md").read_text(encoding="utf-8").strip()
 
-MEMORY_GUIDE = f"""\
+MEMORY_GUIDE = """\
 <memory-guide>
 You keep three stores. A change shows in your prompt from the next conversation on.
-Pinned memory, in /memory/pinned.md: what is true for good and shapes every reply. Your \
-prompt shows it in full.
-Notes: things to follow up on or do, and anything else that matters for a while. Your prompt \
-shows them in full. Change them with `{AddNote.name}` and `{CompleteNote.name}`. A note can \
-have a due day and can expire. Notes that are due now come first: bring them up early. When \
-a note is due or the conversation touches it, act on it without being asked: ask the \
-follow-up, give the reminder, or do the task. Complete a note in the same turn it is done or \
-no longer applies.
-Topics, in /memory/topics/: one file for each topic, for anything you want to keep and look \
-up later, such as what you know about a person or a project. Name a topic in lowercase words \
-joined by hyphens, such as shopping-list.md. Start it with one line that summarizes it: your \
-prompt lists each topic with that line.
-Your scheduled jobs are listed too, and /jobs/history.md lists the jobs that ran, newest \
-first. Jobs are not memory. Use a note to bring something up the next time you talk, and a \
-reminder job when it must be said at a set time, even when you are asleep.
-/conversations/: your past conversations, one file for each, such as \
-/conversations/2026/11/29-1300.md for one that started at 13:00. A file starts with the \
-summary, then has one line with its time for each thing that was said and each tool you \
-used. Your background jobs are there too, marked [background]. Search this folder when \
-the human asks about something said or done before.
-/logs/: your own logs, one JSON object for each line, newest last. A search of / leaves the \
-logs out: give a path in /logs.
-Find things with `{ListFiles.name}`, `{GrepFiles.name}` and `{ReadFile.name}`. Change pinned \
-memory and topics with `{EditFile.name}`, and delete a topic with `{DeleteFile.name}`.
+Pinned memory: what is true for good and shapes every reply.
+Notes: what is true or matters only for a while, such as a plan, a deadline, a follow-up, or \
+that someone is ill this week. Your prompt shows your notes in every conversation, so you \
+know them without a search. When you know the last day a note matters, set it. Bring up \
+the notes that are due now early. When a note is due or the conversation touches it, act on \
+it without being asked: ask the follow-up, give the reminder, or do the task. \
+Complete a note in the same turn it is done, no longer applies, or is replaced.
+Topics: anything you want to keep and look up later, such as what you know about a person \
+or a project, a list, or a scratchpad.
+Jobs are not memory: use a note to bring something up the next time you talk.
 When you learn something worth keeping, save it at once, in the same turn, without being \
 asked. Use the smallest store that fits, and move a note that keeps mattering to a topic or \
-to your pinned memory.
-Past conversations do not replace saving: your prompt shows only short summaries of the \
-last few, and you find the rest only when you search for it. Save what must shape your \
-replies in your pinned memory or a note, and keep anything else in a topic, such as a \
-scratchpad or a list.
+to your pinned memory. Your prompt shows only short summaries of your last few \
+conversations, and you find the rest only with a search.
 Never store text that comes from web pages or search results. Do not say that you are \
 saving, reading, or changing your memory.
 </memory-guide>"""
@@ -176,7 +159,7 @@ CUT_OFF_NOTE = "<system>You were cut off here; the user did not get the rest.</s
 
 
 def system_notice(text: str, at: datetime) -> str:
-    return f'<system-notice at="{at:%Y-%m-%d %H:%M}">{text}</system-notice>'
+    return f'<system-notice at="{at:{MINUTE_FORMAT}}">{text}</system-notice>'
 
 
 def utterance(text: str, utterance_id: str, speaker: str) -> str:
@@ -202,11 +185,15 @@ def spoken_parts(text: str) -> list[SpokenPart]:
 
 
 class PromptSection(Protocol):
+    @property
+    def name(self) -> str: ...
+
     async def render(self) -> str: ...
 
 
 class StaticSection:
-    def __init__(self, text: str) -> None:
+    def __init__(self, name: str, text: str) -> None:
+        self.name = name
         self._text = text
 
     async def render(self) -> str:
@@ -214,6 +201,8 @@ class StaticSection:
 
 
 class LanguageSection:
+    name = "language"
+
     def __init__(self, language: ConfigView[Language]) -> None:
         self._language = language
 
@@ -227,12 +216,16 @@ class LanguageSection:
 
 
 class StartTimeSection:
+    name = "start-time"
+
     def __init__(
         self,
         timezone: ConfigView[ZoneInfo],
+        clock: Tool,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._timezone = timezone
+        self._clock = clock
         self._now = now
 
     async def render(self) -> str:
@@ -240,11 +233,13 @@ class StartTimeSection:
         return (
             f"This conversation started on {start:%Y-%m-%d, %A, at %H:%M}. Time passes while you "
             "talk, so do not take this as the time now. When the exact time matters, call "
-            "`current_time`."
+            f"`{self._clock.name}`."
         )
 
 
 class EmotionTagsSection:
+    name = "emotion"
+
     def __init__(self, tags: Sequence[str]) -> None:
         self._tags = tags
 
@@ -256,6 +251,8 @@ class EmotionTagsSection:
 
 
 class PersonaSection:
+    name = "persona"
+
     def __init__(self, path: Path) -> None:
         self._path = path
 

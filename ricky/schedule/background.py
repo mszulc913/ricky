@@ -18,6 +18,7 @@ from ricky.logging import get_logger
 from ricky.schedule.history import JobHistory, RunKind
 from ricky.schedule.jobs import DueJob
 from ricky.tasks import BackgroundTasks
+from ricky.timefmt import MINUTE_FORMAT
 
 logger = get_logger()
 
@@ -56,7 +57,7 @@ class BackgroundJobRunner:
     async def run(self, due_job: DueJob) -> None:
         job = due_job.job
         context = self._new_context()
-        text = f"Background job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: {job.text}"
+        text = f"Background job {job.id} was due at {due_job.due:{MINUTE_FORMAT}}: {job.text}"
         notice = system_notice(
             f"{text}\n{BACKGROUND_JOB_RULES}", self._now().astimezone(self._timezone.read())
         )

@@ -7,14 +7,13 @@ from zoneinfo import ZoneInfo
 from ricky.config_types import ConfigView
 from ricky.cron import next_fire
 from ricky.failures import Failures, SystemJobFailed
-from ricky.fs.tools import GrepFiles
 from ricky.logging import get_logger
 from ricky.schedule.history import JobHistory, JobRun, RunKind, latest_run
+from ricky.timefmt import MINUTE_FORMAT
 
 logger = get_logger()
 
 _MAX_SLEEP_SECONDS = 60.0
-_TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
 class SystemJob(Protocol):
@@ -35,6 +34,8 @@ def next_run(job: SystemJob, last: JobRun | None, timezone: ZoneInfo) -> datetim
 
 
 class SystemScheduler:
+    name = "system-jobs"
+
     def __init__(
         self,
         jobs: Sequence[SystemJob],
@@ -71,10 +72,7 @@ class SystemScheduler:
         timezone = self._timezone.read()
         lines = [
             "<system-jobs>",
-            (
-                "These jobs run on their own. You cannot change or cancel them. When one failed, "
-                f"find out why with `{GrepFiles.name}` in /logs/."
-            ),
+            "These jobs run on their own. You cannot change or cancel them.",
             *(_entry(job, self._last_run(job), timezone) for job in self._jobs),
             "</system-jobs>",
         ]
@@ -103,7 +101,7 @@ def _entry(job: SystemJob, last: JobRun | None, timezone: ZoneInfo) -> str:
         return f'[{job.name}] cron "{job.schedule}", runs now: {job.description}'
     upcoming = next_fire(job.schedule, last.started, timezone)
     return (
-        f'[{job.name}] cron "{job.schedule}", next {upcoming:{_TIME_FORMAT}}, '
-        f"last {last.started.astimezone(timezone):{_TIME_FORMAT}} {last.status}: "
+        f'[{job.name}] cron "{job.schedule}", next {upcoming:{MINUTE_FORMAT}}, '
+        f"last {last.started.astimezone(timezone):{MINUTE_FORMAT}} {last.status}: "
         f"{job.description}"
     )

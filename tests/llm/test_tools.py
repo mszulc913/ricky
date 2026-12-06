@@ -209,6 +209,24 @@ def test_current_time_follows_an_edited_timezone() -> None:
     assert result in expected
 
 
+def test_settings_takes_any_json_value_without_a_schema_reference() -> None:
+    tool = Settings(build_config_store())
+
+    parameters = tool.parameters
+
+    assert parameters == {
+        "type": "object",
+        "properties": {
+            "key": {
+                "anyOf": [{"type": "string"}, {"type": "null"}],
+                "default": None,
+                "description": "The setting to change. Leave it out to list the settings.",
+            },
+            "value": {"default": None, "description": "The new value of key."},
+        },
+    }
+
+
 def test_settings_without_a_key_lists_every_visible_setting_and_no_secret() -> None:
     tool = Settings(build_config_store(timezone="Europe/Warsaw"))
     options = config_options()

@@ -25,7 +25,7 @@ from ricky.schedule import (
 )
 from ricky.tasks import BackgroundTasks
 from ricky.tracing import InputKind
-from tests.fakes import FakeCompletion
+from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import TIMEZONE, llm_config, until
 
 NOW = datetime(2026, 11, 4, 6, 30, tzinfo=UTC)
@@ -55,7 +55,11 @@ def build_runner(
 ) -> BackgroundJobRunner:
     return BackgroundJobRunner(
         completion,
-        new_context=lambda: AgentContext([StaticSection("You are Ricky.")], temp=TempMount()),
+        new_context=lambda: AgentContext(
+            [StaticSection("system", "You are Ricky.")],
+            temp=TempMount(),
+            failures=FakeFailures(),
+        ),
         llm=llm_config(),
         timezone=TIMEZONE,
         inbox=inbox,
@@ -94,7 +98,7 @@ async def test_due_jobs_reach_the_conversation_by_their_kind(tmp_path: Path) -> 
         job="1",
         kind=RunKind.REMINDER,
         text="Wake the human up.",
-        status=RunStatus.OK,
+        status=RunStatus.DELIVERED,
         started=clock.now,
         finished=clock.now,
     )

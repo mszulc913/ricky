@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
 
+from ricky.failures import Failures, PromptSectionFailed
 from ricky.fs import TempMount
 from ricky.fs.tools import spill
 from ricky.llm.completion import CompletionStream
@@ -17,7 +18,10 @@ from ricky.llm.storage import (
 )
 from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
+from ricky.logging import get_logger
 from ricky.tracing import current_trace_id
+
+logger = get_logger()
 
 _NAME_LENGTH = 100
 _INTERRUPTED_TOOL_RESULT = "Interrupted."
@@ -43,6 +47,7 @@ class AgentContext:
         tools: Sequence[Tool] = (),
         *,
         temp: TempMount,
+        failures: Failures,
         listeners: Sequence[SessionListener] = (),
         storage: SessionStore | None = None,
         background: bool = False,
@@ -52,6 +57,7 @@ class AgentContext:
         self._store = storage
         self._background = background
         self._temp = temp
+        self._failures = failures
         self._listeners = tuple(listeners)
         self._session: _Session | None = None
 
@@ -69,7 +75,7 @@ class AgentContext:
     async def open_session(self) -> None:
         if self._session is not None:
             return
-        prompt = await _compose_prompt(self._sections)
+        prompt = await _compose_prompt(self._sections, self._failures)
         head: list[SessionEntry] = []
         if prompt:
             system = Message(role="system", content=[Text(content=prompt)])
@@ -244,6 +250,15 @@ def _shortened(name: str) -> str:
     return name if len(name) <= _NAME_LENGTH else f"{name[:_NAME_LENGTH]}..."
 
 
-async def _compose_prompt(sections: Sequence[PromptSection]) -> str:
-    rendered = [await section.render() for section in sections]
+async def _compose_prompt(sections: Sequence[PromptSection], failures: Failures) -> str:
+    rendered = [await _render(section, failures) for section in sections]
     return "\n\n".join(part for part in rendered if part)
+
+
+async def _render(section: PromptSection, failures: Failures) -> str:
+    try:
+        return await section.render()
+    except Exception as e:
+        logger.exception("prompt section failed", section=section.name)
+        failures.report(PromptSectionFailed(section=section.name, reason=str(e)))
+        return f"<{section.name}>\nThis could not be read.\n</{section.name}>"

@@ -28,8 +28,10 @@ from ricky.config import (
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
 from ricky.llm.completion import Request
+from ricky.llm.conversations import ConversationsMount
 from ricky.llm.prompt import (
     BACKGROUND_JOB_RULES,
+    CONVERSATION_PROMPT,
     DEFAULT_PERSONA,
     HISTORY_PREAMBLE,
     MEMORY_GUIDE,
@@ -41,9 +43,10 @@ from ricky.llm.prompt import (
 )
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
-from ricky.memory.memory import Memory
+from ricky.log_reader import LogsMount
+from ricky.memory.memory import Memory, PinnedMemoryMount
 from ricky.memory.notes import Note, Notes, NotesFile
-from ricky.memory.topics import Topics
+from ricky.memory.topics import Topics, TopicsMount
 from ricky.paths import job_history_path, log_path
 from ricky.plugins import weather
 from ricky.plugins.web.fetch import Page
@@ -83,6 +86,15 @@ RUN_TIMEOUT = 0.2
 RECIPIENT = str(x25519.Identity.generate().to_public())
 SPEECH_FRAMES = 5
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+FILES_SECTION = (
+    "<files>\n"
+    f"/memory/pinned.md: {PinnedMemoryMount.description}\n"
+    f"/memory/topics: {TopicsMount.description}\n"
+    "/jobs/history.md: The jobs that ran, newest first.\n"
+    f"/conversations: {ConversationsMount.description}\n"
+    f"/logs: {LogsMount.description} A search of / leaves it out: give a path in /logs.\n"
+    "</files>"
+)
 LANGUAGE_SECTION = (
     "<language>\n"
     "Respond in English. When you change the `language` setting, respond in the new "
@@ -115,8 +127,8 @@ async def system_message(clock: str = "13:00") -> Message:
         role="system",
         content=[
             Text(
-                content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                f"{MEMORY_GUIDE}\n\n"
+                content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n"
                 f"{await memory_sections()}\n\n{start_time_line(clock)}"
             )
         ],
@@ -436,9 +448,9 @@ async def test_with_an_encoder_the_model_hears_who_speaks_and_gets_the_speaker_t
             role="system",
             content=[
                 Text(
-                    content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                    f"{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n{speakers}\n\n"
-                    f"{start_time_line('13:00')}"
+                    content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{speakers}\n\n"
+                    f"{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n{MEMORY_GUIDE}\n\n"
+                    f"{FILES_SECTION}\n\n{await memory_sections()}\n\n{start_time_line('13:00')}"
                 )
             ],
         ),
@@ -512,9 +524,9 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
-                        f"{emotion}\n\n{DEFAULT_PERSONA}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
+                        content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{emotion}\n\n"
+                        f"{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -582,9 +594,9 @@ async def test_the_persona_the_memory_the_notes_and_the_topics_follow_the_system
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
+                        content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n"
                         "Be warm and a little dry.\n\n"
-                        f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
+                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -615,8 +627,8 @@ async def test_a_language_change_reaches_the_system_prompt_of_the_next_conversat
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{polish}\n\n{DEFAULT_PERSONA}\n\n"
-                        f"{MEMORY_GUIDE}\n\n{sections}\n\n{start_time_line()}"
+                        content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{polish}\n\n{DEFAULT_PERSONA}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{sections}\n\n{start_time_line()}"
                     )
                 ],
             ),
@@ -652,8 +664,8 @@ async def test_the_start_time_follows_the_history(tmp_path: Path) -> None:
                 role="system",
                 content=[
                     Text(
-                        content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                        f"{MEMORY_GUIDE}\n\n"
+                        content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                        f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n"
                         f"{sections}\n\n{expected_history}\n\n{start_time_line()}"
                     )
                 ],
@@ -1208,6 +1220,8 @@ async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: 
             ],
         ),
     )
+    assert request.messages[0].text.startswith(f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n")
+    assert CONVERSATION_PROMPT not in request.messages[0].text
     assert "sleep" not in [tool.name for tool in request.tools]
     assert {tool.name for tool in request.tools} >= {"current_time", "weather"}
     assert session.metadata.background
@@ -1278,11 +1292,10 @@ async def test_the_system_prompt_lists_the_backup_after_the_scheduled_jobs(
         role="system",
         content=[
             Text(
-                content=f"{SYSTEM_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
-                f"{MEMORY_GUIDE}\n\n{await memory_sections()}\n\n"
+                content=f"{SYSTEM_PROMPT}\n\n{CONVERSATION_PROMPT}\n\n{LANGUAGE_SECTION}\n\n{DEFAULT_PERSONA}\n\n"
+                f"{MEMORY_GUIDE}\n\n{FILES_SECTION}\n\n{await memory_sections()}\n\n"
                 "<system-jobs>\n"
-                "These jobs run on their own. You cannot change or cancel them. When one "
-                "failed, find out why with `grep_files` in /logs/.\n"
+                "These jobs run on their own. You cannot change or cancel them.\n"
                 '[backup] cron "0 12 * * *", next 2026-11-04 12:00, last 2026-11-03 13:00 ok: '
                 "an encrypted backup of your conversations, memory and settings to "
                 f"{nas}. Its time is the backup.schedule setting.\n"

@@ -19,6 +19,7 @@ from ricky.fs.mount import (
     first_line,
     refuse_on,
 )
+from ricky.fs.section import FilesSection
 from ricky.fs.temp import TMP, TempMount
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "FileHits",
     "FileSystem",
     "FileView",
+    "FilesSection",
     "FsError",
     "Hit",
     "InvalidPatternError",

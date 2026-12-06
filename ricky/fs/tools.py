@@ -10,10 +10,10 @@ from ricky.fs.filesystem import Entry, FileHits, FileSystem, Hit, InvalidPattern
 from ricky.fs.mount import FsError, PathIsADirectoryError, PathIsAFileError, PathNotFoundError
 from ricky.fs.temp import TMP, TempMount
 from ricky.llm.tool import MAX_RESULT_CHARACTERS, Tool, ToolArgs, ToolResult
+from ricky.timefmt import MINUTE_FORMAT
 
 _FOOTER_ROOM = 200
 _HIT_MARGIN = 100
-_TIME_FORMAT = "%Y-%m-%d %H:%M"
 _COLUMN_GAP = "  "
 
 
@@ -45,11 +45,7 @@ class ListFiles(Tool[ListFilesArgs]):
 
     @property
     def description(self) -> str:
-        return (
-            "List a directory, newest first, like ls -l. Each row shows the size (lines in a "
-            "file, files in a directory), the last change, the name and the file's first line. "
-            "A directory name ends with /."
-        )
+        return "List a directory, newest first, like ls -l, with the first line of each file."
 
     async def _run(self, args: ListFilesArgs) -> ToolResult:
         try:
@@ -99,8 +95,8 @@ class ReadFile(Tool[ReadFileArgs]):
     @property
     def description(self) -> str:
         return (
-            "Read a file. Each line starts with its number and a tab; leave both out when you "
-            f"copy text into {EditFile.name}."
+            "Read a file. Each line starts with its number and a tab. Do not copy them into "
+            f"{EditFile.name}."
         )
 
     async def _run(self, args: ReadFileArgs) -> ToolResult:
@@ -394,7 +390,7 @@ def _joined(cells: Iterable[str]) -> str:
 
 
 def _time(modified: datetime | None, timezone: ZoneInfo) -> str:
-    return "" if modified is None else f"{modified.astimezone(timezone):{_TIME_FORMAT}}"
+    return "" if modified is None else f"{modified.astimezone(timezone):{MINUTE_FORMAT}}"
 
 
 def _fitting(rows: Sequence[str], budget: int) -> int:

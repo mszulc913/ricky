@@ -13,15 +13,12 @@ from ricky.config_types import ConfigView
 from ricky.cron import CronExpression, is_cron, next_fire
 from ricky.files import READ_ERRORS, write_atomic
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
-from ricky.logging import get_logger
-
-logger = get_logger()
+from ricky.timefmt import MINUTE_FORMAT
 
 JOBS = "jobs"
 
 _MAX_LENGTH = 500
 _MAX_JOBS = 10
-_TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
 class JobRefusedError(Exception): ...
@@ -70,6 +67,8 @@ class JobsFile(BaseModel):
 
 
 class Jobs:
+    name = "scheduled-jobs"
+
     def __init__(
         self,
         root: Path,
@@ -156,16 +155,7 @@ class Jobs:
         return min((fire for fire in fires if fire is not None), default=None)
 
     async def render(self) -> str:
-        try:
-            jobs = self.jobs()
-        except READ_ERRORS as e:
-            logger.warning("could not read jobs", path=str(self._path), error=str(e))
-            return (
-                "<scheduled-jobs>\n"
-                f"Your scheduled jobs could not be read: {e}. "
-                f"{ScheduleJob.name} and {CancelJob.name} fail until the file is fixed.\n"
-                "</scheduled-jobs>"
-            )
+        jobs = self.jobs()
         timezone = self._timezone.read()
         lines = [
             "<scheduled-jobs>",
@@ -244,7 +234,7 @@ class CancelJob(Tool[CancelJobArgs]):
 
 def _entry(job: Job, timezone: ZoneInfo) -> str:
     fire = job.next_fire(timezone)
-    when = "" if fire is None else f"{fire.astimezone(timezone):{_TIME_FORMAT}}"
+    when = "" if fire is None else f"{fire.astimezone(timezone):{MINUTE_FORMAT}}"
     if job.cron is not None:
         when = f'cron "{job.cron}", next {when}'
     return f"[{job.id}] {job.kind}, {when}: {job.text}"

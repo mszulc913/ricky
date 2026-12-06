@@ -9,6 +9,7 @@ from ricky.logging import get_logger
 from ricky.schedule.background import BackgroundJobRunner
 from ricky.schedule.history import JobHistory, RunKind
 from ricky.schedule.jobs import DueJob, JobKind, Jobs
+from ricky.timefmt import MINUTE_FORMAT
 
 logger = get_logger()
 
@@ -54,10 +55,10 @@ class Scheduler:
         logger.info("scheduled job due", job_id=job.id, kind=job.kind)
         match job.kind:
             case JobKind.REMINDER:
-                with self._history.record(str(job.id), RunKind.REMINDER, job.text):
-                    self._notify(
-                        f"Reminder job {job.id} was due at {due_job.due:%Y-%m-%d %H:%M}: "
-                        f"{job.text}\n{REMINDER_RULES}"
-                    )
+                self._notify(
+                    f"Reminder job {job.id} was due at {due_job.due:{MINUTE_FORMAT}}: "
+                    f"{job.text}\n{REMINDER_RULES}"
+                )
+                self._history.record_delivery(str(job.id), RunKind.REMINDER, job.text)
             case JobKind.BACKGROUND:
                 self._background.spawn(due_job)

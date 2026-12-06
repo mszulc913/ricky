@@ -11,6 +11,8 @@ _DATE_FORMAT = "%Y-%m-%d %H:%M %A"
 
 
 class SessionHistory:
+    name = "history"
+
     def __init__(self, store: SessionStore, timezone: ConfigView[ZoneInfo]) -> None:
         self._store = store
         self._timezone = timezone

@@ -5,7 +5,7 @@ from functools import cache
 from typing import Annotated
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, JsonValue
+from pydantic import Field, JsonValue, WithJsonSchema
 
 from ricky.config import ConfigError, ConfigOption, ConfigStore, config_options
 from ricky.config_types import ConfigView
@@ -51,8 +51,10 @@ class Sleep(Tool[SleepArgs]):
     @property
     def description(self) -> str:
         return (
-            "Say goodbye and go back to sleep, which ends the conversation. "
-            "Put your goodbye in `goodbye`, not in your reply, so that it is said once."
+            "Say goodbye and go back to sleep, which ends the conversation. Only this call puts "
+            'you to sleep: a goodbye or "going to sleep" in your reply keeps you awake, and the '
+            "human has to wait for you. Put your goodbye in `goodbye`, not in your reply, so that "
+            "it is said once."
         )
 
     async def _run(self, args: SleepArgs) -> ToolResult:
@@ -65,9 +67,8 @@ class WaitArgs(ToolArgs):
         ge=1,
         le=1800,
         description=(
-            "Seconds to stay quiet, counted from this call, when the human asks for time, such "
-            'as "give me five minutes", or when you pace an exercise. Leave it out to get the '
-            "next silence notice at the usual time."
+            "Seconds to stay quiet, counted from this call. Leave it out to get the next silence "
+            "notice at the usual time."
         ),
     )
 
@@ -114,7 +115,9 @@ class SettingsArgs(ToolArgs):
     key: str | None = Field(
         default=None, description="The setting to change. Leave it out to list the settings."
     )
-    value: JsonValue = Field(default=None, description="The new value of key.")
+    value: Annotated[JsonValue, WithJsonSchema({})] = Field(
+        default=None, description="The new value of key."
+    )
 
 
 class Settings(Tool[SettingsArgs]):

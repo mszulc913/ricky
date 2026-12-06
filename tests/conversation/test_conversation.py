@@ -197,6 +197,8 @@ class DrainedRenderer(Renderer):
 
 # Holds the prompt build, the await a turn makes before it takes its inputs.
 class SlowPromptSection:
+    name = "slow"
+
     def __init__(self) -> None:
         self.rendering = asyncio.Event()
         self.release = asyncio.Event()
@@ -207,15 +209,18 @@ class SlowPromptSection:
         return "You are Ricky."
 
 
-class FailingOnceSection:
+# A prompt section cannot fail open_session, so the test overrides the context.
+class FailingOnceContext(AgentContext):
     def __init__(self) -> None:
+        super().__init__(sections=(), temp=TempMount(), failures=FakeFailures())
         self.failed = False
 
-    async def render(self) -> str:
+    @override
+    async def open_session(self) -> None:
         if not self.failed:
             self.failed = True
             raise OSError("disk unavailable")
-        return "You are Ricky."
+        await super().open_session()
 
 
 class FailingStore(JsonlSessionStore):
@@ -229,7 +234,7 @@ class FailingStore(JsonlSessionStore):
 # Holds the worker inside close_session, the only await a closing session makes.
 class SlowClosingContext(AgentContext):
     def __init__(self) -> None:
-        super().__init__(sections=(), temp=TempMount())
+        super().__init__(sections=(), temp=TempMount(), failures=FakeFailures())
         self.closing = asyncio.Event()
         self.release = asyncio.Event()
 
@@ -242,7 +247,7 @@ class SlowClosingContext(AgentContext):
 
 class FailingClosingContext(AgentContext):
     def __init__(self) -> None:
-        super().__init__(sections=(), temp=TempMount())
+        super().__init__(sections=(), temp=TempMount(), failures=FakeFailures())
 
     @override
     async def close_session(self) -> ClosedSession | None:
@@ -273,7 +278,7 @@ def build(
     speakers: Speakers | None = None,
 ) -> Harness:
     if context is None:
-        context = AgentContext(sections=(), temp=TempMount())
+        context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     agent = FakeAgent(turns)
     renderer = FakeRenderer(blockers, stop_after=stop_after)
     motion = FakeMotionDevice()
@@ -495,7 +500,7 @@ async def test_the_inputs_of_an_interrupted_turn_stay_in_the_history() -> None:
 async def test_an_interrupt_during_the_prompt_build_leaves_the_inputs_for_the_next_turn() -> None:
     section = SlowPromptSection()
     harness = build(
-        context=AgentContext(sections=[section], temp=TempMount()),
+        context=AgentContext(sections=[section], temp=TempMount(), failures=FakeFailures()),
         tick_interval=10 * TIMEOUT,
     )
 
@@ -519,7 +524,14 @@ async def test_a_sleep_during_the_prompt_build_drops_the_inputs_and_stores_nothi
 ) -> None:
     store = JsonlSessionStore(tmp_path)
     section = SlowPromptSection()
-    harness = build(context=AgentContext(sections=[section], temp=TempMount(), storage=store))
+    harness = build(
+        context=AgentContext(
+            sections=[section],
+            temp=TempMount(),
+            failures=FakeFailures(),
+            storage=store,
+        )
+    )
 
     harness.conversation.submit("turn off")
     await section.rendering.wait()
@@ -538,7 +550,7 @@ async def test_a_sleep_during_the_prompt_build_drops_the_inputs_and_stores_nothi
 
 async def test_a_prompt_that_fails_to_build_is_reported_and_its_inputs_wait() -> None:
     harness = build(
-        context=AgentContext(sections=[FailingOnceSection()], temp=TempMount()),
+        context=FailingOnceContext(),
         tick_interval=10 * TIMEOUT,
     )
 
@@ -560,7 +572,12 @@ async def test_a_prompt_that_fails_to_build_is_reported_and_its_inputs_wait() ->
 async def test_a_turn_that_fails_to_save_is_reported_and_kept_for_the_session(
     tmp_path: Path,
 ) -> None:
-    context = AgentContext(sections=(), temp=TempMount(), storage=FailingStore(tmp_path))
+    context = AgentContext(
+        sections=(),
+        temp=TempMount(),
+        failures=FakeFailures(),
+        storage=FailingStore(tmp_path),
+    )
     harness = build(context=context, tick_interval=10 * TIMEOUT)
 
     with capture_logs() as logs:
@@ -899,7 +916,7 @@ async def test_closing_mid_turn_saves_the_turn_before_the_session_closes(
     close: Callable[[Conversation], Awaitable[None]], tmp_path: Path
 ) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     completion = FakeCompletion([[TextDelta(content="Let me check"), TextDelta(content=".")]])
     renderer = StallingRenderer(delivered=len("Let me ch"))
     summarizer = RecordingSummarizer()
@@ -966,7 +983,7 @@ async def test_ended_session_turn_closes_session() -> None:
 
 async def test_a_session_ended_by_the_agent_is_summarized(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     harness = build(turns=[[EndSession()]], context=context)
 
     harness.conversation.submit("go to sleep")
@@ -981,7 +998,7 @@ async def test_a_session_ended_by_the_agent_is_summarized(tmp_path: Path) -> Non
 
 async def test_a_session_closed_by_silence_is_summarized(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     harness = build(context=context)
 
     harness.conversation.wake()
@@ -1009,6 +1026,7 @@ async def test_a_wake_without_messages_is_not_summarized(tmp_path: Path) -> None
     context = AgentContext(
         sections=(),
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=JsonlSessionStore(tmp_path),
     )
     harness = build(context=context)
@@ -1023,7 +1041,7 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
     tmp_path: Path,
 ) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     completion = FakeCompletion([[TextDelta(content="Let me check"), TextDelta(content=".")]])
     summarizer = RecordingSummarizer()
     conversation = Conversation(
@@ -1082,7 +1100,7 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
 async def test_an_interrupted_turn_keeps_what_the_user_heard(
     delivered: int, kept: tuple[Message, ...]
 ) -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     completion = FakeCompletion(
         [
             [TextDelta(content="Sounds good to me"), TextDelta(content=".")],
@@ -1118,7 +1136,7 @@ async def test_an_interrupted_turn_keeps_what_the_user_heard(
 
 
 async def test_an_interrupted_answer_still_being_spoken_keeps_what_the_user_heard() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     completion = FakeCompletion([[TextDelta(content="Sounds good")], [TextDelta(content="Ok")]])
     renderer = DrainedRenderer(delivered=len("Sounds"))
     conversation = Conversation(
@@ -1425,7 +1443,7 @@ async def test_a_failed_turn_is_traced_as_an_error(
 async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
     otel: RecordedTelemetry,
 ) -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
     agent = Agent(completion, (), llm_config(max_iterations=1))
     renderer = StallingRenderer(delivered=len("hi"))
@@ -1460,7 +1478,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
 
 async def test_a_turn_reports_the_session(otel: RecordedTelemetry, tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     harness = build([[TextDelta(content="hi")]], context=context)
 
     harness.conversation.wake()

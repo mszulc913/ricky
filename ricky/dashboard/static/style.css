@@ -2608,7 +2608,8 @@ a.chip {
   text-transform: uppercase;
 }
 
-.run-status.ok {
+.run-status.ok,
+.run-status.delivered {
   color: var(--green);
 }
 

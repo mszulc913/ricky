@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from opentelemetry import trace
 
+from ricky.failures import PromptSectionFailed
 from ricky.fs import TempMount
 from ricky.llm.completion import CompletionStream, Request
 from ricky.llm.context import AgentContext, ClosedSession, Draft
@@ -20,7 +21,8 @@ from ricky.llm.prompt import (
     StaticSection,
 )
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
-from ricky.llm.tools import Sleep
+from ricky.llm.tool import FunctionTool
+from ricky.llm.tools import Sleep, current_time_tool
 from ricky.llm.types import (
     Event,
     IncomingMessage,
@@ -33,7 +35,7 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
-from tests.fakes import FakeCompletion
+from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import build_config_store
 
 USAGE = Usage(
@@ -69,8 +71,9 @@ where the feeling changes, and never more than one per sentence.
 def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
     persona_path.write_text(persona, encoding="utf-8")
     return AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)],
+        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
 
 
@@ -138,6 +141,8 @@ class FailingOnceStore(JsonlSessionStore):
 
 
 class FailingOnceSection:
+    name = "notes"
+
     def __init__(self) -> None:
         self.failed = False
 
@@ -145,7 +150,7 @@ class FailingOnceSection:
         if not self.failed:
             self.failed = True
             raise OSError("disk unavailable")
-        return SYSTEM_PROMPT
+        return "<notes>\n</notes>"
 
 
 async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> None:
@@ -164,10 +169,11 @@ async def test_the_persona_is_appended_to_the_system_prompt(tmp_path: Path) -> N
 async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
     context = AgentContext(
         sections=[
-            StaticSection(SYSTEM_PROMPT),
+            StaticSection("system", SYSTEM_PROMPT),
             EmotionTagsSection(("[emotion=calm]", "[emotion=happy]")),
         ],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
 
     await context.open_session()
@@ -179,8 +185,9 @@ async def test_emotion_tags_are_appended_to_the_system_prompt() -> None:
 
 async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), EmotionTagsSection(())],
+        sections=[StaticSection("system", SYSTEM_PROMPT), EmotionTagsSection(())],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
 
     await context.open_session()
@@ -190,8 +197,9 @@ async def test_no_emotion_tags_leave_the_system_prompt_alone() -> None:
 
 async def test_a_missing_persona_file_gives_the_default_persona(tmp_path: Path) -> None:
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(tmp_path / "RICKY.md")],
+        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(tmp_path / "RICKY.md")],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
 
     await context.open_session()
@@ -213,8 +221,9 @@ async def test_a_persona_path_that_is_a_directory_gives_the_default_persona(
     persona_path = tmp_path / "RICKY.md"
     persona_path.mkdir()
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)],
+        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
 
     await context.open_session()
@@ -226,8 +235,9 @@ async def test_a_persona_that_is_not_utf8_gives_the_default_persona(tmp_path: Pa
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_bytes(b"\xff")
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT), PersonaSection(persona_path)],
+        sections=[StaticSection("system", SYSTEM_PROMPT), PersonaSection(persona_path)],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
 
     await context.open_session()
@@ -238,7 +248,11 @@ async def test_a_persona_that_is_not_utf8_gives_the_default_persona(tmp_path: Pa
 async def test_a_persona_alone_becomes_the_system_message(tmp_path: Path) -> None:
     persona_path = tmp_path / "RICKY.md"
     persona_path.write_text("Be warm and a little dry.", encoding="utf-8")
-    context = AgentContext(sections=[PersonaSection(persona_path)], temp=TempMount())
+    context = AgentContext(
+        sections=[PersonaSection(persona_path)],
+        temp=TempMount(),
+        failures=FakeFailures(),
+    )
 
     await context.open_session()
 
@@ -267,8 +281,9 @@ async def test_opening_an_open_session_keeps_its_prompt() -> None:
     )
     timezone = build_config_store(timezone=ZoneInfo("UTC")).timezone
     context = AgentContext(
-        sections=[StartTimeSection(timezone, now=lambda: next(clock))],
+        sections=[StartTimeSection(timezone, current_time_tool(timezone), now=lambda: next(clock))],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
     await context.open_session()
     first = context.messages()
@@ -280,14 +295,18 @@ async def test_opening_an_open_session_keeps_its_prompt() -> None:
 
 
 async def test_a_turn_needs_an_open_session() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
 
     with pytest.raises(RuntimeError, match="a turn needs an open session"):
         context.begin_turn(incoming())
 
 
 async def test_the_system_prompt_heads_the_transcript() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], temp=TempMount())
+    context = AgentContext(
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        temp=TempMount(),
+        failures=FakeFailures(),
+    )
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
@@ -295,7 +314,7 @@ async def test_the_system_prompt_heads_the_transcript() -> None:
 
 
 async def test_an_empty_prompt_sends_no_system_message() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
 
     await context.open_session()
 
@@ -303,7 +322,7 @@ async def test_an_empty_prompt_sends_no_system_message() -> None:
 
 
 async def test_messages_are_a_snapshot_the_next_turn_does_not_touch() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     await record_turn(context)
 
     snapshot = context.messages()
@@ -314,7 +333,11 @@ async def test_messages_are_a_snapshot_the_next_turn_does_not_touch() -> None:
 
 
 async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], temp=TempMount())
+    context = AgentContext(
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        temp=TempMount(),
+        failures=FakeFailures(),
+    )
     await record_turn(context, await streamed(TextDelta(content="hi")))
     draft = await begin_turn(context, "weather?")
 
@@ -333,7 +356,7 @@ async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
 
 
 async def test_closing_the_session_drops_the_transcript() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
     await context.close_session()
@@ -344,9 +367,10 @@ async def test_closing_the_session_drops_the_transcript() -> None:
 async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         tools=(Sleep(),),
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
     await record_turn(context, await streamed(TextDelta(content="hi")))
@@ -360,7 +384,7 @@ async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -
 
 
 async def test_closing_an_unstored_session_returns_nothing() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     await record_turn(context)
 
     closed = await context.close_session()
@@ -373,7 +397,7 @@ async def test_closing_a_session_without_a_turn_returns_nothing(
     opened: bool, tmp_path: Path
 ) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     if opened:
         await context.open_session()
 
@@ -384,7 +408,11 @@ async def test_closing_a_session_without_a_turn_returns_nothing(
 
 
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
-    context = AgentContext(sections=[StaticSection(SYSTEM_PROMPT)], temp=TempMount())
+    context = AgentContext(
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
+        temp=TempMount(),
+        failures=FakeFailures(),
+    )
     await record_turn(context)
     await context.close_session()
 
@@ -395,7 +423,12 @@ async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
 
 async def test_listeners_hear_the_text_that_starts_each_turn() -> None:
     listener = RecordingListener()
-    context = AgentContext(sections=(), temp=TempMount(), listeners=[listener])
+    context = AgentContext(
+        sections=(),
+        temp=TempMount(),
+        failures=FakeFailures(),
+        listeners=[listener],
+    )
 
     await begin_turn(context, "see https://example.com/page")
     await begin_turn(context, "and this")
@@ -405,7 +438,12 @@ async def test_listeners_hear_the_text_that_starts_each_turn() -> None:
 
 async def test_listeners_do_not_hear_replies_or_tool_results() -> None:
     listener = RecordingListener()
-    context = AgentContext(sections=(), temp=TempMount(), listeners=[listener])
+    context = AgentContext(
+        sections=(),
+        temp=TempMount(),
+        failures=FakeFailures(),
+        listeners=[listener],
+    )
     draft = await begin_turn(context)
 
     draft.add_reply(await streamed(TextDelta(content="see https://example.com/reply"), WEATHER))
@@ -417,7 +455,12 @@ async def test_listeners_do_not_hear_replies_or_tool_results() -> None:
 
 async def test_every_listener_hears_the_session_close() -> None:
     listeners = [RecordingListener(), RecordingListener()]
-    context = AgentContext(sections=(), temp=TempMount(), listeners=listeners)
+    context = AgentContext(
+        sections=(),
+        temp=TempMount(),
+        failures=FakeFailures(),
+        listeners=listeners,
+    )
     await begin_turn(context, "read https://example.com/page")
 
     await context.close_session()
@@ -431,7 +474,7 @@ async def test_every_listener_hears_the_session_close() -> None:
 
 async def test_nothing_is_stored_before_a_turn_finishes(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     draft = await begin_turn(context)
 
     draft.add_reply(await streamed(TextDelta(content="hi")))
@@ -445,8 +488,9 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
 ) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
     draft = await begin_turn(context)
@@ -462,8 +506,9 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
 async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
     tracer = trace.get_tracer(__name__)
@@ -488,7 +533,7 @@ async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Pa
 
 async def test_the_stored_session_is_named_after_the_first_input(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
@@ -498,7 +543,7 @@ async def test_the_stored_session_is_named_after_the_first_input(tmp_path: Path)
 
 async def test_a_long_first_input_is_cut_down_to_a_name(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
 
     await (await begin_turn(context, "w" * 150)).finish()
 
@@ -508,7 +553,7 @@ async def test_a_long_first_input_is_cut_down_to_a_name(tmp_path: Path) -> None:
 
 async def test_a_given_session_name_replaces_the_first_input(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     await context.open_session()
 
     await context.begin_turn(incoming("hello", "turn off the lights")).finish()
@@ -524,9 +569,10 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
     store = JsonlSessionStore(tmp_path)
     sleep = Sleep()
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         tools=[sleep],
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
 
@@ -549,8 +595,9 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
 async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
 
@@ -564,7 +611,7 @@ async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path
 
 async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
 
     await record_turn(context, await streamed(TextDelta(content="hi"), UsageEvent(USAGE)))
 
@@ -579,9 +626,10 @@ async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
 async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -> None:
     store = RecordingStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         tools=[Sleep()],
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
 
@@ -594,8 +642,9 @@ async def test_each_turn_is_stored_in_one_batch_after_the_head(tmp_path: Path) -
 async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: Path) -> None:
     store = FailingOnceStore(tmp_path)
     context = AgentContext(
-        sections=[StaticSection(SYSTEM_PROMPT)],
+        sections=[StaticSection("system", SYSTEM_PROMPT)],
         temp=TempMount(),
+        failures=FakeFailures(),
         storage=store,
     )
     with pytest.raises(OSError, match="disk full"):
@@ -611,7 +660,7 @@ async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: P
 
 async def test_every_turn_entry_records_the_time_it_was_added(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     reply = await streamed(TextDelta(content="Let me check."), WEATHER)
     draft = await begin_turn(context)
     draft.add_reply(reply)
@@ -627,7 +676,7 @@ async def test_every_turn_entry_records_the_time_it_was_added(tmp_path: Path) ->
 
 async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     await record_turn(context)
 
     await context.close_session()
@@ -640,22 +689,52 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
     ]
 
 
-async def test_a_prompt_that_fails_to_render_opens_no_session(tmp_path: Path) -> None:
-    store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=[FailingOnceSection()], temp=TempMount(), storage=store)
-    with pytest.raises(OSError, match="disk unavailable"):
-        await context.open_session()
+async def test_a_section_that_fails_to_render_is_marked_in_the_prompt_and_reported() -> None:
+    failures = FakeFailures()
+    context = AgentContext(
+        sections=[StaticSection("system", SYSTEM_PROMPT), FailingOnceSection()],
+        temp=TempMount(),
+        failures=failures,
+    )
 
-    await record_turn(context)
+    await context.open_session()
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
-    assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE)
-    assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE]
+    assert context.messages() == (
+        Message(
+            role="system",
+            content=[
+                Text(
+                    content=f"{SYSTEM_PROMPT}\n\n<notes>\nThis could not be read.\n</notes>",
+                )
+            ],
+        ),
+    )
+    assert failures.reported == [PromptSectionFailed(section="notes", reason="disk unavailable")]
+
+
+async def test_a_failed_section_is_read_again_in_the_next_session() -> None:
+    failures = FakeFailures()
+    context = AgentContext(sections=[FailingOnceSection()], temp=TempMount(), failures=failures)
+    await context.open_session()
+    await context.close_session()
+
+    await context.open_session()
+
+    assert context.messages() == (
+        Message(
+            role="system",
+            content=[
+                Text(
+                    content="<notes>\n</notes>",
+                )
+            ],
+        ),
+    )
+    assert failures.reported == [PromptSectionFailed(section="notes", reason="disk unavailable")]
 
 
 async def test_a_turn_without_a_delivered_mark_keeps_all_its_text() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
     draft.add_tool_result(WEATHER, "sunny")
@@ -672,7 +751,7 @@ async def test_a_turn_without_a_delivered_mark_keeps_all_its_text() -> None:
 
 
 async def test_a_turn_delivered_in_full_changes_nothing() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check. "), WEATHER))
     draft.add_tool_result(WEATHER, "sunny")
@@ -701,7 +780,7 @@ async def test_a_turn_delivered_in_full_changes_nothing() -> None:
 async def test_a_reply_is_cut_back_to_the_last_full_word_delivered(
     delivered: int, kept: str
 ) -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="It is sunny."), UsageEvent(USAGE)))
 
@@ -716,7 +795,7 @@ async def test_a_reply_is_cut_back_to_the_last_full_word_delivered(
 
 
 async def test_a_mark_in_the_trailing_whitespace_of_a_reply_changes_nothing() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check.\n"), WEATHER))
     draft.add_tool_result(WEATHER, "sunny")
@@ -733,7 +812,7 @@ async def test_a_mark_in_the_trailing_whitespace_of_a_reply_changes_nothing() ->
 
 async def test_tool_results_are_matched_to_the_calls_of_their_own_reply() -> None:
     call = ToolCall(name="weather", id="0", arguments="{}")
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(call))
     draft.add_tool_result(call, "sunny")
@@ -751,7 +830,7 @@ async def test_tool_results_are_matched_to_the_calls_of_their_own_reply() -> Non
 
 
 async def test_the_delivered_mark_counts_text_over_the_whole_turn() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(
         await streamed(
@@ -783,7 +862,7 @@ async def test_the_delivered_mark_counts_text_over_the_whole_turn() -> None:
 
 
 async def test_a_reply_cut_to_nothing_keeps_its_thinking_and_tool_call() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(
         await streamed(ThinkingDelta(content="hmm"), TextDelta(content="Let me check."), WEATHER)
@@ -812,7 +891,7 @@ async def test_a_reply_cut_to_nothing_keeps_its_thinking_and_tool_call() -> None
 async def test_a_reply_with_no_text_left_and_no_tool_call_is_dropped_without_a_note(
     events: list[Event],
 ) -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(*events))
 
@@ -824,7 +903,7 @@ async def test_a_reply_with_no_text_left_and_no_tool_call_is_dropped_without_a_n
 
 async def test_a_tool_call_left_without_a_result_is_answered_as_interrupted() -> None:
     move = ToolCall(name="move", id="call-2", arguments="{}")
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER, move))
     draft.add_tool_result(WEATHER, "sunny")
@@ -841,7 +920,7 @@ async def test_a_tool_call_left_without_a_result_is_answered_as_interrupted() ->
 
 
 async def test_a_cut_reply_with_an_unanswered_call_has_its_result_before_the_note() -> None:
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
 
@@ -858,7 +937,7 @@ async def test_a_cut_reply_with_an_unanswered_call_has_its_result_before_the_not
 
 async def test_a_cut_reply_keeps_its_usage(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    context = AgentContext(sections=(), temp=TempMount(), storage=store)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
     draft = await begin_turn(context)
     draft.add_reply(await streamed(TextDelta(content="It is sunny."), UsageEvent(USAGE)))
 
@@ -879,7 +958,11 @@ async def test_a_cut_reply_keeps_its_usage(tmp_path: Path) -> None:
 
 async def test_the_start_time_is_local() -> None:
     timezone = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
-    section = StartTimeSection(timezone, now=lambda: datetime(2026, 11, 3, 23, 30, tzinfo=UTC))
+    section = StartTimeSection(
+        timezone,
+        current_time_tool(timezone),
+        now=lambda: datetime(2026, 11, 3, 23, 30, tzinfo=UTC),
+    )
 
     rendered = await section.render()
 
@@ -890,14 +973,34 @@ async def test_the_start_time_is_local() -> None:
     )
 
 
+async def test_the_start_time_names_the_clock_tool_it_is_given() -> None:
+    async def clock() -> str:
+        """Tell the time."""
+        return "13:00"
+
+    section = StartTimeSection(
+        build_config_store(timezone=ZoneInfo("UTC")).timezone,
+        FunctionTool(clock),
+        now=lambda: datetime(2026, 11, 3, 13, 0, tzinfo=UTC),
+    )
+
+    rendered = await section.render()
+
+    assert rendered == (
+        "This conversation started on 2026-11-03, Tuesday, at 13:00. Time passes while you "
+        "talk, so do not take this as the time now. When the exact time matters, call `clock`."
+    )
+
+
 async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() -> None:
     timezone = build_config_store(timezone=ZoneInfo("UTC")).timezone
     clock = iter(
         [datetime(2026, 11, 3, 9, 15, tzinfo=UTC), datetime(2026, 11, 3, 10, 40, tzinfo=UTC)]
     )
     context = AgentContext(
-        sections=[StartTimeSection(timezone, now=lambda: next(clock))],
+        sections=[StartTimeSection(timezone, current_time_tool(timezone), now=lambda: next(clock))],
         temp=TempMount(),
+        failures=FakeFailures(),
     )
     await record_turn(context)
     await record_turn(context)
@@ -939,7 +1042,7 @@ async def test_the_start_time_holds_for_the_session_and_moves_with_the_next() ->
 
 async def test_a_long_tool_result_stays_in_tmp_until_the_session_closes() -> None:
     temp = TempMount()
-    context = AgentContext(sections=(), temp=temp)
+    context = AgentContext(sections=(), temp=temp, failures=FakeFailures())
     await context.open_session()
     draft = context.begin_turn(incoming())
     draft.add_tool_result(WEATHER, "sunny\n" * 1_000)

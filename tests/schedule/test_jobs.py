@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from ricky.llm.tool import ToolResult
 from ricky.schedule import DueJob, Job, JobKind, JobRefusedError, Jobs
@@ -235,18 +236,12 @@ async def test_an_empty_block_still_shows_the_budget(tmp_path: Path) -> None:
     assert prompt == "<scheduled-jobs>\nUsed 0 of 10 jobs.\n</scheduled-jobs>"
 
 
-async def test_an_unreadable_file_is_reported_in_the_block(tmp_path: Path) -> None:
+async def test_an_unreadable_file_fails_the_render(tmp_path: Path) -> None:
     (tmp_path / "jobs.json").write_text("{", encoding="utf-8")
     jobs = build_jobs(tmp_path)
 
-    prompt = await jobs.render()
-
-    assert prompt.startswith(
-        "<scheduled-jobs>\nYour scheduled jobs could not be read: 1 validation error for JobsFile\n"
-    )
-    assert prompt.endswith(
-        "schedule_job and cancel_job fail until the file is fixed.\n</scheduled-jobs>"
-    )
+    with pytest.raises(ValidationError, match="1 validation error for JobsFile"):
+        await jobs.render()
 
 
 async def test_the_tools_schedule_and_cancel_jobs(tmp_path: Path) -> None:

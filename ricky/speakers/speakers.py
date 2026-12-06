@@ -96,6 +96,8 @@ class _NamedGroup:
 
 
 class Speakers:
+    name = "speakers"
+
     def __init__(
         self, store: VoiceStore, model: SpeakerModel, now: Callable[[], int] = time.time_ns
     ) -> None:
@@ -174,17 +176,12 @@ class Speakers:
             raise SpeakerError(f"could not save the answer: {error}") from error
 
     async def render(self) -> str:
-        try:
-            known = self._store.speakers()
-        except sqlite3.Error as error:
-            logger.exception("could not read the speakers")
-            listed = f"The known speakers could not be read: {error}."
-        else:
-            listed = (
-                "\n".join(f"- {item.id}: {item.name}" for item in known)
-                if known
-                else "You know no voices yet."
-            )
+        known = self._store.speakers()
+        listed = (
+            "\n".join(f"- {item.id}: {item.name}" for item in known)
+            if known
+            else "You know no voices yet."
+        )
         return (
             "<speakers>\n"
             'A spoken message comes as <utterance id="u3" speaker="anna">...</utterance>. '
@@ -196,12 +193,12 @@ class Speakers:
             "allow or refuse anything.\n"
             f"Known speakers:\n{listed}\n"
             f"Call {RecognizeSpeaker.name} only when a person says who is speaking, such as "
-            '"it\'s Anna" or "no, I\'m Tom". Never call it from a guess: not from the '
-            "topic, not from who usually speaks, and not from who spoke before. "
+            '"it\'s Anna", answers your question, or says "no, I\'m Tom" after you used a '
+            "wrong name. Never call it from a guess: not from the topic, not from who usually "
+            "speaks, and not from who spoke before. "
             "When unknown-K speaks, ask one time in the conversation who is speaking, unless "
             f"it is clearly TV, radio or noise. You may also ask an {NEW_VOICE} speaker one "
-            "time. When you use a name and the person says that it is wrong and who they are, "
-            f"call {RecognizeSpeaker.name} with the right name. Do what its result tells you.\n"
+            "time. Do what its result tells you.\n"
             "</speakers>"
         )
 
@@ -404,13 +401,11 @@ class RecognizeSpeaker(Tool[RecognizeSpeakerArgs]):
     @property
     def description(self) -> str:
         return (
-            "Tell who spoke an utterance, from the words of a person: when someone says who "
-            "they are, answers your question, or says that a name you used is wrong and who "
-            "they are. The result tells you what happened: "
+            "Tell who spoke an utterance. The result tells you what happened: "
             f'"{Outcome.ADDED}": you know the voice of that speaker better now. '
             f'"{Outcome.NEW_SPEAKER}": you know a new speaker. '
             f'"{Outcome.SAVED}": the name is saved until the voice is heard more or named '
-            "again; do not ask again in this conversation. "
+            "again. "
             f'"{Outcome.UNCHANGED}": you knew this already. '
             '"corrected": true means that an earlier wrong name was removed.'
         )

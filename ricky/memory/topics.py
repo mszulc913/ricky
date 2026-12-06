@@ -27,6 +27,8 @@ _STORE_ERRORS = (MemoryRefusedError, TopicNotFoundError, *READ_ERRORS)
 
 
 class Topics:
+    name = "topics"
+
     def __init__(
         self,
         root: Path,
@@ -111,6 +113,12 @@ class Topics:
 
 
 class TopicsMount(Mount):
+    description = (
+        "Your topics, one file for each. Name a topic in lowercase words joined by hyphens, "
+        "such as shopping-list.md. Start it with one line that summarizes it: your prompt lists "
+        "each topic with that line."
+    )
+
     def __init__(self, topics: Topics) -> None:
         self._topics = topics
 

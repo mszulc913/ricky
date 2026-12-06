@@ -8,6 +8,7 @@ from ricky.fs import HERE, File, PathNotFoundError, RefusedError, TempMount
 from ricky.llm.context import AgentContext
 from ricky.llm.types import Message, Text
 from ricky.memory import Memory, MemoryRefusedError, PinnedMemoryMount
+from tests.fakes import FakeFailures
 from tests.helpers import read_only
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -123,39 +124,20 @@ async def test_an_empty_memory_still_shows_its_budget(tmp_path: Path) -> None:
     )
 
 
-async def test_an_unreadable_memory_tells_the_model_it_could_not_be_read(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "memory.md"
-    path.mkdir()
+async def test_an_unreadable_memory_fails_the_render(tmp_path: Path) -> None:
+    (tmp_path / "memory.md").mkdir()
     memory = Memory(tmp_path, max_length=100)
 
-    prompt = await memory.render()
-
-    assert prompt == (
-        "<pinned-memory>\n"
-        f"Your pinned memory could not be read: [Errno 21] Is a directory: '{path}'. "
-        "Edits fail until the file is fixed.\n"
-        "</pinned-memory>"
-    )
+    with pytest.raises(IsADirectoryError):
+        await memory.render()
 
 
-async def test_a_memory_that_is_not_utf8_tells_the_model_it_could_not_be_read(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "memory.md"
-    path.write_bytes(b"\xff")
+async def test_a_memory_that_is_not_utf8_fails_the_render(tmp_path: Path) -> None:
+    (tmp_path / "memory.md").write_bytes(b"\xff")
     memory = Memory(tmp_path, max_length=100)
 
-    prompt = await memory.render()
-
-    assert prompt == (
-        "<pinned-memory>\n"
-        "Your pinned memory could not be read: 'utf-8' codec can't decode byte 0xff "
-        "in position 0: invalid start byte. "
-        "Edits fail until the file is fixed.\n"
-        "</pinned-memory>"
-    )
+    with pytest.raises(UnicodeDecodeError):
+        await memory.render()
 
 
 async def test_the_mount_shows_the_memory_as_one_file(tmp_path: Path) -> None:
@@ -259,7 +241,7 @@ async def test_the_memory_cannot_be_deleted_or_hold_more_files(tmp_path: Path) -
 async def test_an_edit_shows_in_the_next_session_and_not_the_current_one(tmp_path: Path) -> None:
     memory = Memory(tmp_path, max_length=100)
     mount = PinnedMemoryMount(memory)
-    context = AgentContext(sections=[memory], temp=TempMount())
+    context = AgentContext(sections=[memory], temp=TempMount(), failures=FakeFailures())
     empty_prompt = await memory.render()
     await context.open_session()
 

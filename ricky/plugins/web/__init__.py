@@ -54,8 +54,7 @@ def setup(
 
     @ricky.tool
     async def web_search(query: str) -> str:
-        """Search the web. Returns titles, URLs and short excerpts; use web_fetch to read a page
-        in full."""
+        """Search the web. Returns titles, URLs and short excerpts."""
         try:
             results = await engine.search(query)
         except SearchError as e:
@@ -68,7 +67,7 @@ def setup(
 
     @ricky.tool
     async def web_fetch(
-        url: Annotated[str, Field(description="A URL that web_search returned.")],
+        url: Annotated[str, Field(description="The URL of the page.")],
     ) -> str:
         """Read a web page in full. It reads only pages that web_search returned."""
         if not urls.allows(url):

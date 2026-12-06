@@ -548,12 +548,11 @@ def test_a_failed_move_while_hearing_keeps_the_group_name_and_logs_it() -> None:
     assert logged_errors(logs) == ["could not name a voice group"]
 
 
-async def test_a_broken_store_is_named_in_the_prompt() -> None:
+async def test_a_broken_store_fails_the_render() -> None:
     speakers = with_broken_store()
 
-    section = await speakers.render()
-
-    assert "Known speakers:\nThe known speakers could not be read: " in section
+    with pytest.raises(sqlite3.Error):
+        await speakers.render()
 
 
 async def test_the_prompt_lists_the_known_speakers() -> None:

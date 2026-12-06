@@ -35,7 +35,7 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
-from tests.fakes import FakeCompletion
+from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
@@ -136,7 +136,13 @@ def build(
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
     tools = tools or [Move(["nod"]), Sleep()]
-    context = AgentContext(sections=(), tools=tools, temp=TempMount(), storage=storage)
+    context = AgentContext(
+        sections=(),
+        tools=tools,
+        temp=TempMount(),
+        failures=FakeFailures(),
+        storage=storage,
+    )
     agent = Agent(
         completion, tools, llm_config(max_iterations=max_iterations, tool_timeout=tool_timeout)
     )
@@ -580,7 +586,7 @@ async def test_closing_the_turn_mid_tool_calls_answers_the_calls_already_made() 
 
 async def test_cancelling_a_turn_mid_stream_leaves_what_it_streamed_in_the_draft() -> None:
     completion = StallingCompletion([TextDelta(content="hi ")])
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     agent = Agent(completion, (), llm_config(max_iterations=1))
     draft = await begin_turn(context)
     task = asyncio.create_task(collect(agent.turn(draft)))
@@ -683,7 +689,7 @@ async def test_last_iteration_forbids_tool_calls_and_ends_the_turn() -> None:
 async def test_requests_carry_the_configured_reasoning_effort() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
     completion = FakeCompletion([[tool_call], [TextDelta(content="done")]])
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     agent = Agent(completion, [Move(["nod"])], llm_config(reasoning_effort="xhigh"))
 
     _events = await collect(agent.turn(await begin_turn(context)))
@@ -697,7 +703,7 @@ async def test_requests_carry_the_configured_reasoning_effort() -> None:
 async def test_a_changed_reasoning_effort_applies_to_the_next_turn() -> None:
     store = build_config_store(llm=LlmConfig(model="test/model"))
     completion = FakeCompletion([[TextDelta(content="hi")], [TextDelta(content="hi again")]])
-    context = AgentContext(sections=(), temp=TempMount())
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     agent = Agent(completion, (), store.llm)
     _events = await collect(agent.turn(await begin_turn(context)))
 

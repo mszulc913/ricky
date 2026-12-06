@@ -20,7 +20,7 @@ stateDiagram-v2
 
 ricky answers after `stt.silence_seconds` of silence. If ricky answers before you finish, increase it. If ricky hears noise as speech, increase `stt.vad_threshold`. If ricky stops listening in the middle of a quiet sentence, decrease `stt.vad_release_threshold`.
 
-A due reminder wakes ricky, and ricky speaks first. ricky learns about finished background jobs and failures when you speak next. If an answer takes longer than `conversation.max_turn_duration`, ricky stops it and plays the error sound.
+A due reminder wakes ricky, and ricky speaks first. ricky learns about finished background jobs and failures when you speak next. If an answer takes longer than `conversation.max_turn_duration`, ricky stops it and plays the error sound. If ricky cannot read a part of its memory or its jobs, it plays the error sound and continues without that part.
 
 ## Interrupting
 

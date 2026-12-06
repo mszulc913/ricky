@@ -28,8 +28,7 @@ def setup(ricky: Ricky[Settings], gate: MeteoGate | None = None) -> None:
             Field(description="WIGOS station id. Leave it out for the station near home."),
         ] = None,
     ) -> str:
-        """Get the latest real readings from a WIGOS weather station. Use the station near home
-        unless the conversation is about another place."""
+        """Get the latest real readings from a WIGOS weather station."""
         try:
             observations = await gate.fetch_weather(station_id or ricky.settings.read().station_id)
         except WeatherError as e:
