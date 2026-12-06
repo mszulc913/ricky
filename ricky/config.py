@@ -232,8 +232,8 @@ class SttConfig(SettingsModel):
         default=1.0,
         ge=0,
         description=(
-            "Seconds of silence that end an utterance. The openwakeword engines stop scoring "
-            "the wake model when the utterance ends, so a value below 1 can miss the wake word."
+            "Seconds of silence that end an utterance. The openwakeword engines ignore wake "
+            "model scores after the utterance ends, so a value below 1 can miss the wake word."
         ),
     )
     barge_in_seconds: float = Field(

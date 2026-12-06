@@ -12,7 +12,7 @@ Set `wake.engine` to choose how ricky hears the wake word. The engines differ in
 
 `transcript` uses no model. ricky sends each sentence that it hears while it sleeps to the speech-to-text model, and looks for `wake.phrases`. This costs one speech-to-text call per sentence.
 
-If ricky misses the wake word, keep `stt.silence_seconds` at 1 s or more. The model score is highest a short time after the phrase.
+If ricky misses the wake word, keep `stt.silence_seconds` at 1 s or more. ricky ignores the model score after a sentence ends, and the score is highest a short time after the phrase.
 
 The speech-to-text model hears in `language`, so it can spell the phrase differently, for example "hej riki" in `pl`. Add each spelling for your language to `wake.phrases`. The defaults cover `pl`.
 
