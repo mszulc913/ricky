@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds tools for the model, such as `weather` or `web_search`. It is a package in `ricky/plugins/<name>/` with its own settings, and `PLUGINS` in `ricky/plugins/__init__.py` lists it. The `weather` and `web` plugins are good examples to copy.
+A plugin adds tools, prompt text and files for the model, such as `weather`, `web_search` or the memory. It is a package in `ricky/plugins/<name>/` with its own settings, and `PLUGINS` in `ricky/plugins/__init__.py` lists it. The `weather`, `web` and `memory` plugins are good examples to copy.
 
 ## A plugin
 
@@ -68,6 +68,48 @@ def setup(ricky: Ricky[Settings]) -> None:
 The model gets only the start of an output longer than 4,000 characters, and reads the rest from `/tmp`. Put the important part first.
 
 ricky does not start if a tool has no docstring, or if two tools have the same name.
+
+`ricky.now()` gives the current time.
+
+## System prompt
+
+`ricky.system_prompt_section` adds a part to the system prompt:
+
+```python
+class ShoppingList:
+    name = "shopping-list"
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    async def render(self) -> str:
+        return f"<shopping-list>\n{self._path.read_text()}\n</shopping-list>"
+
+
+def setup(ricky: Ricky[PluginSettings]) -> None:
+    ricky.system_prompt_section(StaticSystemPromptSection("shopping-guide", "Keep the list short."))
+    ricky.system_prompt_section(ShoppingList(ricky.storage / "list.md"))
+```
+
+## Files
+
+`ricky.mount` shows files to the model under `/<name>/`. For a plugin named `shopping`, the model reads this file as `/shopping/list.md`:
+
+```python
+def setup(ricky: Ricky[PluginSettings]) -> None:
+    path = ricky.storage / "list.md"
+
+    async def read_list() -> str:
+        return path.read_text()
+
+    ricky.mount("list.md", FileView(read_list, "The shopping list."))
+```
+
+A `FileView` is read-only. To let the model change a file, write a `Mount` whose `edit` uses `apply_edit`, as the `memory` plugin does.
+
+## Data
+
+`ricky.storage` is the data directory of the plugin. The backup includes it.
 
 ## Settings
 

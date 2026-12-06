@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from ricky.fs import File, PathNotFoundError, RefusedError
-from ricky.memory import MemoryRefusedError, Topics, TopicsMount
+from ricky.plugins.memory import EditRefusedError, Topics, TopicsMount
 from tests.helpers import TIMEZONE, read_only
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -41,7 +41,7 @@ def test_an_edit_replaces_text_in_an_existing_topic(tmp_path: Path) -> None:
 def test_a_replace_in_a_missing_topic_is_refused_and_creates_nothing(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE)
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         topics.edit("shopping-list", "milk", "oat milk")
 
     assert str(error.value) == (
@@ -65,7 +65,7 @@ def test_an_edit_over_the_length_limit_is_refused(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE, max_length=10)
     topics.edit("shopping-list", "", "milk")
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         topics.edit("shopping-list", "", "bread and butter")
 
     assert str(error.value) == "topic shopping-list would use 21 of 10 characters"
@@ -77,7 +77,7 @@ def test_a_new_topic_over_the_count_limit_is_refused(tmp_path: Path) -> None:
     topics.edit("shopping-list", "", "milk")
     topics.edit("work-projects", "", "ricky")
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         topics.edit("holidays", "", "crete")
 
     assert str(error.value) == (
@@ -124,7 +124,7 @@ def test_an_existing_topic_can_be_edited_at_the_count_limit(tmp_path: Path) -> N
 def test_a_topic_that_is_not_a_slug_is_refused(tmp_path: Path, topic: str) -> None:
     topics = Topics(tmp_path, TIMEZONE)
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         topics.edit(topic, "", "milk")
 
     assert str(error.value) == f"topic {topic!r} is not lowercase words joined by hyphens"
@@ -134,7 +134,7 @@ def test_a_topic_that_is_not_a_slug_is_refused(tmp_path: Path, topic: str) -> No
 def test_a_topic_over_the_length_limit_is_refused(tmp_path: Path) -> None:
     topics = Topics(tmp_path, TIMEZONE)
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         topics.edit("a" * 61, "", "milk")
 
     assert str(error.value) == f"topic {'a' * 61!r} is 61 characters; the limit is 60"

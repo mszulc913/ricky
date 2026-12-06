@@ -10,7 +10,8 @@ from structlog.testing import capture_logs
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
 from ricky.llm.context import AgentContext
-from ricky.llm.prompt import BACKGROUND_RESULT_RULES, REMINDER_RULES, StaticSection
+from ricky.llm.prompt import BACKGROUND_RESULT_RULES, REMINDER_RULES
+from ricky.llm.system_prompt import StaticSystemPromptSection
 from ricky.llm.types import IncomingMessage, Message, Text, TextDelta
 from ricky.schedule import (
     BackgroundJobRunner,
@@ -56,7 +57,7 @@ def build_runner(
     return BackgroundJobRunner(
         completion,
         new_context=lambda: AgentContext(
-            [StaticSection("system", "You are Ricky.")],
+            [StaticSystemPromptSection("system", "You are Ricky.")],
             temp=TempMount(),
             failures=FakeFailures(),
         ),

@@ -4,17 +4,15 @@ from pathlib import Path
 from typing import Self
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from ricky.config_types import ConfigView
-from ricky.files import READ_ERRORS, write_atomic
-from ricky.llm.tool import Tool, ToolArgs, ToolResult
-from ricky.memory.edit import MemoryRefusedError
+from ricky.files import write_atomic
+from ricky.sdk import EditRefusedError
 
 _MAX_LENGTH = 500
 _MAX_NOTES = 10
 _WRAPPER_TAGS = ("<notes>", "</notes>")
-_TOOL_ERRORS = (MemoryRefusedError, *READ_ERRORS)
 
 
 class Note(BaseModel):
@@ -76,7 +74,6 @@ class Notes:
         self._max_length = max_length
         self._max_notes = max_notes
         self._now = now
-        self.tools = (AddNote(self), CompleteNote(self))
 
     def notes(self) -> list[Note]:
         return self._current().notes
@@ -84,25 +81,23 @@ class Notes:
     def add(self, text: str, *, due: date | None = None, expires: date | None = None) -> Note:
         today = self._today()
         if not text.strip():
-            raise MemoryRefusedError("text is empty")
+            raise EditRefusedError("text is empty")
         if "\n" in text or "\r" in text:
-            raise MemoryRefusedError("note must be one line")
+            raise EditRefusedError("note must be one line")
         found = [tag for tag in _WRAPPER_TAGS if tag in text]
         if found:
-            raise MemoryRefusedError(f"note must not contain {', '.join(found)}")
+            raise EditRefusedError(f"note must not contain {', '.join(found)}")
         if len(text) > self._max_length:
-            raise MemoryRefusedError(f"note would use {len(text)} of {self._max_length} characters")
+            raise EditRefusedError(f"note would use {len(text)} of {self._max_length} characters")
         if due is not None and due < today:
-            raise MemoryRefusedError(f"due {due.isoformat()} is in the past")
+            raise EditRefusedError(f"due {due.isoformat()} is in the past")
         if expires is not None and expires < today:
-            raise MemoryRefusedError(f"expires {expires.isoformat()} is in the past")
+            raise EditRefusedError(f"expires {expires.isoformat()} is in the past")
         if due is not None and expires is not None and due > expires:
-            raise MemoryRefusedError(
-                f"due {due.isoformat()} is after expires {expires.isoformat()}"
-            )
+            raise EditRefusedError(f"due {due.isoformat()} is after expires {expires.isoformat()}")
         stored = self._current(today)
         if len(stored.notes) >= self._max_notes:
-            raise MemoryRefusedError(
+            raise EditRefusedError(
                 f"cannot add a note: {len(stored.notes)} of {self._max_notes} notes are used; "
                 "complete a note first"
             )
@@ -114,7 +109,7 @@ class Notes:
         stored = self._current()
         kept = stored.remove(note_id)
         if len(kept.notes) == len(stored.notes):
-            raise MemoryRefusedError(f"note {note_id} does not exist")
+            raise EditRefusedError(f"note {note_id} does not exist")
         kept.save(self._path)
 
     async def render(self) -> str:
@@ -139,65 +134,6 @@ class Notes:
 
     def _current(self, today: date | None = None) -> NotesFile:
         return NotesFile.read(self._path).current(today or self._today())
-
-
-class AddNoteArgs(ToolArgs):
-    text: str = Field(
-        description=(
-            "One line. Use absolute dates (YYYY-MM-DD), with your best guess when a date is unsure."
-        )
-    )
-    due: date | None = Field(
-        default=None,
-        description="The day to act on the note or bring it up. Leave it out when there is none.",
-    )
-    expires: date | None = Field(
-        default=None,
-        description="The last day the note matters. Leave it out to keep it until you complete it.",
-    )
-
-
-class AddNote(Tool[AddNoteArgs]):
-    name = "add_note"
-
-    def __init__(self, notes: Notes) -> None:
-        self._notes = notes
-
-    @property
-    def description(self) -> str:
-        return (
-            "Save a note for your future self. Say who it is about and the next step, if there "
-            "is one. To change a note, complete it and add a new one."
-        )
-
-    async def _run(self, args: AddNoteArgs) -> ToolResult:
-        try:
-            note = self._notes.add(args.text, due=args.due, expires=args.expires)
-        except _TOOL_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(f"Added note {note.id}.")
-
-
-class CompleteNoteArgs(ToolArgs):
-    id: int = Field(description="The number in square brackets before the note.")
-
-
-class CompleteNote(Tool[CompleteNoteArgs]):
-    name = "complete_note"
-
-    def __init__(self, notes: Notes) -> None:
-        self._notes = notes
-
-    @property
-    def description(self) -> str:
-        return "Close one of your notes."
-
-    async def _run(self, args: CompleteNoteArgs) -> ToolResult:
-        try:
-            self._notes.complete(args.id)
-        except _TOOL_ERRORS as e:
-            return ToolResult.error(str(e))
-        return ToolResult(f"Completed note {args.id}.")
 
 
 def _entry(note: Note, today: date) -> str:

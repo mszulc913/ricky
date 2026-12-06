@@ -8,6 +8,7 @@ from ricky.llm.tool import Tool, ToolResult
 from ricky.plugins import weather
 from ricky.plugins.weather.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
 from ricky.sdk import Plugin
+from ricky.storage import Storage
 from tests.helpers import build_config_store
 
 
@@ -30,7 +31,7 @@ def weather_tool(store: ConfigStore, gate: MeteoGate) -> Tool:
         lambda ricky: weather.setup(ricky, gate),
         weather.Settings,
     )
-    [tool] = plugin.load(store.plugins, store.timezone).tools
+    [tool] = plugin.load(store.plugins, store.timezone, Storage(store.current.storage.root)).tools
     return tool
 
 

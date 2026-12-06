@@ -3,7 +3,7 @@ from datetime import datetime, tzinfo
 from pathlib import Path
 
 from ricky.files import write_atomic
-from ricky.memory.edit import MemoryRefusedError, apply_edit
+from ricky.sdk import EditRefusedError, apply_edit
 
 
 class Document:
@@ -34,9 +34,9 @@ class Document:
         current = self.read()
         text = apply_edit(current, text_to_replace, new_text)
         if found := [item for item in self._forbidden_substrings if item in text]:
-            raise MemoryRefusedError(f"{self._label} must not contain {', '.join(found)}")
+            raise EditRefusedError(f"{self._label} must not contain {', '.join(found)}")
         if len(text) > self._max_length and len(text) > len(current):
-            raise MemoryRefusedError(
+            raise EditRefusedError(
                 f"{self._label} would use {len(text)} of {self._max_length} characters"
             )
         self.path.parent.mkdir(parents=True, exist_ok=True)

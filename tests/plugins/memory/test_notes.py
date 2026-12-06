@@ -5,10 +5,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ricky.llm.tool import ToolResult
-from ricky.memory import MemoryRefusedError, Notes
-from ricky.memory.notes import Note, NotesFile
-from tests.helpers import TIMEZONE, read_only
+from ricky.llm.tool import Tool, ToolResult
+from ricky.llm.types import ToolSpec
+from ricky.plugins import memory
+from ricky.plugins.memory import MEMORY, EditRefusedError, Notes
+from ricky.plugins.memory.notes import Note, NotesFile
+from ricky.storage import Storage
+from tests.helpers import TIMEZONE, build_config_store, read_only
 
 LATE_EVENING_UTC = datetime(2026, 11, 3, 23, 30, tzinfo=UTC)
 WARSAW_TODAY = date(2026, 11, 4)
@@ -16,6 +19,14 @@ WARSAW_TODAY = date(2026, 11, 4)
 
 def build_notes(root: Path, now: datetime = LATE_EVENING_UTC, **limits: int) -> Notes:
     return Notes(root, TIMEZONE, now=lambda: now, **limits)
+
+
+def note_tools(storage_root: Path) -> dict[str, Tool]:
+    store = build_config_store(timezone=TIMEZONE.read())
+    loaded = memory.plugin.load(
+        store.plugins, store.timezone, Storage(storage_root), lambda: LATE_EVENING_UTC
+    )
+    return {tool.name: tool for tool in loaded.tools}
 
 
 def test_a_new_note_is_dated_in_the_local_timezone(tmp_path: Path) -> None:
@@ -88,7 +99,7 @@ def test_a_completion_of_a_missing_note_is_refused(tmp_path: Path) -> None:
     notes = build_notes(tmp_path)
     notes.add("first")
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         notes.complete(2)
 
     assert str(error.value) == "note 2 does not exist"
@@ -143,11 +154,12 @@ def test_an_expired_note_is_removed_by_a_completion(tmp_path: Path) -> None:
 async def test_a_corrupt_notes_file_is_reported_to_the_model(
     tmp_path: Path, tool_name: str, args: dict[str, object]
 ) -> None:
-    path = tmp_path / "notes.json"
+    path = tmp_path / MEMORY / "notes.json"
+    path.parent.mkdir()
     path.write_text("{", encoding="utf-8")
     with pytest.raises(ValidationError) as corrupt:
         NotesFile.read(path)
-    [tool] = [tool for tool in build_notes(tmp_path).tools if tool.name == tool_name]
+    tool = note_tools(tmp_path)[tool_name]
 
     result = await tool.run(args)
 
@@ -160,7 +172,7 @@ def test_a_new_note_over_the_count_limit_is_refused(tmp_path: Path) -> None:
     notes.add("first")
     notes.add("second")
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         notes.add("third")
 
     assert str(error.value) == "cannot add a note: 2 of 2 notes are used; complete a note first"
@@ -210,7 +222,7 @@ def test_an_invalid_note_is_refused_and_writes_nothing(
 ) -> None:
     notes = build_notes(tmp_path, max_length=10)
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         notes.add(text, due=due, expires=expires)
 
     assert str(error.value) == message
@@ -279,9 +291,69 @@ async def test_an_unreadable_file_fails_the_render(tmp_path: Path) -> None:
         await notes.render()
 
 
+def test_the_note_tools_tell_the_model_their_arguments(tmp_path: Path) -> None:
+    tools = note_tools(tmp_path)
+
+    specs = [tool.spec for tool in tools.values()]
+
+    assert specs == [
+        ToolSpec(
+            name="add_note",
+            description=(
+                "Save a note for your future self. Say who it is about and the next step, if "
+                "there is one. To change a note, complete it and add a new one."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": (
+                            "One line. Use absolute dates (YYYY-MM-DD), with your best guess "
+                            "when a date is unsure."
+                        ),
+                    },
+                    "due": {
+                        "anyOf": [{"format": "date", "type": "string"}, {"type": "null"}],
+                        "default": None,
+                        "description": (
+                            "The day to act on the note or bring it up. Leave it out when there "
+                            "is none."
+                        ),
+                    },
+                    "expires": {
+                        "anyOf": [{"format": "date", "type": "string"}, {"type": "null"}],
+                        "default": None,
+                        "description": (
+                            "The last day the note matters. Leave it out to keep it until you "
+                            "complete it."
+                        ),
+                    },
+                },
+                "required": ["text"],
+            },
+        ),
+        ToolSpec(
+            name="complete_note",
+            description="Close one of your notes.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "description": "The number in square brackets before the note.",
+                    }
+                },
+                "required": ["id"],
+            },
+        ),
+    ]
+
+
 async def test_the_tools_add_and_complete_a_note(tmp_path: Path) -> None:
-    notes = build_notes(tmp_path)
-    add_note, complete_note = notes.tools
+    notes = build_notes(tmp_path / MEMORY)
+    tools = note_tools(tmp_path)
+    add_note, complete_note = tools["add_note"], tools["complete_note"]
 
     added = await add_note.run(
         {"text": "Ask how Marcin feels.", "due": "2026-11-06", "expires": "2026-11-08"}
@@ -313,9 +385,9 @@ async def test_the_tools_add_and_complete_a_note(tmp_path: Path) -> None:
 async def test_a_refused_tool_call_is_reported_to_the_model(
     tmp_path: Path, tool_name: str, args: dict[str, object], message: str
 ) -> None:
-    notes = build_notes(tmp_path)
+    notes = build_notes(tmp_path / MEMORY)
     notes.add("first")
-    [tool] = [tool for tool in notes.tools if tool.name == tool_name]
+    tool = note_tools(tmp_path)[tool_name]
 
     result = await tool.run(args)
 
@@ -324,13 +396,15 @@ async def test_a_refused_tool_call_is_reported_to_the_model(
 
 
 async def test_a_failed_write_is_reported_to_the_model(tmp_path: Path) -> None:
-    add_note, _ = build_notes(tmp_path).tools
+    root = tmp_path / MEMORY
+    root.mkdir()
+    add_note = note_tools(tmp_path)["add_note"]
 
-    with read_only(tmp_path):
+    with read_only(root):
         result = await add_note.run({"text": "first"})
 
     assert result == ToolResult(
-        json.dumps({"error": f"[Errno 13] Permission denied: '{tmp_path / 'notes.json'}'"}),
+        json.dumps({"error": f"[Errno 13] Permission denied: '{root / 'notes.json'}'"}),
         is_error=True,
     )
-    assert (tmp_path / "notes.json").exists() is False
+    assert (root / "notes.json").exists() is False

@@ -2,9 +2,16 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from ricky.files import READ_ERRORS
-from ricky.fs import HERE, File, Mount, PathNotFoundError, RefusedError, refuse_on
-from ricky.memory.document import Document
-from ricky.memory.edit import MemoryRefusedError
+from ricky.plugins.memory.document import Document
+from ricky.sdk import (
+    HERE,
+    EditRefusedError,
+    File,
+    Mount,
+    PathNotFoundError,
+    RefusedError,
+    refuse_on,
+)
 
 MEMORY = "memory"
 
@@ -12,7 +19,7 @@ _MAX_LENGTH = 2_000
 _WRAPPER_TAGS = ("<pinned-memory>", "</pinned-memory>", "<content>", "</content>")
 
 
-class Memory:
+class PinnedMemory:
     name = "pinned-memory"
 
     def __init__(self, root: Path, max_length: int = _MAX_LENGTH) -> None:
@@ -43,13 +50,13 @@ class Memory:
 class PinnedMemoryMount(Mount):
     description = "Your pinned memory. Your prompt shows it in full."
 
-    def __init__(self, memory: Memory) -> None:
-        self._memory = memory
+    def __init__(self, pinned: PinnedMemory) -> None:
+        self._pinned = pinned
 
     async def files(self) -> list[File]:
         try:
-            text = self._memory.read()
-            modified = self._memory.modified()
+            text = self._pinned.read()
+            modified = self._pinned.modified()
         except READ_ERRORS:
             return [File(HERE)]
         return [File.from_text(HERE, text, modified)]
@@ -58,14 +65,14 @@ class PinnedMemoryMount(Mount):
         if path != HERE:
             raise PathNotFoundError(path)
         with refuse_on(path, READ_ERRORS):
-            return self._memory.read()
+            return self._pinned.read()
 
     async def edit(self, path: PurePosixPath, text_to_replace: str, new_text: str) -> str:
         if path != HERE:
             raise PathNotFoundError(path)
-        with refuse_on(path, (MemoryRefusedError, *READ_ERRORS)):
-            text = self._memory.edit(text_to_replace, new_text)
-        return self._memory.usage(text)
+        with refuse_on(path, (EditRefusedError, *READ_ERRORS)):
+            text = self._pinned.edit(text_to_replace, new_text)
+        return self._pinned.usage(text)
 
     async def delete(self, path: PurePosixPath) -> None:
         raise RefusedError(path, "pinned memory cannot be deleted; edit it instead")

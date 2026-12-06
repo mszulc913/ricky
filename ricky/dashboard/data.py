@@ -22,8 +22,8 @@ from ricky.llm.storage import (
     SessionMetadata,
     SummaryEntry,
 )
-from ricky.memory import MEMORY, NotesFile
 from ricky.paths import job_history_path
+from ricky.plugins.memory import MEMORY, NotesFile
 from ricky.recordings import RECORDINGS, FalseWake, Recording, RecordingStore
 from ricky.schedule import (
     JOBS,

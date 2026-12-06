@@ -59,7 +59,7 @@ class SystemJobFailed:
 
 
 @dataclass(frozen=True)
-class PromptSectionFailed:
+class SystemPromptSectionFailed:
     section: str
     reason: str
 
@@ -76,7 +76,7 @@ type Failure = (
     | TurnSaveFailed
     | SessionCloseFailed
     | SystemJobFailed
-    | PromptSectionFailed
+    | SystemPromptSectionFailed
 )
 
 
@@ -107,7 +107,7 @@ def notice_for(failure: Failure) -> str | None:
             | ResponseTeardownFailed()
             | TurnSaveFailed()
             | SessionCloseFailed()
-            | PromptSectionFailed()
+            | SystemPromptSectionFailed()
         ):
             return None
         case _:

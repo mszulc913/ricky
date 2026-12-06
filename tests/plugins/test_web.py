@@ -4,6 +4,7 @@ from ricky.llm.tool import ToolResult
 from ricky.plugins.web.fetch import FetchError, Page, PageFetcher
 from ricky.plugins.web.search import SearchEngine, SearchError, SearchResult
 from ricky.sdk import LoadedPlugin
+from ricky.storage import Storage
 from tests.fakes import FakePageFetcher, FakeSearchEngine, fake_web_plugin
 from tests.helpers import build_config_store
 
@@ -14,7 +15,8 @@ def load_web(
     engine: SearchEngine | None = None, fetcher: PageFetcher | None = None
 ) -> LoadedPlugin:
     store = build_config_store()
-    return fake_web_plugin(engine, fetcher).load(store.plugins, store.timezone)
+    storage = Storage(store.current.storage.root)
+    return fake_web_plugin(engine, fetcher).load(store.plugins, store.timezone, storage)
 
 
 async def test_web_search_returns_each_result_as_markdown() -> None:

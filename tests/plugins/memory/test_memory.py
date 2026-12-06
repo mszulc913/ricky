@@ -7,7 +7,7 @@ import pytest
 from ricky.fs import HERE, File, PathNotFoundError, RefusedError, TempMount
 from ricky.llm.context import AgentContext
 from ricky.llm.types import Message, Text
-from ricky.memory import Memory, MemoryRefusedError, PinnedMemoryMount
+from ricky.plugins.memory import EditRefusedError, PinnedMemory, PinnedMemoryMount
 from tests.fakes import FakeFailures
 from tests.helpers import read_only
 
@@ -15,7 +15,7 @@ NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
 
 def test_a_missing_memory_reads_as_empty(tmp_path: Path) -> None:
-    memory = Memory(tmp_path / "memory", max_length=100)
+    memory = PinnedMemory(tmp_path / "memory", max_length=100)
 
     text = memory.read()
 
@@ -24,7 +24,7 @@ def test_a_missing_memory_reads_as_empty(tmp_path: Path) -> None:
 
 def test_an_edit_is_saved_to_the_file(tmp_path: Path) -> None:
     path = tmp_path / "memory" / "memory.md"
-    memory = Memory(tmp_path / "memory", max_length=100)
+    memory = PinnedMemory(tmp_path / "memory", max_length=100)
 
     memory.edit("", "likes tea")
     text = memory.edit("tea", "coffee")
@@ -72,9 +72,9 @@ def test_an_edit_that_would_break_the_prompt_wrapper_is_refused(
 ) -> None:
     path = tmp_path / "memory.md"
     path.write_text(text, encoding="utf-8")
-    memory = Memory(tmp_path, max_length=100)
+    memory = PinnedMemory(tmp_path, max_length=100)
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         memory.edit(text_to_replace, new_text)
 
     assert str(error.value) == message
@@ -84,7 +84,7 @@ def test_an_edit_that_would_break_the_prompt_wrapper_is_refused(
 def test_an_edit_that_shrinks_a_memory_over_the_limit_is_saved(tmp_path: Path) -> None:
     path = tmp_path / "memory.md"
     path.write_text("likes green tea and cake", encoding="utf-8")
-    memory = Memory(tmp_path, max_length=10)
+    memory = PinnedMemory(tmp_path, max_length=10)
 
     text = memory.edit(" and cake", "")
 
@@ -95,9 +95,9 @@ def test_an_edit_that_shrinks_a_memory_over_the_limit_is_saved(tmp_path: Path) -
 def test_an_edit_that_grows_a_memory_over_the_limit_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "memory.md"
     path.write_text("likes green tea", encoding="utf-8")
-    memory = Memory(tmp_path, max_length=10)
+    memory = PinnedMemory(tmp_path, max_length=10)
 
-    with pytest.raises(MemoryRefusedError) as error:
+    with pytest.raises(EditRefusedError) as error:
         memory.edit("tea", "teas")
 
     assert str(error.value) == "memory would use 16 of 10 characters"
@@ -106,7 +106,7 @@ def test_an_edit_that_grows_a_memory_over_the_limit_is_refused(tmp_path: Path) -
 
 def test_an_edit_up_to_the_limit_is_saved(tmp_path: Path) -> None:
     path = tmp_path / "memory.md"
-    memory = Memory(tmp_path, max_length=10)
+    memory = PinnedMemory(tmp_path, max_length=10)
 
     text = memory.edit("", "x" * 10)
 
@@ -115,7 +115,7 @@ def test_an_edit_up_to_the_limit_is_saved(tmp_path: Path) -> None:
 
 
 async def test_an_empty_memory_still_shows_its_budget(tmp_path: Path) -> None:
-    memory = Memory(tmp_path, max_length=100)
+    memory = PinnedMemory(tmp_path, max_length=100)
 
     prompt = await memory.render()
 
@@ -126,7 +126,7 @@ async def test_an_empty_memory_still_shows_its_budget(tmp_path: Path) -> None:
 
 async def test_an_unreadable_memory_fails_the_render(tmp_path: Path) -> None:
     (tmp_path / "memory.md").mkdir()
-    memory = Memory(tmp_path, max_length=100)
+    memory = PinnedMemory(tmp_path, max_length=100)
 
     with pytest.raises(IsADirectoryError):
         await memory.render()
@@ -134,7 +134,7 @@ async def test_an_unreadable_memory_fails_the_render(tmp_path: Path) -> None:
 
 async def test_a_memory_that_is_not_utf8_fails_the_render(tmp_path: Path) -> None:
     (tmp_path / "memory.md").write_bytes(b"\xff")
-    memory = Memory(tmp_path, max_length=100)
+    memory = PinnedMemory(tmp_path, max_length=100)
 
     with pytest.raises(UnicodeDecodeError):
         await memory.render()
@@ -144,7 +144,7 @@ async def test_the_mount_shows_the_memory_as_one_file(tmp_path: Path) -> None:
     path = tmp_path / "memory.md"
     path.write_text("\nMarcin lives in Warsaw.\nLikes tea.", encoding="utf-8")
     os.utime(path, (NOON.timestamp(), NOON.timestamp()))
-    mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
+    mount = PinnedMemoryMount(PinnedMemory(tmp_path, max_length=100))
 
     files = await mount.files()
     text = await mount.read(HERE)
@@ -154,7 +154,7 @@ async def test_the_mount_shows_the_memory_as_one_file(tmp_path: Path) -> None:
 
 
 async def test_the_mount_shows_a_missing_memory_as_an_empty_file(tmp_path: Path) -> None:
-    mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
+    mount = PinnedMemoryMount(PinnedMemory(tmp_path, max_length=100))
 
     files = await mount.files()
 
@@ -162,7 +162,7 @@ async def test_the_mount_shows_a_missing_memory_as_an_empty_file(tmp_path: Path)
 
 
 async def test_an_edit_through_the_mount_shows_in_the_next_render(tmp_path: Path) -> None:
-    memory = Memory(tmp_path, max_length=100)
+    memory = PinnedMemory(tmp_path, max_length=100)
     mount = PinnedMemoryMount(memory)
 
     report = await mount.edit(HERE, "", "Marcin lives in Warsaw.")
@@ -179,7 +179,7 @@ async def test_an_edit_through_the_mount_shows_in_the_next_render(tmp_path: Path
 
 async def test_a_failed_edit_is_refused_with_its_reason(tmp_path: Path) -> None:
     (tmp_path / "memory.md").write_text("likes tea", encoding="utf-8")
-    mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
+    mount = PinnedMemoryMount(PinnedMemory(tmp_path, max_length=100))
 
     with pytest.raises(RefusedError) as error:
         await mount.edit(HERE, "coffee", "juice")
@@ -190,7 +190,7 @@ async def test_a_failed_edit_is_refused_with_its_reason(tmp_path: Path) -> None:
 
 async def test_a_memory_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
     (tmp_path / "memory.md").write_bytes(b"\xff")
-    mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
+    mount = PinnedMemoryMount(PinnedMemory(tmp_path, max_length=100))
     reason = "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
 
     with pytest.raises(RefusedError) as read:
@@ -206,7 +206,7 @@ async def test_a_memory_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
 
 
 async def test_a_failed_write_of_the_memory_is_refused(tmp_path: Path) -> None:
-    mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
+    mount = PinnedMemoryMount(PinnedMemory(tmp_path, max_length=100))
 
     with read_only(tmp_path), pytest.raises(RefusedError) as error:
         await mount.edit(HERE, "", "likes tea")
@@ -220,7 +220,7 @@ async def test_a_failed_write_of_the_memory_is_refused(tmp_path: Path) -> None:
 
 async def test_the_memory_cannot_be_deleted_or_hold_more_files(tmp_path: Path) -> None:
     (tmp_path / "memory.md").write_text("likes tea", encoding="utf-8")
-    mount = PinnedMemoryMount(Memory(tmp_path, max_length=100))
+    mount = PinnedMemoryMount(PinnedMemory(tmp_path, max_length=100))
 
     with pytest.raises(RefusedError) as deleted:
         await mount.delete(HERE)
@@ -239,7 +239,7 @@ async def test_the_memory_cannot_be_deleted_or_hold_more_files(tmp_path: Path) -
 
 
 async def test_an_edit_shows_in_the_next_session_and_not_the_current_one(tmp_path: Path) -> None:
-    memory = Memory(tmp_path, max_length=100)
+    memory = PinnedMemory(tmp_path, max_length=100)
     mount = PinnedMemoryMount(memory)
     context = AgentContext(sections=[memory], temp=TempMount(), failures=FakeFailures())
     empty_prompt = await memory.render()
