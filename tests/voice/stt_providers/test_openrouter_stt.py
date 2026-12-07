@@ -75,6 +75,7 @@ class Harness:
         ]
         self.requests: list[Recorded] = []
         self.config_store = build_config_store()
+        self.zero_data_retention = True
         self._server = server
 
     def stt(self, *, max_retries: int = 0) -> OpenRouterSpeechToText:
@@ -82,6 +83,7 @@ class Harness:
             "test-key",
             "test-model",
             language=self.config_store.language,
+            zero_data_retention=self.zero_data_retention,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
             backoff=0.0,
@@ -142,6 +144,17 @@ async def test_the_audio_is_sent_as_a_base64_wav(harness: Harness) -> None:
     assert recorded.headers["Authorization"] == "Bearer test-key"
 
 
+@pytest.mark.parametrize("zero_data_retention", [True, False])
+async def test_request_carries_the_zero_data_retention_setting(
+    harness: Harness, zero_data_retention: bool
+) -> None:
+    harness.zero_data_retention = zero_data_retention
+
+    await harness.transcribe([frame(0.0, 0.5)])
+
+    assert harness.requests[0].payload["provider"] == {"zdr": zero_data_retention}
+
+
 @pytest.mark.parametrize("language", ["en", "pl"])
 async def test_the_language_setting_is_sent_as_a_hint(harness: Harness, language: str) -> None:
     harness.config_store = build_config_store(language=language)
@@ -150,7 +163,8 @@ async def test_the_language_setting_is_sent_as_a_hint(harness: Harness, language
 
     payload = harness.requests[0].payload
     assert {key: payload[key] for key in payload.keys() - {"model", "input_audio"}} == {
-        "language": language
+        "language": language,
+        "provider": {"zdr": True},
     }
 
 

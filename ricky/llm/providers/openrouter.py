@@ -38,6 +38,7 @@ class OpenRouterCompletion(Completion):
         api_key: str,
         model: str,
         *,
+        zero_data_retention: bool,
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -50,6 +51,7 @@ class OpenRouterCompletion(Completion):
             max_retries=max_retries,
             backoff=backoff,
         )
+        self._zero_data_retention = zero_data_retention
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -62,7 +64,7 @@ class OpenRouterCompletion(Completion):
         )
 
     async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
-        payload = _build_payload(self._model, request)
+        payload = _build_payload(self._model, request, self._zero_data_retention)
         try:
             async with self._session.post("chat/completions", json=payload) as response:
                 if response.status != 200:
@@ -181,11 +183,12 @@ class _ToolCallAccumulator:
         return tool_call
 
 
-def _build_payload(model: str, request: Request) -> dict[str, JsonValue]:
+def _build_payload(model: str, request: Request, zero_data_retention: bool) -> dict[str, JsonValue]:
     payload: dict[str, JsonValue] = {
         "model": model,
         "messages": _convert_messages(request.messages),
         "stream": True,
+        "provider": {"zdr": zero_data_retention},
     }
     if request.tools:
         payload["tools"] = _convert_tools(request.tools)

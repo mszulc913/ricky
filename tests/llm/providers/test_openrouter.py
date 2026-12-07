@@ -126,6 +126,7 @@ class Harness:
     def __init__(self, server: TestServer) -> None:
         self.replies: list[Reply] = [sse(OK_CHUNK)]
         self.requests: list[Recorded] = []
+        self.zero_data_retention = True
         self._server = server
 
     async def collect(
@@ -138,6 +139,7 @@ class Harness:
         completion = OpenRouterCompletion(
             "test-key",
             "test-model",
+            zero_data_retention=self.zero_data_retention,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
             read_timeout=read_timeout,
@@ -295,6 +297,7 @@ async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -
         "model": "test-model",
         "messages": [{"role": "user", "content": "hi"}],
         "stream": True,
+        "provider": {"zdr": True},
         "tools": [
             {
                 "type": "function",
@@ -314,6 +317,17 @@ async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -
     assert harness.requests[0].headers["Authorization"] == "Bearer test-key"
 
 
+@pytest.mark.parametrize("zero_data_retention", [True, False])
+async def test_request_carries_the_zero_data_retention_setting(
+    harness: Harness, zero_data_retention: bool
+) -> None:
+    harness.zero_data_retention = zero_data_retention
+
+    await harness.collect()
+
+    assert harness.requests[0].payload["provider"] == {"zdr": zero_data_retention}
+
+
 async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None:
     request = Request([USER_MESSAGE], tool_choice="none")
 
@@ -323,6 +337,7 @@ async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None
         "model": "test-model",
         "messages": [{"role": "user", "content": "hi"}],
         "stream": True,
+        "provider": {"zdr": True},
     }
 
 
@@ -335,6 +350,7 @@ async def test_a_response_format_asks_for_its_json_schema(harness: Harness) -> N
         "model": "test-model",
         "messages": [{"role": "user", "content": "hi"}],
         "stream": True,
+        "provider": {"zdr": True},
         "response_format": {
             "type": "json_schema",
             "json_schema": {

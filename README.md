@@ -33,7 +33,13 @@ Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/
   "api": {"url": "https://openrouter.ai/api/v1", "key": "sk-or-..."},
   "llm": {"model": "openai/gpt-5.6-luna"},
   "stt": {"model": "mistralai/voxtral-mini-transcribe-3-0"},
-  "tts": {"openrouter": {"model": "mistralai/voxtral-mini-tts-3-0", "voice": "en_paul_neutral"}}
+  "tts": {
+    "openrouter": {"model": "elevenlabs/eleven-v4-turbo", "voice": "george"},
+    "emotion_tags": [
+      "[excited]", "[playful]", "[curious]", "[thoughtful]", "[sad]", "[tired]",
+      "[whispers]", "[laughs]", "[chuckles]", "[sighs]", "[short pause]"
+    ]
+  }
 }
 ```
 
@@ -98,7 +104,7 @@ ricky also keeps these files:
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
 | `~/.cache/ricky` | Voice activity, wake word, speaker and Piper models, downloaded at first start | Always |
 
-ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
+ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. OpenRouter sends these requests only to [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr), and a model without such a provider fails. To allow all providers, set `api.zero_data_retention` to false. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
 
 ## Development
 

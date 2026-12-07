@@ -127,6 +127,13 @@ class ApiConfig(SettingsModel):
         default="",
         description="API key for that service.",
     )
+    zero_data_retention: bool = Field(
+        default=True,
+        description=(
+            "Send chat, speech-to-text and text-to-speech requests only to providers that "
+            "keep no data. A model without such a provider fails."
+        ),
+    )
 
 
 class LlmConfig(SettingsModel):
@@ -287,19 +294,27 @@ class OpenRouterTtsConfig(SettingsModel):
         str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
     ] = Field(
         default="",
-        description="Text-to-speech model identifier, for example mistralai/voxtral-mini-tts-3-0.",
+        description="Text-to-speech model identifier, for example elevenlabs/eleven-v4-turbo.",
     )
     voice: Annotated[
         str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
     ] = Field(
         default="",
-        description="Voice used by the text-to-speech model, for example en_paul_neutral.",
+        description="Voice used by the text-to-speech model, for example george.",
     )
     response_format: Annotated[Literal["pcm", "mp3"], ModelVisible()] = Field(
         default="pcm",
         description=(
             "Audio format requested from the provider: pcm is uncompressed and keeps full "
             "quality, mp3 is smaller. Some models accept only one of them."
+        ),
+    )
+    send_language: Annotated[bool, ModelVisible()] = Field(
+        default=True,
+        description=(
+            "Tell the provider the language to speak, so short answers do not get a wrong "
+            "accent. Set it to false for models that reject it, such as "
+            "elevenlabs/eleven-flash-v2."
         ),
     )
 

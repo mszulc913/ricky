@@ -771,6 +771,7 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
         "tts.openrouter.model",
         "tts.openrouter.voice",
         "tts.openrouter.response_format",
+        "tts.openrouter.send_language",
         "tts.volume_boost",
         "tts.speed",
         "tts.chunking",
