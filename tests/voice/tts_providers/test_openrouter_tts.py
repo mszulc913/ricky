@@ -14,7 +14,7 @@ from ricky.robot import PCM
 from ricky.voice.effects import resample
 from ricky.voice.tts import RetryableTextToSpeechError, TextToSpeechError
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
-from tests.helpers import RecordedTelemetry, spans_named
+from tests.helpers import RecordedTelemetry, build_config_store, spans_named
 
 type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -125,6 +125,9 @@ class Harness:
         self.replies: list[Reply] = [audio()]
         self.requests: list[Recorded] = []
         self.received: list[PCM] = []
+        self.config_store = build_config_store()
+        self.send_language = True
+        self.zero_data_retention = True
         self._server = server
 
     async def stream(
@@ -135,15 +138,8 @@ class Harness:
         response_format: Literal["pcm", "mp3"] = "pcm",
         max_retries: int = 0,
     ) -> list[PCM]:
-        tts = OpenRouterTextToSpeech(
-            "test-key",
-            "test-voice",
-            model="test-model",
-            response_format=response_format,
-            base_url=str(self._server.make_url("/v1")),
-            sample_rate=sample_rate,
-            max_retries=max_retries,
-            backoff=0.0,
+        tts = self.tts(
+            sample_rate=sample_rate, response_format=response_format, max_retries=max_retries
         )
         self.received = []
         try:
@@ -152,6 +148,26 @@ class Harness:
             return self.received
         finally:
             await tts.aclose()
+
+    def tts(
+        self,
+        *,
+        sample_rate: int = SAMPLE_RATE,
+        response_format: Literal["pcm", "mp3"] = "pcm",
+        max_retries: int = 0,
+    ) -> OpenRouterTextToSpeech:
+        return OpenRouterTextToSpeech(
+            "test-key",
+            "test-voice",
+            model="test-model",
+            response_format=response_format,
+            language=self.config_store.language if self.send_language else None,
+            zero_data_retention=self.zero_data_retention,
+            base_url=str(self._server.make_url("/v1")),
+            sample_rate=sample_rate,
+            max_retries=max_retries,
+            backoff=0.0,
+        )
 
     async def speech(
         self,
@@ -274,8 +290,69 @@ async def test_request_carries_input_model_voice_and_auth(harness: Harness) -> N
         "model": "test-model",
         "voice": "test-voice",
         "response_format": "pcm",
+        "provider": {
+            "zdr": True,
+            "options": {
+                "elevenlabs": {"language_code": "en"},
+                "xai": {"language": "en"},
+                "speechify": {"language": "en"},
+                "heygen": {"language": "en"},
+                "assemblyai": {"language": "en"},
+            },
+        },
     }
     assert harness.requests[0].headers["Authorization"] == "Bearer test-key"
+
+
+@pytest.mark.parametrize("zero_data_retention", [True, False])
+async def test_request_carries_the_zero_data_retention_setting(
+    harness: Harness, zero_data_retention: bool
+) -> None:
+    harness.send_language = False
+    harness.zero_data_retention = zero_data_retention
+
+    await harness.speech()
+
+    assert harness.requests[0].payload["provider"] == {"zdr": zero_data_retention}
+
+
+async def test_without_send_language_no_provider_options_are_sent(harness: Harness) -> None:
+    harness.send_language = False
+
+    await harness.speech()
+
+    assert harness.requests[0].payload["provider"] == {"zdr": True}
+
+
+@pytest.mark.parametrize("language", ["en", "pl"])
+async def test_the_language_goes_to_each_provider_under_its_own_field(
+    harness: Harness, language: str
+) -> None:
+    harness.config_store = build_config_store(language=language)
+
+    await harness.speech()
+
+    assert harness.requests[0].payload["provider"]["options"] == {
+        "elevenlabs": {"language_code": language},
+        "xai": {"language": language},
+        "speechify": {"language": language},
+        "heygen": {"language": language},
+        "assemblyai": {"language": language},
+    }
+
+
+async def test_a_language_change_applies_to_the_next_synthesis(harness: Harness) -> None:
+    tts = harness.tts()
+    try:
+        [_ async for _ in tts.stream("hello")]
+        harness.config_store.apply({"language": "pl"})
+        [_ async for _ in tts.stream("cześć")]
+    finally:
+        await tts.aclose()
+
+    assert [
+        recorded.payload["provider"]["options"]["elevenlabs"] for recorded in harness.requests
+    ] == [{"language_code": "en"}, {"language_code": "pl"}]
 
 
 async def test_a_synthesis_is_traced(harness: Harness, otel: RecordedTelemetry) -> None:

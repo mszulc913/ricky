@@ -37,3 +37,7 @@ Check the license of each Piper voice on its model card.
 ## OpenRouter
 
 Set `tts.openrouter.model` and a `tts.openrouter.voice` that the model supports. OpenRouter uses the same API key as the chat model.
+
+To let ricky change how its voice sounds, set `tts.emotion_tags` to the tags that the model reads, such as `[laughs]` or `[whispers]` for `elevenlabs/eleven-v4-turbo`. ricky lists them in the system prompt. A model without tags speaks the brackets aloud, so empty the list when you change to such a model.
+
+ricky tells the provider to speak in `language`, so a short answer such as "Tak." does not get a wrong accent. ElevenLabs, xAI, Speechify, HeyGen and AssemblyAI use it. Other providers, such as Mistral, take the language from the voice. If a model rejects the language, for example `elevenlabs/eleven-flash-v2`, set `tts.openrouter.send_language` to `false`.

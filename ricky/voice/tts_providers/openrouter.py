@@ -7,6 +7,8 @@ import aiohttp
 import miniaudio
 import numpy as np
 
+from ricky.config import Language
+from ricky.config_types import ConfigView
 from ricky.http import api_base, is_retryable_status
 from ricky.robot import PCM
 from ricky.voice.effects import StreamResampler, resample
@@ -15,6 +17,13 @@ from ricky.voice.tts import RetryableTextToSpeechError, TextToSpeech, TextToSpee
 _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _DEFAULT_PCM_RATE = 24_000
 _STREAM_BLOCK_SECONDS = 0.5
+_LANGUAGE_OPTIONS = {
+    "elevenlabs": "language_code",
+    "xai": "language",
+    "speechify": "language",
+    "heygen": "language",
+    "assemblyai": "language",
+}
 
 
 class OpenRouterTextToSpeech(TextToSpeech):
@@ -26,6 +35,8 @@ class OpenRouterTextToSpeech(TextToSpeech):
         response_format: Literal["pcm", "mp3"],
         sample_rate: int,
         *,
+        language: ConfigView[Language] | None,
+        zero_data_retention: bool,
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -41,6 +52,8 @@ class OpenRouterTextToSpeech(TextToSpeech):
             backoff=backoff,
         )
         self._response_format = response_format
+        self._language = language
+        self._zero_data_retention = zero_data_retention
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -53,6 +66,7 @@ class OpenRouterTextToSpeech(TextToSpeech):
         )
 
     async def _attempt(self, text: str) -> AsyncGenerator[PCM]:
+        language = None if self._language is None else self._language.read()
         try:
             async with self._session.post(
                 "audio/speech",
@@ -61,6 +75,7 @@ class OpenRouterTextToSpeech(TextToSpeech):
                     "model": self._model,
                     "voice": self._voice,
                     "response_format": self._response_format,
+                    "provider": _provider_preferences(language, self._zero_data_retention),
                 },
             ) as response:
                 if response.status != 200:
@@ -82,6 +97,17 @@ class OpenRouterTextToSpeech(TextToSpeech):
 
     async def aclose(self) -> None:
         await self._session.close()
+
+
+def _provider_preferences(
+    language: Language | None, zero_data_retention: bool
+) -> dict[str, object]:
+    if language is None:
+        return {"zdr": zero_data_retention}
+    return {
+        "zdr": zero_data_retention,
+        "options": {slug: {field: language} for slug, field in _LANGUAGE_OPTIONS.items()},
+    }
 
 
 async def _stream_pcm(response: aiohttp.ClientResponse, sample_rate: int) -> AsyncGenerator[PCM]:

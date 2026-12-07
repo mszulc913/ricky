@@ -28,6 +28,7 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
         model: str,
         *,
         language: ConfigView[Language],
+        zero_data_retention: bool,
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -38,6 +39,7 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
             model=model, provider="openrouter", max_retries=max_retries, backoff=backoff
         )
         self._language = language
+        self._zero_data_retention = zero_data_retention
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -54,6 +56,7 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
             self._model,
             self._language.read(),
             base64.b64encode(wav_bytes(frames)).decode("ascii"),
+            self._zero_data_retention,
         )
         try:
             async with self._session.post("audio/transcriptions", json=payload) as response:
@@ -96,9 +99,12 @@ class _WireTranscription(BaseModel):
     usage: _WireUsage | None = None
 
 
-def _build_payload(model: str, language: Language, audio_b64: str) -> dict[str, JsonValue]:
+def _build_payload(
+    model: str, language: Language, audio_b64: str, zero_data_retention: bool
+) -> dict[str, JsonValue]:
     return {
         "model": model,
         "input_audio": {"data": audio_b64, "format": "wav"},
         "language": language,
+        "provider": {"zdr": zero_data_retention},
     }
