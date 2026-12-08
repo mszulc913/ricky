@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -13,7 +14,7 @@ logger = get_logger()
 LATEST = "latest"
 
 
-def fetch_backup(
+async def fetch_backup(
     config: BackupConfig,
     *,
     source: str | None,
@@ -26,13 +27,13 @@ def fetch_backup(
         raise BackupError("no backup source: pass --from or set backup.destinations")
     rclone = Rclone(config.rclone_config)
     if name == LATEST:
-        names = rclone.backup_names(source)
+        names = await rclone.backup_names(source)
         if not names:
             raise BackupError(f"no backups at {source}")
         name = names[-1]
     encrypted = directory / name
     logger.info("downloading backup", source=source, backup=name)
-    rclone.download(source, name, encrypted)
+    await rclone.download(source, name, encrypted)
     unpacked = directory / "unpacked"
-    unpack_backup(encrypted, identities, unpacked)
+    await asyncio.to_thread(unpack_backup, encrypted, identities, unpacked)
     return unpacked

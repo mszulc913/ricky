@@ -1,5 +1,6 @@
-import subprocess
+import asyncio
 import sysconfig
+from asyncio.subprocess import PIPE
 from pathlib import Path
 
 from ricky.backup.archive import BACKUP_GLOB, BackupError
@@ -15,30 +16,38 @@ class Rclone:
         self._config = config
         self._executable = executable
 
-    def upload(self, file: Path, remote: str) -> None:
-        self._run("copyto", str(file), _join(remote, file.name))
+    async def upload(self, file: Path, remote: str) -> None:
+        await self._run("copyto", str(file), _join(remote, file.name))
 
-    def download(self, remote: str, name: str, file: Path) -> None:
-        self._run("copyto", _join(remote, name), str(file))
+    async def download(self, remote: str, name: str, file: Path) -> None:
+        await self._run("copyto", _join(remote, name), str(file))
 
-    def backup_names(self, remote: str) -> list[str]:
-        listing = self._run("lsf", "--files-only", "--include", BACKUP_GLOB, remote)
+    async def backup_names(self, remote: str) -> list[str]:
+        listing = await self._run("lsf", "--files-only", "--include", BACKUP_GLOB, remote)
         return sorted(listing.splitlines())
 
-    def delete(self, remote: str, name: str) -> None:
-        self._run("deletefile", _join(remote, name))
+    async def delete(self, remote: str, name: str) -> None:
+        await self._run("deletefile", _join(remote, name))
 
-    def _run(self, *args: str) -> str:
+    async def _run(self, *args: str) -> str:
         argv = [str(self._executable), "--config", str(self._config), *args]
         logger.debug("running rclone", args=args)
         try:
-            result = subprocess.run(argv, check=True, capture_output=True, text=True)
+            process = await asyncio.create_subprocess_exec(*argv, stdout=PIPE, stderr=PIPE)
         except FileNotFoundError:
             raise BackupError(f"rclone not found at {self._executable}") from None
-        except subprocess.CalledProcessError as e:
-            lines = e.stderr.strip().splitlines()
-            raise BackupError(f"rclone {args[0]} failed: {lines[-1] if lines else e}") from None
-        return result.stdout
+        try:
+            stdout, stderr = await process.communicate()
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            await process.wait()
+            raise
+        if process.returncode != 0:
+            lines = stderr.decode(errors="replace").strip().splitlines()
+            reason = lines[-1] if lines else f"exit status {process.returncode}"
+            raise BackupError(f"rclone {args[0]} failed: {reason}")
+        return stdout.decode()
 
 
 def _join(remote: str, name: str) -> str:

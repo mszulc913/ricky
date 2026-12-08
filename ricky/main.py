@@ -70,7 +70,7 @@ def main() -> None:
                     logger.info("backups are off, nothing to back up")
                     return
                 try:
-                    back_up(config, datetime.now(UTC))
+                    asyncio.run(back_up(config, datetime.now(UTC)))
                 except PartialBackupError as e:
                     sys.stderr.write(f"{e}\n")
                     raise SystemExit(PARTIAL_BACKUP_EXIT_CODE) from None
@@ -155,12 +155,14 @@ def _fetch_backup(args: argparse.Namespace, name: str, directory: Path) -> Path:
         if args.identity is None
         else read_identity_file(args.identity)
     )
-    return fetch_backup(
-        open_config_store().current.backup,
-        source=args.source,
-        name=name,
-        identities=identities,
-        directory=directory,
+    return asyncio.run(
+        fetch_backup(
+            open_config_store().current.backup,
+            source=args.source,
+            name=name,
+            identities=identities,
+            directory=directory,
+        )
     )
 
 

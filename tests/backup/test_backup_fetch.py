@@ -33,7 +33,7 @@ def write_rclone_config(tmp_path: Path, remote: str, directory: Path) -> Path:
         ),
     ],
 )
-def test_a_backup_is_fetched_from_the_first_destination(
+async def test_a_backup_is_fetched_from_the_first_destination(
     tmp_path: Path, name: str, expected_backup: str
 ) -> None:
     write_backups(
@@ -48,7 +48,7 @@ def test_a_backup_is_fetched_from_the_first_destination(
     )
     (tmp_path / "work").mkdir()
 
-    unpacked = fetch_backup(
+    unpacked = await fetch_backup(
         config,
         source=None,
         name=name,
@@ -65,11 +65,11 @@ def test_a_backup_is_fetched_from_the_first_destination(
     )
 
 
-def test_a_backup_is_fetched_from_another_source_when_asked(tmp_path: Path) -> None:
+async def test_a_backup_is_fetched_from_another_source_when_asked(tmp_path: Path) -> None:
     write_backups(tmp_path / "usb", tmp_path, "ricky-20261128T110000Z.tar.gz.age")
     (tmp_path / "work").mkdir()
 
-    unpacked = fetch_backup(
+    unpacked = await fetch_backup(
         BackupConfig(destinations=("nowhere:ricky",)),
         source=str(tmp_path / "usb"),
         name=LATEST,
@@ -89,7 +89,7 @@ def test_a_backup_is_fetched_from_another_source_when_asked(tmp_path: Path) -> N
         pytest.param(("{nas}",), "no backups at {nas}", id="empty"),
     ],
 )
-def test_a_fetch_without_a_backup_is_refused(
+async def test_a_fetch_without_a_backup_is_refused(
     tmp_path: Path, destinations: tuple[str, ...], message: str
 ) -> None:
     nas = tmp_path / "nas"
@@ -97,6 +97,8 @@ def test_a_fetch_without_a_backup_is_refused(
     config = BackupConfig(destinations=tuple(d.format(nas=nas) for d in destinations))
 
     with pytest.raises(BackupError) as error:
-        fetch_backup(config, source=None, name=LATEST, identities=[IDENTITY], directory=tmp_path)
+        await fetch_backup(
+            config, source=None, name=LATEST, identities=[IDENTITY], directory=tmp_path
+        )
 
     assert str(error.value) == message.format(nas=nas)
