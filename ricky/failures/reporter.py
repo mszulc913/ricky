@@ -5,8 +5,8 @@ from opentelemetry.trace import get_current_span
 
 from ricky.conversation.inbox import Inbox
 from ricky.failures.failures import Failure, notice_for
-from ricky.llm.prompt import FAILURE_RULES
 from ricky.logging import get_logger
+from ricky.prompts import FAILURE_RULES
 from ricky.sounds import Sound, Sounds
 
 logger = get_logger()

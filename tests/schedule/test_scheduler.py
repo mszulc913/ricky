@@ -11,9 +11,9 @@ from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
 from ricky.llm.agent import Agent
 from ricky.llm.context import AgentContext
-from ricky.llm.prompt import BACKGROUND_RESULT_RULES, REMINDER_RULES
 from ricky.llm.system_prompt import StaticSystemPromptSection
 from ricky.llm.types import IncomingMessage, Message, Text, TextDelta
+from ricky.prompts import BACKGROUND_RESULT_RULES, REMINDER_RULES
 from ricky.schedule import (
     BackgroundJobRunner,
     JobHistory,
