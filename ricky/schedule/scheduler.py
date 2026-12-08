@@ -3,7 +3,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 from ricky.llm.prompt import REMINDER_RULES
 from ricky.logging import get_logger
 from ricky.schedule.background import BackgroundJobRunner

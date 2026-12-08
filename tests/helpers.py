@@ -45,11 +45,11 @@ from ricky.config import (
 from ricky.config_types import ConfigView
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
-from ricky.recordings import FalseWake, Recording
 from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.speakers import GROUP_SIZE, SPEAKERS_DB, Outcome, Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.voice.onnx import ModelDownloadError
+from ricky.voice.recordings import FalseWake, Recording
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.vad import SILERO_MODEL_URL
 from ricky.voice.voiceprint import Voiceprint

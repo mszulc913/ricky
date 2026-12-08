@@ -15,7 +15,6 @@ from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.paths import listening_socket_path
-from ricky.recordings import RECORDINGS, Recorder
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
@@ -25,6 +24,7 @@ from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
 from ricky.voice.onnx import ModelDownloadError, download_model
+from ricky.voice.recordings import RECORDINGS, Recorder
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText

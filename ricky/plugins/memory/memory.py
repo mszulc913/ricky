@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 from ricky.plugins.memory.document import Document
 from ricky.sdk import (
     HERE,

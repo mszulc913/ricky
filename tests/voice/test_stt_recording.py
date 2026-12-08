@@ -9,8 +9,8 @@ from opentelemetry import trace
 from structlog.testing import capture_logs
 
 from ricky.config import ConfigStore, RecordingsConfig, SttConfig
-from ricky.recordings import Recorder, Recording, RecordingStore
 from ricky.robot import AudioFrame
+from ricky.voice.recordings import Recorder, Recording, RecordingStore
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.wav import wav_bytes

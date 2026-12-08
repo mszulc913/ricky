@@ -9,7 +9,6 @@ import numpy as np
 
 from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
-from ricky.recordings import RECORDINGS, RecordingStore
 from ricky.speakers import (
     SPEAKER_MODEL,
     SPEAKERS_DB,
@@ -29,6 +28,7 @@ from ricky.speakers import (
 )
 from ricky.speakers.pool import Group
 from ricky.storage import Storage
+from ricky.voice.recordings import RECORDINGS, RecordingStore
 from ricky.voice.voiceprint import Voiceprint
 
 MAP_LIMIT = 1200

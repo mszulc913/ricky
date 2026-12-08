@@ -6,7 +6,7 @@ from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
 from ricky.config_types import ConfigView
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 from ricky.logging import get_logger
 from ricky.plugins.memory.document import Document
 from ricky.sdk import EditRefusedError, File, Mount, PathNotFoundError, RefusedError, first_line
