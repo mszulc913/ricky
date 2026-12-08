@@ -28,7 +28,6 @@ from ricky.fs import TempMount
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext, ClosedSession, Draft
-from ricky.llm.prompt import silence_limit, silence_tick, wait_over
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import (
@@ -40,6 +39,7 @@ from ricky.llm.types import (
     TextDelta,
     TurnEvent,
 )
+from ricky.prompts import silence_limit, silence_tick, wait_over
 from ricky.robot import Activity
 from ricky.speakers import Speakers
 from tests.fakes import FakeCompletion, FakeFailures, FakeMotionDevice

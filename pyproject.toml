@@ -52,7 +52,7 @@ include = ["ricky*"]
 "ricky.deploy_assets" = ["*.service"]
 "ricky.dashboard" = ["static/*", "static/fonts/*"]
 "ricky.voice.wake" = ["*.onnx"]
-"ricky.llm" = ["RICKY.md"]
+"ricky" = ["RICKY.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
