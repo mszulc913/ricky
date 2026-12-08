@@ -28,17 +28,7 @@ from ricky.config import (
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
 from ricky.llm.completion import Request
-from ricky.llm.prompt import (
-    BACKGROUND_JOB_RULES,
-    CONVERSATION_PROMPT,
-    DEFAULT_PERSONA,
-    HISTORY_PREAMBLE,
-    REMINDER_RULES,
-    STRUCTURED_SUMMARY_PROMPT,
-    SUMMARY_PROMPT,
-    SYSTEM_PROMPT,
-    EmotionTagsSection,
-)
+from ricky.llm.prompt import HISTORY_PREAMBLE, STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
 from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
@@ -51,6 +41,14 @@ from ricky.plugins.memory.notes import Note, Notes, NotesFile
 from ricky.plugins.memory.topics import Topics, TopicsMount
 from ricky.plugins.web.fetch import Page
 from ricky.plugins.web.search import SearchResult
+from ricky.prompts import (
+    BACKGROUND_JOB_RULES,
+    CONVERSATION_PROMPT,
+    DEFAULT_PERSONA,
+    REMINDER_RULES,
+    SYSTEM_PROMPT,
+    EmotionTagsSection,
+)
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs

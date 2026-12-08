@@ -1,6 +1,6 @@
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
@@ -20,7 +20,6 @@ from ricky.llm.system_prompt import SystemPromptSection
 from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
 from ricky.logging import get_logger
-from ricky.tools.files import spill
 from ricky.tracing import current_trace_id
 
 logger = get_logger()
@@ -49,6 +48,7 @@ class AgentContext:
         tools: Sequence[Tool] = (),
         *,
         temp: TempMount,
+        spill: Callable[[str, str], str] = lambda _name, text: text,
         failures: Failures,
         listeners: Sequence[SessionListener] = (),
         storage: SessionStore | None = None,
@@ -63,6 +63,7 @@ class AgentContext:
         self._store = storage
         self._background = background
         self._temp = temp
+        self._spill = spill
         self._failures = failures
         self._listeners = tuple(listeners)
         self._session: _Session | None = None
@@ -95,7 +96,7 @@ class AgentContext:
             raise RuntimeError("a turn needs an open session")
         for listener in self._listeners:
             listener.turn_started(incoming.message.text)
-        return Draft(self._session, incoming, self._tools, self._temp)
+        return Draft(self._session, incoming, self._tools, self._spill)
 
     async def close_session(self) -> ClosedSession | None:
         session, self._session = self._session, None
@@ -114,12 +115,12 @@ class Draft:
         session: "_Session",
         incoming: IncomingMessage,
         tools: Sequence[Tool],
-        temp: TempMount,
+        spill: Callable[[str, str], str],
     ) -> None:
         self._session = session
         self._tools = tuple(tools)
         self._tools_by_name = {tool.name: tool for tool in tools}
-        self._temp = temp
+        self._spill = spill
         self._history = session.messages()
         self._session_name = (
             incoming.message.text if incoming.session_name is None else incoming.session_name
@@ -142,7 +143,7 @@ class Draft:
         self._steps.append(_Reply(stream))
 
     def add_tool_result(self, call: ToolCall, result: str) -> str:
-        shown = spill(self._temp, call.name, result)
+        shown = self._spill(call.name, result)
         self._steps.append(
             MessageEntry(message=_tool_message(call, shown), trace_id=current_trace_id())
         )

@@ -7,8 +7,9 @@ from zoneinfo import ZoneInfo
 from opentelemetry.trace import SpanContext
 
 from ricky.config_types import ConfigView
-from ricky.llm.prompt import system_notice, utterance
+from ricky.llm.prompt import utterance
 from ricky.llm.types import IncomingMessage, Message, Text
+from ricky.prompts import system_notice
 from ricky.speakers import SpeakerRecognition
 from ricky.tracing import InputKind
 

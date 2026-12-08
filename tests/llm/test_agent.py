@@ -3,6 +3,7 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import override
 
@@ -34,6 +35,7 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.tools.files import spill
 from ricky.tools.session import Move, Sleep, Wait
 from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import (
@@ -136,10 +138,12 @@ def build(
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
     tools = tools or [Move(["nod"]), Sleep()]
+    temp = TempMount()
     context = AgentContext(
         sections=(),
         tools=tools,
-        temp=TempMount(),
+        temp=temp,
+        spill=partial(spill, temp),
         failures=FakeFailures(),
         storage=storage,
     )

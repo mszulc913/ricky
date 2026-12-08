@@ -9,9 +9,9 @@ from ricky.config_types import ConfigView
 from ricky.conversation.inbox import Delivery, Inbox
 from ricky.llm.agent import Agent
 from ricky.llm.context import AgentContext, Draft
-from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, system_notice
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.logging import get_logger
+from ricky.prompts import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, system_notice
 from ricky.schedule.history import JobHistory, RunKind
 from ricky.schedule.jobs import DueJob
 from ricky.tasks import BackgroundTasks

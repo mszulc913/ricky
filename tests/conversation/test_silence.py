@@ -2,7 +2,7 @@ import asyncio
 
 from ricky.config import ConversationConfig
 from ricky.conversation.silence import RequestedWait, SilenceClock
-from ricky.llm.prompt import silence_limit, silence_tick, wait_over
+from ricky.prompts import silence_limit, silence_tick, wait_over
 from tests.helpers import build_config_store, until
 
 TIMEOUT = 0.05

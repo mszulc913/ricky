@@ -5,10 +5,11 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from ricky.fs import File, PathNotFoundError
-from ricky.llm.prompt import CUT_OFF_NOTE, system_notice, utterance
+from ricky.llm.prompt import CUT_OFF_NOTE, utterance
 from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionEntry, SessionID, SummaryEntry
 from ricky.llm.types import Message, Role, Text, ToolCall
+from ricky.prompts import system_notice
 from tests.helpers import TIMEZONE, write_session_header
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
