@@ -3,9 +3,9 @@ from typing import NamedTuple
 
 from ricky.failures import Failures, WakeVerificationFailed
 from ricky.logging import get_logger
-from ricky.recordings import Recorder
 from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.tracing import WakeOutcome, trace_wake
+from ricky.voice.recordings import Recorder
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToText, TranscriptionError
 from ricky.voice.wake.detector import Wake, WakeDetector

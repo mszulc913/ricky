@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import Field, TypeAdapter
 
-from ricky.files import append_durable, read_records
+from ricky.durable import append_durable, read_records
 from ricky.llm.storage.base import (
     EntryID,
     MessageEntry,

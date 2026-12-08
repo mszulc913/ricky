@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ricky.config import RecordingsConfig, SttConfig
 from ricky.config_types import ConfigView
-from ricky.files import write_atomic
+from ricky.durable import write_atomic
 from ricky.logging import get_logger
 from ricky.robot import AudioFrame
 from ricky.tracing import current_trace_id

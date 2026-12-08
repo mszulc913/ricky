@@ -10,7 +10,6 @@ import numpy as np
 from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
 from ricky.paths import speakers_path
-from ricky.recordings import RECORDINGS, RecordingStore
 from ricky.speakers import (
     GROUP_SIZE,
     UNKNOWN_SPEAKER_PREFIX,
@@ -27,6 +26,7 @@ from ricky.speakers import (
 )
 from ricky.speakers.pool import Group
 from ricky.storage import Storage
+from ricky.voice.recordings import RECORDINGS, RecordingStore
 from ricky.voice.voiceprint import TITANET_SMALL, Voiceprint
 
 MAP_LIMIT = 1200

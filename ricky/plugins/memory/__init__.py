@@ -3,7 +3,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 from ricky.plugins.memory.memory import MEMORY, PinnedMemory, PinnedMemoryMount
 from ricky.plugins.memory.notes import Note, Notes, NotesFile
 from ricky.plugins.memory.topics import Topics, TopicsMount

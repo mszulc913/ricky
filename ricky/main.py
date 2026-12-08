@@ -10,6 +10,7 @@ from getpass import getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ricky.app import RickyApp
 from ricky.backup import (
     LATEST,
     PARTIAL_BACKUP_EXIT_CODE,
@@ -33,7 +34,6 @@ from ricky.dashboard.errors import DashboardError
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
-from ricky.reachy import RickyApp
 from ricky.remote import RemoteError, ShellHost
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve

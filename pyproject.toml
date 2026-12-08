@@ -28,7 +28,7 @@ dependencies = [
 keywords = [""]
 
 [project.entry-points."reachy_mini_apps"]
-ricky = "ricky.reachy:RickyApp"
+ricky = "ricky.app:RickyApp"
 
 [project.scripts]
 ricky = "ricky.main:main"
