@@ -177,7 +177,7 @@ def test_the_deploy_command_passes_its_flags_through(
     assert captured == {
         **expected,
         "config": Config.model_validate(DEPLOYABLE_SETTINGS) if copy_settings else None,
-        "overridden": frozenset({"timezone"}) if copy_settings else frozenset(),
+        "pinned_detected": frozenset({"timezone"}) if copy_settings else frozenset(),
         **({"confirm": _confirm_overrides} if copy_settings else {"confirm": None}),
         "unpacked_backup": None,
     }
@@ -201,7 +201,7 @@ def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
     assert captured == {
         "host": ShellHost(),
         "config": None,
-        "overridden": frozenset(),
+        "pinned_detected": frozenset(),
         "confirm": None,
         "project_root": Path(),
         "back_up": True,
@@ -230,7 +230,7 @@ def test_the_deploy_command_creates_and_ships_a_missing_dashboard_token(
     assert captured == {
         "host": ShellHost(),
         "config": Config.model_validate({**settings, "dashboard": {"token": token}}),
-        "overridden": frozenset({"timezone"}),
+        "pinned_detected": frozenset({"timezone"}),
         "confirm": _confirm_overrides,
         "project_root": Path(),
         "back_up": True,

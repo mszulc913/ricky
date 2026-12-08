@@ -5,8 +5,8 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from ricky.fs import File, PathNotFoundError
-from ricky.llm.conversations import ConversationsMount
 from ricky.llm.prompt import CUT_OFF_NOTE, system_notice, utterance
+from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionEntry, SessionID, SummaryEntry
 from ricky.llm.types import Message, Role, Text, ToolCall
 from tests.helpers import TIMEZONE, write_session_header
@@ -19,7 +19,7 @@ def said(role: Role, text: str, at: datetime) -> MessageEntry:
     return MessageEntry(message=Message(role=role, content=[Text(content=text)]), timestamp=at)
 
 
-async def write_conversation(
+async def write_session(
     store: JsonlSessionStore,
     name: str,
     start: datetime,
@@ -35,7 +35,7 @@ async def write_conversation(
 async def test_a_past_conversation_shows_its_summary_and_what_was_said(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     call = ToolCall(id="call-1", name="read_file", arguments="{}")
-    await write_conversation(
+    await write_session(
         store,
         "What about the dentist?",
         NOON,
@@ -52,7 +52,7 @@ async def test_a_past_conversation_shows_its_summary_and_what_was_said(tmp_path:
             SummaryEntry(title="Dentist", points=("It is on Friday.", "Bring the\ncard.")),
         ],
     )
-    mount = ConversationsMount(store, TIMEZONE)
+    mount = SessionsMount(store, TIMEZONE)
     path = PurePosixPath("2026/11/29-1300.md")
     expected = (
         "Dentist\n"
@@ -81,13 +81,13 @@ async def test_each_recognized_speaker_gets_a_line_with_their_name(tmp_path: Pat
             utterance("and\neggs", "u-2", "unknown-3"),
         ]
     )
-    await write_conversation(
+    await write_session(
         store,
         "errands",
         NOON,
         [said("user", heard, NOON), said("user", "anything else?", NOON)],
     )
-    mount = ConversationsMount(store, TIMEZONE)
+    mount = SessionsMount(store, TIMEZONE)
 
     text = await mount.read(PurePosixPath("2026/11/29-1300.md"))
 
@@ -117,7 +117,7 @@ async def test_a_tool_call_shows_as_one_line_with_its_arguments(
 ) -> None:
     store = JsonlSessionStore(tmp_path)
     call = ToolCall(id="call-1", name="edit_file", arguments=arguments)
-    await write_conversation(
+    await write_session(
         store,
         "errands",
         NOON,
@@ -126,7 +126,7 @@ async def test_a_tool_call_shows_as_one_line_with_its_arguments(
             said("tool", "Used 16 of 4000 characters.", NOON),
         ],
     )
-    mount = ConversationsMount(store, TIMEZONE)
+    mount = SessionsMount(store, TIMEZONE)
 
     text = await mount.read(PurePosixPath("2026/11/29-1300.md"))
 
@@ -146,14 +146,14 @@ async def test_a_conversation_without_a_summary_starts_with_its_name(
     tmp_path: Path, background: bool, expected: str
 ) -> None:
     store = JsonlSessionStore(tmp_path)
-    await write_conversation(
+    await write_session(
         store,
         "Check\nthe oven.",
         NOON,
         [said("assistant", "The oven is off.", NOON)],
         background=background,
     )
-    mount = ConversationsMount(store, TIMEZONE)
+    mount = SessionsMount(store, TIMEZONE)
 
     text = await mount.read(PurePosixPath("2026/11/29-1300.md"))
 
@@ -162,10 +162,10 @@ async def test_a_conversation_without_a_summary_starts_with_its_name(
 
 async def test_each_conversation_gets_a_path_from_its_local_start(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    await write_conversation(store, "second", NOON + timedelta(seconds=30), [])
-    await write_conversation(store, "first", NOON, [])
-    await write_conversation(store, "new year", datetime(2026, 12, 31, 23, 30, tzinfo=UTC), [])
-    mount = ConversationsMount(store, TIMEZONE)
+    await write_session(store, "second", NOON + timedelta(seconds=30), [])
+    await write_session(store, "first", NOON, [])
+    await write_session(store, "new year", datetime(2026, 12, 31, 23, 30, tzinfo=UTC), [])
+    mount = SessionsMount(store, TIMEZONE)
 
     files = await mount.files()
 
@@ -190,7 +190,7 @@ async def test_the_conversation_that_is_open_shows_only_after_it_closes(tmp_path
     store = JsonlSessionStore(tmp_path)
     metadata = await store.create_session("errands")
     await store.append(metadata.id, said("user", "buy milk", NOON))
-    mount = ConversationsMount(store, TIMEZONE)
+    mount = SessionsMount(store, TIMEZONE)
     path = PurePosixPath(f"{metadata.timestamp.astimezone(TIMEZONE.read()):%Y/%m/%d-%H%M}.md")
 
     while_open = await mount.files()
@@ -204,8 +204,8 @@ async def test_the_conversation_that_is_open_shows_only_after_it_closes(tmp_path
 async def test_a_conversation_keeps_its_path_when_an_earlier_one_closes(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     talk = await store.create_session("talk")
-    await write_conversation(store, "job", talk.timestamp + timedelta(microseconds=1), [])
-    mount = ConversationsMount(store, TIMEZONE)
+    await write_session(store, "job", talk.timestamp + timedelta(microseconds=1), [])
+    mount = SessionsMount(store, TIMEZONE)
     start = f"{talk.timestamp.astimezone(TIMEZONE.read()):%Y/%m/%d-%H%M}"
 
     while_open = await mount.files()
@@ -221,8 +221,8 @@ async def test_a_conversation_keeps_its_path_when_an_earlier_one_closes(tmp_path
 
 async def test_a_summary_written_after_a_read_shows_in_the_next_read(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    session_id = await write_conversation(store, "errands", NOON, [said("user", "milk", NOON)])
-    mount = ConversationsMount(store, TIMEZONE)
+    session_id = await write_session(store, "errands", NOON, [said("user", "milk", NOON)])
+    mount = SessionsMount(store, TIMEZONE)
     path = PurePosixPath("2026/11/29-1300.md")
 
     before = await mount.read(path)
@@ -235,9 +235,9 @@ async def test_a_summary_written_after_a_read_shows_in_the_next_read(tmp_path: P
 
 async def test_a_broken_session_file_is_skipped(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    await write_conversation(store, "errands", NOON, [said("user", "milk", NOON)])
+    await write_session(store, "errands", NOON, [said("user", "milk", NOON)])
     (tmp_path / "broken.jsonl").write_text("{", encoding="utf-8")
-    mount = ConversationsMount(store, TIMEZONE)
+    mount = SessionsMount(store, TIMEZONE)
 
     files = await mount.files()
 
@@ -246,8 +246,8 @@ async def test_a_broken_session_file_is_skipped(tmp_path: Path) -> None:
 
 async def test_a_conversation_deleted_after_a_listing_is_not_found(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
-    session_id = await write_conversation(store, "errands", NOON, [said("user", "milk", NOON)])
-    mount = ConversationsMount(store, TIMEZONE)
+    session_id = await write_session(store, "errands", NOON, [said("user", "milk", NOON)])
+    mount = SessionsMount(store, TIMEZONE)
     path = PurePosixPath("2026/11/29-1300.md")
     await mount.files()
     store.session_path(session_id).unlink()

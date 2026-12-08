@@ -34,8 +34,8 @@ class HostAudioDevice(AudioDevice):
         self._clock = PlaybackClock()
 
         devices = miniaudio.Devices()
-        microphone_id = find_device(devices.get_captures(), input_device)
-        speaker_id = find_device(devices.get_playbacks(), output_device)
+        input_id = find_device(devices.get_captures(), input_device)
+        output_id = find_device(devices.get_playbacks(), output_device)
 
         # The caller has nothing to close until __init__ returns, so a device
         # already open when a later one fails has to be closed here.
@@ -45,7 +45,7 @@ class HostAudioDevice(AudioDevice):
                 nchannels=1,
                 sample_rate=SAMPLE_RATE,
                 buffersize_msec=BUFFER_MILLISECONDS,
-                device_id=microphone_id,
+                device_id=input_id,
             )
             opening.callback(microphone.close)
             speaker = miniaudio.PlaybackDevice(
@@ -53,7 +53,7 @@ class HostAudioDevice(AudioDevice):
                 nchannels=1,
                 sample_rate=SAMPLE_RATE,
                 buffersize_msec=BUFFER_MILLISECONDS,
-                device_id=speaker_id,
+                device_id=output_id,
             )
             opening.callback(speaker.close)
             recording = self._record()

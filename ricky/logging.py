@@ -105,7 +105,7 @@ def _pre_chain(timestamp: structlog.processors.TimeStamper) -> list[Any]:
     ]
 
 
-def get_uvicorn_log_config(log_level: str) -> dict:
+def uvicorn_log_config(log_level: str) -> dict:
     level = log_level.upper()
     return {
         "version": 1,

@@ -22,8 +22,8 @@ from ricky.dashboard.auth import (
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.listening import ListeningFeed
 from ricky.dashboard.network import dashboard_urls, local_addresses
+from ricky.dashboard.sessions import EntriesEvent, SessionEvent, SessionFeed
 from ricky.dashboard.tls import ensure_certificate, server_context
-from ricky.dashboard.transcripts import EntriesEvent, SessionEvent, TranscriptFeed
 from ricky.llm.storage import CONVERSATIONS
 from ricky.logging import get_logger
 from ricky.paths import dashboard_dir, listening_socket_path, telemetry_path
@@ -36,7 +36,7 @@ _STATIC = Path(__file__).parent / "static"
 _CONFIG_STORE = web.AppKey("config_store", ConfigStore)
 _METRICS = web.AppKey("metrics", system.MetricsHistory)
 _LISTENING = web.AppKey("listening", ListeningFeed)
-_TRANSCRIPTS = web.AppKey("transcripts", TranscriptFeed)
+_SESSIONS = web.AppKey("sessions", SessionFeed)
 _REDIRECT = web.AppKey("redirect", web.AppRunner)
 _SESSION_TOKEN = web.RequestKey("session_token", str)
 _LISTENING_CLOCK_EVERY = 1.0
@@ -70,13 +70,13 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app[_CONFIG_STORE] = config_store
     app[_METRICS] = system.MetricsHistory()
     app[_LISTENING] = ListeningFeed(listening_socket_path())
-    app[_TRANSCRIPTS] = TranscriptFeed(
+    app[_SESSIONS] = SessionFeed(
         lambda: Storage(config_store.current.storage.root).directory(CONVERSATIONS)
     )
     app.on_startup.append(_start_metrics)
     app.on_startup.append(_start_listening)
-    app.on_startup.append(_start_transcripts)
-    app.on_shutdown.append(_stop_transcripts)
+    app.on_startup.append(_start_sessions)
+    app.on_shutdown.append(_stop_sessions)
     app.on_shutdown.append(_stop_listening)
     app.on_cleanup.append(_stop_metrics)
     app.on_response_prepare.append(_add_security_headers)
@@ -91,10 +91,10 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_get("/api/status", _status)
     app.router.add_get("/api/vitals", _vitals)
     app.router.add_get("/api/listening/stream", _listening_stream)
-    app.router.add_get("/api/conversations", _conversations)
-    app.router.add_get("/api/conversations/stream", _conversations_stream)
-    app.router.add_get("/api/conversations/{session_id}", _conversation)
-    app.router.add_get("/api/conversations/{session_id}/export", _export_conversation)
+    app.router.add_get("/api/conversations", _sessions)
+    app.router.add_get("/api/conversations/stream", _sessions_stream)
+    app.router.add_get("/api/conversations/{session_id}", _session)
+    app.router.add_get("/api/conversations/{session_id}/export", _export_session)
     for kind in data.RECORDING_KINDS:
         app.router.add_get(f"/api/{kind}", _recordings(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}", _recording(kind))
@@ -263,14 +263,14 @@ async def _listening_stream(request: web.Request) -> web.StreamResponse:
     return response
 
 
-async def _conversations(request: web.Request) -> web.Response:
+async def _sessions(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     rows = await data.sessions(config, request.query.get("q", ""))
     return web.json_response({"sessions": rows})
 
 
-async def _conversations_stream(request: web.Request) -> web.StreamResponse:
-    feed = request.app[_TRANSCRIPTS]
+async def _sessions_stream(request: web.Request) -> web.StreamResponse:
+    feed = request.app[_SESSIONS]
     response = web.StreamResponse(
         headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"}
     )
@@ -299,7 +299,7 @@ async def _conversations_stream(request: web.Request) -> web.StreamResponse:
     return response
 
 
-async def _conversation(request: web.Request) -> web.Response:
+async def _session(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     detail = await data.session_detail(config, request.match_info["session_id"])
     if detail is None:
@@ -307,7 +307,7 @@ async def _conversation(request: web.Request) -> web.Response:
     return web.json_response(detail)
 
 
-async def _export_conversation(request: web.Request) -> web.StreamResponse:
+async def _export_session(request: web.Request) -> web.StreamResponse:
     config = request.app[_CONFIG_STORE].current
     path = data.session_file(config, request.match_info["session_id"])
     if path is None:
@@ -497,12 +497,12 @@ async def _stop_listening(app: web.Application) -> None:
     app[_LISTENING].stop()
 
 
-async def _start_transcripts(app: web.Application) -> None:
-    await app[_TRANSCRIPTS].start()
+async def _start_sessions(app: web.Application) -> None:
+    await app[_SESSIONS].start()
 
 
-async def _stop_transcripts(app: web.Application) -> None:
-    await app[_TRANSCRIPTS].stop()
+async def _stop_sessions(app: web.Application) -> None:
+    await app[_SESSIONS].stop()
 
 
 def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:
