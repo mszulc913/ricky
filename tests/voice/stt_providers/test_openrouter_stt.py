@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ from opentelemetry.trace import StatusCode
 from structlog.testing import capture_logs
 
 from ricky.robot import AudioFrame
-from ricky.voice.stt import TranscriptionError
+from ricky.voice.stt import TRANSCRIPTION_DEADLINE, TranscriptionError
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.wav import wav_bytes
 from tests.helpers import RecordedTelemetry, build_config_store, spans_named
@@ -42,6 +43,14 @@ def failure(code: int) -> Reply:
 def malformed_body() -> Reply:
     async def reply(_request: web.Request) -> web.StreamResponse:
         return web.Response(text="not json", content_type="application/json")
+
+    return reply
+
+
+def stalled() -> Reply:
+    async def reply(_request: web.Request) -> web.StreamResponse:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
 
     return reply
 
@@ -78,7 +87,13 @@ class Harness:
         self.zero_data_retention = True
         self._server = server
 
-    def stt(self, *, max_retries: int = 0) -> OpenRouterSpeechToText:
+    def stt(
+        self,
+        *,
+        max_retries: int = 0,
+        backoff: float = 0.0,
+        deadline: float = TRANSCRIPTION_DEADLINE,
+    ) -> OpenRouterSpeechToText:
         return OpenRouterSpeechToText(
             "test-key",
             "test-model",
@@ -86,11 +101,19 @@ class Harness:
             zero_data_retention=self.zero_data_retention,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
-            backoff=0.0,
+            backoff=backoff,
+            deadline=deadline,
         )
 
-    async def transcribe(self, frames: Sequence[AudioFrame], *, max_retries: int = 0) -> str:
-        async with self.stt(max_retries=max_retries) as stt:
+    async def transcribe(
+        self,
+        frames: Sequence[AudioFrame],
+        *,
+        max_retries: int = 0,
+        backoff: float = 0.0,
+        deadline: float = TRANSCRIPTION_DEADLINE,
+    ) -> str:
+        async with self.stt(max_retries=max_retries, backoff=backoff, deadline=deadline) as stt:
             return await stt.transcribe(frames)
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
@@ -267,6 +290,33 @@ async def test_dropped_connection_is_retried(harness: Harness) -> None:
 
     assert text == "hello"
     assert len(harness.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("reply", "backoff"),
+    [
+        pytest.param(stalled(), 0.0, id="stalled-response"),
+        pytest.param(failure(500), 60.0, id="backoff-past-the-deadline"),
+    ],
+)
+async def test_one_deadline_bounds_every_attempt(
+    harness: Harness, otel: RecordedTelemetry, reply: Reply, backoff: float
+) -> None:
+    harness.replies = [reply]
+
+    with pytest.raises(TranscriptionError) as raised:
+        await harness.transcribe([frame(0.5)], max_retries=2, backoff=backoff, deadline=0.2)
+
+    assert str(raised.value) == "no transcript within 0.2 seconds"
+    assert len(harness.requests) == 1
+    [span] = spans_named(otel, "speech_to_text test-model")
+    assert dict(span.attributes or {}) == {
+        "gen_ai.operation.name": "speech_to_text",
+        "gen_ai.provider.name": "openrouter",
+        "gen_ai.request.model": "test-model",
+        "error.type": "TranscriptionError",
+    }
+    assert span.status.status_code is StatusCode.ERROR
 
 
 async def test_malformed_body_raises(harness: Harness) -> None:
