@@ -20,7 +20,7 @@ from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
-from ricky.speakers import Speakers, VoiceStore
+from ricky.speakers import SPEAKER_MODEL, Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
@@ -31,7 +31,7 @@ from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import SILERO_MODEL_URL, VAD, PublishedVAD, SileroVAD
-from ricky.voice.voiceprint import TITANET_SMALL, SpeakerEncoder, TitaNetEncoder
+from ricky.voice.voiceprint import SpeakerEncoder, TitaNetEncoder
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels
 
@@ -241,7 +241,7 @@ def _build_speaker_encoder(
     if not config_store.current.speakers.enabled:
         return None
     try:
-        return TitaNetEncoder(TITANET_SMALL, models(TITANET_SMALL.url))
+        return TitaNetEncoder(SPEAKER_MODEL, models(SPEAKER_MODEL.url))
     except ModelDownloadError:
         logger.exception("speaker recognition is off: its model could not be downloaded")
         return None

@@ -1,7 +1,7 @@
 import json
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import astuple
+from dataclasses import astuple, replace
 
 import numpy as np
 import pytest
@@ -10,6 +10,7 @@ from structlog.testing import capture_logs
 from ricky.paths import speakers_path
 from ricky.speakers import (
     AnswerResult,
+    HeardUtterance,
     Outcome,
     PooledUtterance,
     Profiles,
@@ -19,8 +20,11 @@ from ricky.speakers import (
     SpeakerRecognition,
     Speakers,
     VoiceStore,
+    assign_voice,
+    move_group,
+    voice_pool,
 )
-from ricky.speakers.store import POOL_LIMIT
+from ricky.speakers.store import POOL_LIMIT, Placement
 from ricky.tools.speakers import RecognizeSpeaker
 from ricky.voice.voiceprint import Voiceprint
 from tests.fakes import SPEAKER_MODEL
@@ -73,6 +77,20 @@ def hear(speakers: Speakers, voiceprint: Voiceprint, times: int = 1) -> list[str
 
 def profile_sizes(store: VoiceStore) -> dict[str, int]:
     return {speaker_id: len(items) for speaker_id, items in store.voiceprints().items()}
+
+
+def save_heard(
+    store: VoiceStore, key: str, at_ns: int, voiceprint: Voiceprint, *, pooled: bool = True
+) -> None:
+    store.save_utterance(
+        HeardUtterance(key, f"trace-{key}", at_ns, f"said {key}", "unknown-new", voiceprint, pooled)
+    )
+
+
+def save_profile(store: VoiceStore, speaker: Speaker, voiceprint: Voiceprint, *keys: str) -> None:
+    for key in keys:
+        save_heard(store, key, 0, voiceprint, pooled=False)
+    store.move(speaker, [PooledUtterance(key, 0, voiceprint) for key in keys])
 
 
 def with_broken_store() -> Speakers:
@@ -671,3 +689,90 @@ def test_a_voice_is_scored_against_one_named_profile(speaker_id: str, score: obj
     scored = profiles.score(speaker_id, direction(0, 1, 1))
 
     assert scored == score
+
+
+@pytest.mark.parametrize(
+    ("cluster_threshold", "groups"),
+    [(0.5, [["a", "b"], ["c"]]), (0.95, [["a"], ["b"], ["c"]])],
+    ids=["near-voices-group", "strict-model"],
+)
+def test_the_pool_of_a_store_groups_its_unknown_voices_by_the_threshold_of_the_model(
+    cluster_threshold: float, groups: list[list[str]]
+) -> None:
+    store = open_store()
+    save_heard(store, "a", 1, GUEST_VOICE)
+    save_heard(store, "b", 2, direction(0, 2, 1))
+    save_heard(store, "c", 3, OTHER_GUEST_VOICE)
+    save_heard(store, "matched", 4, GUEST_VOICE, pooled=False)
+    model = replace(SPEAKER_MODEL, cluster_threshold=cluster_threshold)
+
+    pool = voice_pool(store, model)
+
+    assert [[item.key for item in group.utterances] for group in pool.groups()] == groups
+
+
+@pytest.mark.parametrize("in_profile", [True, False], ids=["in-a-profile", "matched-only"])
+def test_assigning_a_voice_moves_it_into_the_profile_and_records_the_check(
+    in_profile: bool,
+) -> None:
+    store = open_store()
+    save_profile(store, ANNA, GUEST_VOICE, "taught")
+    if in_profile:
+        save_profile(store, MARCIN, MARCIN_VOICE, "message", "other")
+    else:
+        save_profile(store, MARCIN, MARCIN_VOICE, "other")
+        save_heard(store, "message", 1, MARCIN_VOICE, pooled=False)
+
+    assign_voice(store, "message", ANNA)
+
+    assert store.reviews() == {"message": Review(None, "anna")}
+    assert store.placement("message") == Placement("anna", 3)
+    assert [item.key for item in store.voiceprints()["marcin"]] == ["other"]
+
+
+def test_assigning_a_voice_to_the_profile_it_is_in_keeps_it_there() -> None:
+    store = open_store()
+    save_profile(store, MARCIN, MARCIN_VOICE, "message")
+
+    assign_voice(store, "message", MARCIN)
+
+    assert store.reviews() == {"message": Review(None, "marcin")}
+    assert store.placement("message") == Placement("marcin", 1)
+
+
+def test_assigning_a_voice_whose_message_is_gone_still_moves_its_voiceprint() -> None:
+    store = open_store()
+    store.move(MARCIN, [PooledUtterance("old", 0, GUEST_VOICE)])
+    save_profile(store, ANNA, GUEST_VOICE, "a1")
+
+    assign_voice(store, "old", ANNA)
+
+    assert store.speakers() == [ANNA]
+    assert sorted(item.key for item in store.voiceprints()["anna"]) == ["a1", "old"]
+
+
+def test_a_voice_that_ricky_no_longer_keeps_is_not_assigned() -> None:
+    store = open_store()
+
+    with pytest.raises(SpeakerError, match="ricky no longer keeps this voice"):
+        assign_voice(store, "gone", ANNA)
+
+    assert store.speakers() == []
+
+
+def test_moving_a_group_puts_all_its_voices_into_the_profile_and_out_of_the_pool() -> None:
+    store = open_store()
+    save_profile(store, MARCIN, MARCIN_VOICE, "taught")
+    for at_ns, key in enumerate(["a", "b", "c"], start=1):
+        save_heard(store, key, at_ns, GUEST_VOICE)
+    save_heard(store, "far", 4, OTHER_GUEST_VOICE)
+    pool = voice_pool(store, SPEAKER_MODEL)
+    group = pool.group_of("b")
+    assert group is not None
+
+    moved = move_group(store, pool, group, MARCIN)
+
+    assert moved == ["a", "b", "c"]
+    assert [item.key for item in store.voiceprints()["marcin"]] == ["taught", "a", "b", "c"]
+    assert [item.key for item in store.pool()] == ["far"]
+    assert [[item.key for item in group.utterances] for group in pool.groups()] == [["far"]]

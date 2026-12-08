@@ -138,6 +138,18 @@ class VoiceStore:
             for key, trace_id, at_ns, transcript, speaker, vector, pooled, score in rows
         ]
 
+    def voice(self, key: str) -> PooledUtterance | None:
+        connection = self._open()
+        row = (
+            connection.execute(
+                "SELECT key, at_ns, vector FROM utterances WHERE key = ?", (key,)
+            ).fetchone()
+            or connection.execute(
+                "SELECT key, at_ns, vector FROM voiceprints WHERE key = ?", (key,)
+            ).fetchone()
+        )
+        return None if row is None else PooledUtterance(row[0], row[1], _voiceprint(row[2]))
+
     def reviews(self) -> dict[str, Review]:
         rows = self._open().execute(
             "SELECT key, answered_name, checked FROM utterances "
