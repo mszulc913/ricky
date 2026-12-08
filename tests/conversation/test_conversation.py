@@ -722,6 +722,29 @@ async def test_a_closed_session_drops_the_notices_it_left() -> None:
     await harness.conversation.aclose()
 
 
+async def test_a_silence_notice_still_waiting_when_the_session_closes_is_dropped() -> None:
+    section = SlowPromptSection()
+    harness = build(
+        context=AgentContext(sections=[section], temp=TempMount(), failures=FakeFailures()),
+        tick_interval=TIMEOUT,
+        max_silence=100 * TIMEOUT,
+    )
+    harness.conversation.wake()
+    await section.rendering.wait()
+
+    sleeping = asyncio.create_task(harness.conversation.sleep())
+    await asyncio.sleep(0)
+    section.release.set()
+    await sleeping
+
+    assert harness.agent.texts == []
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.inbox.take() is None
+
+    await harness.conversation.aclose()
+
+
 async def test_keep_alive_restarts_the_silence() -> None:
     harness = build(tick_interval=6 * TIMEOUT)
 
@@ -831,9 +854,7 @@ async def test_a_reminder_during_a_wait_does_not_restart_it() -> None:
 
 
 async def test_a_wait_without_seconds_keeps_the_usual_silence() -> None:
-    harness = build(
-        turns=[[StayQuiet(None)]], tick_interval=TIMEOUT, max_silence=100 * TIMEOUT
-    )
+    harness = build(turns=[[StayQuiet(None)]], tick_interval=TIMEOUT, max_silence=100 * TIMEOUT)
 
     harness.conversation.submit("hmm")
     await until(lambda: len(harness.agent.texts) == 2)
@@ -1290,6 +1311,59 @@ async def test_a_notification_during_a_turn_does_not_interrupt_it_and_gets_its_o
 
     assert harness.agent.texts == ["hello", notice(WAKE_UP)]
     assert state is ConversationState.LISTENING
+
+
+async def test_a_reminder_during_a_turn_that_ends_the_session_wakes_a_new_one() -> None:
+    release = asyncio.Event()
+    harness = build(turns=[[EndSession()]], blockers=[release])
+    harness.conversation.submit("go to sleep")
+    await until(lambda: harness.renderer.calls == ["start"])
+
+    harness.conversation.notify(WAKE_UP)
+    release.set()
+    await until(lambda: len(harness.agent.texts) == 2)
+    await harness.conversation.wait_until_responded()
+
+    assert harness.agent.texts == ["go to sleep", notice(WAKE_UP)]
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.motion.awake
+    assert len(harness.motion.sleeps) == 1
+    assert harness.context.messages() == (user_message(notice(WAKE_UP)),)
+
+    await harness.conversation.aclose()
+
+
+async def test_a_reminder_still_waiting_when_the_session_closes_wakes_a_new_one() -> None:
+    harness = build(blockers=[asyncio.Event()])
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+
+    harness.conversation.notify(WAKE_UP)
+    await harness.conversation.sleep()
+    await harness.conversation.wait_until_responded()
+
+    assert harness.agent.texts == ["hello", notice(WAKE_UP)]
+    assert harness.renderer.calls == ["start", "cancelled", "start", "done"]
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.motion.awake
+    assert len(harness.motion.sleeps) == 1
+    assert harness.context.messages() == (user_message(notice(WAKE_UP)),)
+
+    await harness.conversation.aclose()
+
+
+async def test_closing_the_conversation_drops_a_waiting_reminder() -> None:
+    harness = build(blockers=[asyncio.Event()])
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+
+    harness.conversation.notify(WAKE_UP)
+    await harness.conversation.aclose()
+
+    assert harness.agent.texts == ["hello"]
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.inbox.take() is None
 
 
 async def test_an_unexpected_failure_is_logged_with_its_traceback() -> None:

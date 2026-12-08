@@ -17,6 +17,7 @@ FAILURE = SpanContext(trace_id=3, span_id=3, is_remote=False)
 OTHER_FAILURE = SpanContext(trace_id=4, span_id=4, is_remote=False)
 REMINDER = SpanContext(trace_id=5, span_id=5, is_remote=False)
 RESULT = SpanContext(trace_id=6, span_id=6, is_remote=False)
+SILENCE = SpanContext(trace_id=7, span_id=7, is_remote=False)
 
 
 def user_message(text: str) -> Message:
@@ -102,18 +103,19 @@ def test_a_notice_taken_before_can_be_added_again() -> None:
     )
 
 
-def test_clearing_drops_user_inputs_and_notices() -> None:
+def test_ending_a_session_drops_user_inputs_and_session_notices() -> None:
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     inbox.add_user_input("hello", TURN_OFF)
     inbox.add_notice("Speech output failed.", FAILURE)
+    inbox.add_notice("You have been silent for 30 seconds.", SILENCE, delivery=Delivery.NOW)
 
-    inbox.clear()
+    inbox.end_session()
 
     assert inbox.take() is None
     assert not inbox.has_turn_trigger
 
 
-def test_clearing_keeps_notices_meant_for_any_session() -> None:
+def test_ending_a_session_keeps_notices_meant_for_any_session_and_waking_ones() -> None:
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     inbox.add_notice("Speech output failed.", FAILURE)
     inbox.add_notice(
@@ -121,18 +123,34 @@ def test_clearing_keeps_notices_meant_for_any_session() -> None:
     )
     inbox.add_notice(WAKE_UP, REMINDER, delivery=Delivery.WAKE)
 
-    inbox.clear()
+    inbox.end_session()
 
+    assert inbox.has_wake_notice
     assert inbox.take() == TakenInputs(
         IncomingMessage(
             user_message(
                 '<system-notice at="2026-11-05 14:02">'
-                "Background job 2 finished: No rain today.</system-notice>"
+                "Background job 2 finished: No rain today.</system-notice>\n"
+                f'<system-notice at="2026-11-05 14:02">{WAKE_UP}</system-notice>'
             ),
-            session_name=None,
+            session_name=WAKE_UP,
         ),
-        [InputSource(RESULT, InputKind.NOTICE)],
+        [InputSource(RESULT, InputKind.NOTICE), InputSource(REMINDER, InputKind.NOTICE)],
     )
+
+
+def test_clearing_drops_everything() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_user_input("hello", TURN_OFF)
+    inbox.add_notice(
+        "Background job 2 finished: No rain today.", RESULT, delivery=Delivery.ANY_SESSION
+    )
+    inbox.add_notice(WAKE_UP, REMINDER, delivery=Delivery.WAKE)
+
+    inbox.clear()
+
+    assert inbox.take() is None
+    assert not inbox.has_wake_notice
 
 
 def test_a_waking_notice_triggers_a_turn_and_names_the_session() -> None:
@@ -176,12 +194,41 @@ def test_a_take_names_the_session_after_the_user_input_and_then_the_waking_notic
     )
 
 
-def test_a_non_waking_notice_does_not_trigger_a_turn() -> None:
+@pytest.mark.parametrize(
+    ("delivery", "triggers_turn", "wakes"),
+    [
+        (Delivery.IN_SESSION, False, False),
+        (Delivery.ANY_SESSION, False, False),
+        (Delivery.NOW, True, False),
+        (Delivery.WAKE, True, True),
+    ],
+)
+def test_a_notice_triggers_a_turn_and_wakes_by_its_delivery(
+    delivery: Delivery, triggers_turn: bool, wakes: bool
+) -> None:
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
 
-    inbox.add_notice("Speech output failed.", FAILURE)
+    inbox.add_notice("Speech output failed.", FAILURE, delivery=delivery)
 
-    assert not inbox.has_turn_trigger
+    assert (inbox.has_turn_trigger, inbox.has_wake_notice) == (triggers_turn, wakes)
+
+
+def test_a_notice_for_now_names_the_session() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_notice("You have been silent for 30 seconds.", SILENCE, delivery=Delivery.NOW)
+
+    taken = inbox.take()
+
+    assert taken == TakenInputs(
+        IncomingMessage(
+            user_message(
+                '<system-notice at="2026-11-05 14:02">'
+                "You have been silent for 30 seconds.</system-notice>"
+            ),
+            session_name="You have been silent for 30 seconds.",
+        ),
+        [InputSource(SILENCE, InputKind.NOTICE)],
+    )
 
 
 def test_a_spoken_input_is_tagged_with_its_utterance_and_speaker() -> None:
