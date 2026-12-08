@@ -155,11 +155,11 @@ def test_a_phrase_is_heard_anywhere_and_needs_no_remainder(text: str, expected: 
 @pytest.mark.parametrize(
     ("utterance", "expected"),
     [
-        ("hey ricky a", None),
+        ("hey ricky a", ""),
         ("hey ricky ab", "ab"),
     ],
 )
-def test_remainder_shorter_than_min_is_rejected(utterance: str, expected: str | None) -> None:
+def test_a_remainder_shorter_than_min_is_empty(utterance: str, expected: str) -> None:
     wake_words = WakePhrases(["hey ricky"], min_remainder_len=2)
 
     remainder = wake_words.remainder(utterance)

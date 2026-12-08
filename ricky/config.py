@@ -508,7 +508,8 @@ class WakeConfig(SettingsModel):
             "Phrases the assistant listens for: the transcript and openwakeword+transcript "
             "engines match them, wake-record asks for them, and after an openwakeword or "
             "openwakeword+transcript wake the assistant submits only the words after the "
-            "first phrase in the transcript; a phrase can be anywhere in the transcript; "
+            "first phrase in the transcript, or the whole transcript when it has no phrase; "
+            "a phrase can be anywhere in the transcript; "
             "given as a JSON list or a comma-separated string, matching ignores case."
         ),
     )

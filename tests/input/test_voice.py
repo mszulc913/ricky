@@ -183,8 +183,9 @@ async def run_until(voice: VoiceInput, predicate: Callable[[], bool]) -> None:
             await task
 
 
-async def test_wake_word_alone_wakes_the_session_without_submitting() -> None:
-    harness = build(frames=[speech_frame()] * 3, transcripts=["Hey Ricky"])
+@pytest.mark.parametrize("transcript", ["Hey Ricky", "Hey Ricky, a"])
+async def test_wake_word_alone_wakes_the_session_without_submitting(transcript: str) -> None:
+    harness = build(frames=[speech_frame()] * 3, transcripts=[transcript])
 
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
@@ -516,7 +517,7 @@ async def test_a_sentence_spoken_on_after_a_heard_wake_word_is_submitted() -> No
     )
 
 
-@pytest.mark.parametrize("transcript", ["Thank you.", "Hey Ricky."])
+@pytest.mark.parametrize("transcript", ["Hey Ricky.", "Hey Ricky, a"])
 async def test_a_transcript_without_a_sentence_after_the_wake_word_is_dropped(
     transcript: str,
 ) -> None:
@@ -529,6 +530,29 @@ async def test_a_transcript_without_a_sentence_after_the_wake_word_is_dropped(
     await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
     assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        pytest.param("Hey Rikki, what time is it?", id="phrase-spelled-differently"),
+        pytest.param("Thank you.", id="phrase-not-transcribed"),
+    ],
+)
+async def test_a_transcript_without_the_wake_phrase_after_a_heard_wake_word_is_submitted_whole(
+    transcript: str,
+) -> None:
+    harness = build(
+        frames=[speech_frame()] * 4,
+        transcripts=[transcript],
+        wake_detector=FakeWakeDetector(heard_at={1}),
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(
+        submitted=(transcript,), wakes=1, keep_alives=2
+    )
 
 
 async def test_a_pause_after_a_heard_wake_word_does_not_submit_the_wake_word() -> None:
