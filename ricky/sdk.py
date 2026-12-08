@@ -45,7 +45,7 @@ __all__ = [
     "refuse_on",
 ]
 
-type TurnStartHook = Callable[[str], None]
+type UserMessageHook = Callable[[str], None]
 type SessionCloseHook = Callable[[], None]
 
 
@@ -72,7 +72,7 @@ class Ricky[S: PluginSettings]:
         self._tools: list[Tool] = []
         self._sections: list[SystemPromptSection] = []
         self._mounts: dict[str, Mount] = {}
-        self._turn_start_hooks: list[TurnStartHook] = []
+        self._user_message_hooks: list[UserMessageHook] = []
         self._session_close_hooks: list[SessionCloseHook] = []
 
     def tool[F: ToolFunction](self, function: F) -> F:
@@ -88,8 +88,8 @@ class Ricky[S: PluginSettings]:
             raise ValueError(f"the mount {path} is outside /{self.name}")
         self._mounts[str(PurePosixPath("/", self.name, relative))] = mount
 
-    def on_turn_start[H: TurnStartHook](self, hook: H) -> H:
-        self._turn_start_hooks.append(hook)
+    def on_user_message[H: UserMessageHook](self, hook: H) -> H:
+        self._user_message_hooks.append(hook)
         return hook
 
     def on_session_close[H: SessionCloseHook](self, hook: H) -> H:
@@ -102,12 +102,12 @@ class LoadedPlugin:
     tools: tuple[Tool, ...] = ()
     sections: tuple[SystemPromptSection, ...] = ()
     mounts: Mapping[str, Mount] = field(default_factory=dict)
-    turn_start_hooks: tuple[TurnStartHook, ...] = ()
+    user_message_hooks: tuple[UserMessageHook, ...] = ()
     session_close_hooks: tuple[SessionCloseHook, ...] = ()
 
-    def turn_started(self, user_text: str) -> None:
-        for hook in self.turn_start_hooks:
-            hook(user_text)
+    def user_message(self, text: str) -> None:
+        for hook in self.user_message_hooks:
+            hook(text)
 
     def session_closed(self) -> None:
         for hook in self.session_close_hooks:
@@ -137,6 +137,6 @@ class Plugin[S: PluginSettings]:
             tuple(ricky._tools),
             tuple(ricky._sections),
             dict(ricky._mounts),
-            tuple(ricky._turn_start_hooks),
+            tuple(ricky._user_message_hooks),
             tuple(ricky._session_close_hooks),
         )

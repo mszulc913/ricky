@@ -151,7 +151,7 @@ def build(
 
 async def begin_turn(context: AgentContext) -> Draft:
     await context.open_session()
-    incoming = IncomingMessage(USER_MESSAGE, session_name="hello", user_text="hello")
+    incoming = IncomingMessage(USER_MESSAGE, session_name="hello", user_messages=("hello",))
     return context.begin_turn(incoming)
 
 

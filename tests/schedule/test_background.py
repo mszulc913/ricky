@@ -56,9 +56,7 @@ def noticed(result: str) -> TakenInputs:
         f'<system-notice at="2026-11-04 07:30">{result}\n{BACKGROUND_RESULT_RULES}</system-notice>'
     )
     return TakenInputs(
-        IncomingMessage(
-            Message(role="user", content=[Text(content=content)]), session_name=None, user_text=""
-        ),
+        IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
         [InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE)],
     )
 
@@ -79,12 +77,12 @@ def history_path(root: Path) -> Path:
     return root / "state" / "job-history.jsonl"
 
 
-class TurnStarts:
+class UserMessages:
     def __init__(self) -> None:
-        self.user_texts: list[str] = []
+        self.texts: list[str] = []
 
-    def turn_started(self, user_text: str) -> None:
-        self.user_texts.append(user_text)
+    def user_message(self, text: str) -> None:
+        self.texts.append(text)
 
     def session_closed(self) -> None:
         pass
@@ -175,19 +173,19 @@ async def test_a_background_job_runs_a_headless_turn_stored_as_a_background_sess
     )
 
 
-async def test_a_background_job_gives_no_user_text_to_the_turn_listeners(tmp_path: Path) -> None:
+async def test_a_background_job_gives_the_listeners_no_user_message(tmp_path: Path) -> None:
     inbox = Inbox(TIMEZONE, now=lambda: NOW)
     completion = FakeCompletion([[TextDelta(content="Done.")]])
-    turn_starts = TurnStarts()
+    user_messages = UserMessages()
     job = Job(
         id=5, text="Read https://example.com/news.", kind=JobKind.BACKGROUND, created=NOW, cron=None
     )
     async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
-        runner = build_runner(tmp_path, inbox, tasks, completion, listeners=[turn_starts])
+        runner = build_runner(tmp_path, inbox, tasks, completion, listeners=[user_messages])
 
         await runner.run(DueJob(job, NOW))
 
-    assert turn_starts.user_texts == [""]
+    assert user_messages.texts == []
 
 
 async def test_a_background_job_stores_its_tool_calls_and_their_results(tmp_path: Path) -> None:

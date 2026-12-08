@@ -46,9 +46,7 @@ def noticed(result: str) -> TakenInputs:
         f'<system-notice at="2026-11-04 07:30">{result}\n{BACKGROUND_RESULT_RULES}</system-notice>'
     )
     return TakenInputs(
-        IncomingMessage(
-            Message(role="user", content=[Text(content=content)]), session_name=None, user_text=""
-        ),
+        IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
         [InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE)],
     )
 

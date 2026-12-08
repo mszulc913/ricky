@@ -94,10 +94,11 @@ class Inbox:
             *(notice.text for notice in notices if notice.delivery is Delivery.WAKE),
         ]
         session_name = "\n".join(triggers) or None
-        user_text = "\n".join(user_input.text for user_input in user_inputs)
         return TakenInputs(
             IncomingMessage(
-                _message([*notices, *user_inputs]), session_name=session_name, user_text=user_text
+                _message([*notices, *user_inputs]),
+                session_name=session_name,
+                user_messages=tuple(user_input.text for user_input in user_inputs),
             ),
             [_source(item) for item in (*notices, *user_inputs)],
         )

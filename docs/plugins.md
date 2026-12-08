@@ -55,11 +55,11 @@ The conversation agent lives through many sessions, from wake to sleep. Use the 
 ```python
 def setup(ricky: Ricky[Settings]) -> None:
     urls = UrlAllowlist()
-    ricky.on_turn_start(urls.add_content)
+    ricky.on_user_message(urls.add_content)
     ricky.on_session_close(urls.clear)
 ```
 
-`on_turn_start` gets what the human said in each turn. It does not get the system notices, such as a due reminder, because the model can write their text. A turn without human words, such as a background job, gives an empty text. The `web` plugin uses it to fetch only the URLs that the human or a search gave in the session.
+`on_user_message` gets each message that the human says or types. It does not get system notices, such as a due reminder, because the model can write their text. A background job has no human messages, so ricky does not call it there. The `web` plugin uses it to fetch only the URLs that the human or a search gave in the session.
 
 ## Tools
 

@@ -89,7 +89,9 @@ def user_message(text: str) -> Message:
 
 async def record_turn(context: AgentContext) -> None:
     await context.open_session()
-    incoming = IncomingMessage(RECORDED_INPUT, session_name=None, user_text=RECORDED_INPUT.text)
+    incoming = IncomingMessage(
+        RECORDED_INPUT, session_name=None, user_messages=(RECORDED_INPUT.text,)
+    )
     await context.begin_turn(incoming).finish()
 
 

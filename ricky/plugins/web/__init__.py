@@ -49,7 +49,7 @@ def setup(
     urls = UrlAllowlist()
     # Notices and tool results can carry what the model wrote (reminders, job results, notes), so
     # only what the human said and the web tools fill the allowlist.
-    ricky.on_turn_start(urls.add_content)
+    ricky.on_user_message(urls.add_content)
     ricky.on_session_close(urls.clear)
 
     @ricky.tool

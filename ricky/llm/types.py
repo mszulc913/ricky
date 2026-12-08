@@ -75,7 +75,7 @@ class Message:
 class IncomingMessage:
     message: Message
     session_name: str | None
-    user_text: str
+    user_messages: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

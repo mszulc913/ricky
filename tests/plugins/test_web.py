@@ -106,7 +106,7 @@ async def test_web_fetch_reads_a_url_from_a_turn_as_markdown(title: str, heading
     fetcher = FakePageFetcher(Page(url=EXAMPLE.url, title=title, text=EXAMPLE.text))
     loaded = load_web(fetcher=fetcher)
     _, fetch = loaded.tools
-    loaded.turn_started(f"read {EXAMPLE.url}")
+    loaded.user_message(f"read {EXAMPLE.url}")
 
     result = await fetch.run({"url": EXAMPLE.url})
 
@@ -118,7 +118,7 @@ async def test_web_fetch_reads_a_url_from_a_page_it_fetched() -> None:
     fetcher = FakePageFetcher(EXAMPLE)
     loaded = load_web(fetcher=fetcher)
     _, fetch = loaded.tools
-    loaded.turn_started(EXAMPLE.url)
+    loaded.user_message(EXAMPLE.url)
     await fetch.run({"url": EXAMPLE.url})
 
     result = await fetch.run({"url": "https://example.com/next"})
@@ -131,7 +131,7 @@ async def test_web_fetch_says_where_it_cut_a_long_page() -> None:
     fetcher = FakePageFetcher(Page(url=EXAMPLE.url, title="Example", text="x" * 200_001))
     loaded = load_web(fetcher=fetcher)
     _, fetch = loaded.tools
-    loaded.turn_started(EXAMPLE.url)
+    loaded.user_message(EXAMPLE.url)
 
     result = await fetch.run({"url": EXAMPLE.url})
 
@@ -147,7 +147,7 @@ async def test_web_fetch_denies_urls_that_nobody_gave_it() -> None:
     )
     loaded = load_web(fetcher=fetcher)
     _, fetch = loaded.tools
-    loaded.turn_started(EXAMPLE.url)
+    loaded.user_message(EXAMPLE.url)
 
     result = await fetch.run({"url": "https://attacker.example.com/"})
 
@@ -161,7 +161,7 @@ async def test_web_fetch_forgets_the_urls_when_the_session_closes() -> None:
     fetcher = FakePageFetcher(EXAMPLE)
     loaded = load_web(fetcher=fetcher)
     _, fetch = loaded.tools
-    loaded.turn_started(EXAMPLE.url)
+    loaded.user_message(EXAMPLE.url)
 
     loaded.session_closed()
     result = await fetch.run({"url": EXAMPLE.url})
@@ -175,7 +175,7 @@ async def test_each_load_of_the_plugin_has_its_own_urls() -> None:
     conversation = load_web(fetcher=fetcher)
     background = load_web(fetcher=fetcher)
     _, fetch = background.tools
-    conversation.turn_started(EXAMPLE.url)
+    conversation.user_message(EXAMPLE.url)
 
     result = await fetch.run({"url": EXAMPLE.url})
 
@@ -186,7 +186,7 @@ async def test_each_load_of_the_plugin_has_its_own_urls() -> None:
 async def test_web_fetch_reports_backend_errors() -> None:
     loaded = load_web(fetcher=FakePageFetcher(error=FetchError("blocked")))
     _, fetch = loaded.tools
-    loaded.turn_started(EXAMPLE.url)
+    loaded.user_message(EXAMPLE.url)
 
     result = await fetch.run({"url": EXAMPLE.url})
 

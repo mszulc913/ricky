@@ -64,7 +64,6 @@ class BackgroundJobRunner:
         incoming = IncomingMessage(
             Message(role="user", content=[Text(content=notice)]),
             session_name=job.text,
-            user_text="",
         )
         try:
             with self._history.record(str(job.id), RunKind.BACKGROUND, job.text) as active:
