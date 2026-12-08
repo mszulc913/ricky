@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, TypeAdapter
 
-from ricky.files import append_durable, read_records, write_atomic
+from ricky.durable import append_durable, read_records, write_atomic
 from ricky.llm.storage import SessionID
 from ricky.logging import get_logger
 from ricky.timefmt import MINUTE_FORMAT

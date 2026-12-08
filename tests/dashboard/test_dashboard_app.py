@@ -27,10 +27,10 @@ from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.paths import job_history_path, listening_socket_path, settings_path, speakers_path
-from ricky.recordings import RecordingStore
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
 from ricky.speakers.store import Placement
+from ricky.voice.recordings import RecordingStore
 from ricky.voice.voiceprint import TITANET_SMALL
 from tests.fakes import speech_frame
 from tests.helpers import build_false_wake, build_recording

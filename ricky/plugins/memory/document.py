@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
 
-from ricky.files import write_atomic
+from ricky.durable import write_atomic
 from ricky.sdk import EditRefusedError, apply_edit
 
 

@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel
 
 from ricky.config_types import ConfigView
 from ricky.cron import CronExpression, is_cron, next_fire
-from ricky.files import write_atomic
+from ricky.durable import write_atomic
 from ricky.timefmt import MINUTE_FORMAT
 
 JOBS = "jobs"

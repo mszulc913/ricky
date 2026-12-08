@@ -34,7 +34,7 @@ from ricky.config_types import (
     View,
 )
 from ricky.cron import CronExpression
-from ricky.files import write_atomic
+from ricky.durable import write_atomic
 from ricky.llm.types import ReasoningEffort
 from ricky.paths import (
     backups_dir,

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import onnxruntime
 
-from ricky.files import write_atomic
+from ricky.durable import write_atomic
 from ricky.logging import get_logger
 
 logger = get_logger()

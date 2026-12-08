@@ -1,8 +1,8 @@
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
-from ricky.recordings import Recorder
 from ricky.robot import AudioFrame
+from ricky.voice.recordings import Recorder
 from ricky.voice.stt import SpeechToText
 
 

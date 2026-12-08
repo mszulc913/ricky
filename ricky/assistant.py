@@ -76,18 +76,18 @@ class VoiceIO:
     speaker_encoder: SpeakerEncoder | None
 
 
-class Service(Protocol):
+class Runnable(Protocol):
     async def run(self) -> None: ...
 
 
 class Assistant:
-    def __init__(self, conversation: Conversation, services: Sequence[Service]) -> None:
+    def __init__(self, conversation: Conversation, runnables: Sequence[Runnable]) -> None:
         self._conversation = conversation
-        self._services = services
+        self._runnables = runnables
 
     async def run(self) -> None:
         async with self._conversation:
-            running = [asyncio.create_task(service.run()) for service in self._services]
+            running = [asyncio.create_task(runnable.run()) for runnable in self._runnables]
             try:
                 done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -263,8 +263,8 @@ def _build_inputs(
     lines: AsyncIterable[str] | None,
     config_store: ConfigStore,
     failures: Failures,
-) -> Sequence[Service]:
-    inputs: list[Service] = []
+) -> Sequence[Runnable]:
+    inputs: list[Runnable] = []
     if voice_io is not None:
         inputs.append(
             VoiceInput(
