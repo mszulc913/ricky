@@ -24,9 +24,7 @@ class WakePhrases:
         if after is None:
             return None
         remainder = " ".join(after)
-        if remainder and len(remainder) < self._min_remainder_len:
-            return None
-        return remainder
+        return remainder if len(remainder) >= self._min_remainder_len else ""
 
     def is_heard_in(self, text: str) -> bool:
         return self._words_after(text) is not None

@@ -136,9 +136,10 @@ class VoiceInput:
                     return
                 if not transcript:
                     return
-                sentence = (
-                    self._wake_phrases.remainder(transcript) if recording.after_wake else transcript
+                remainder = (
+                    self._wake_phrases.remainder(transcript) if recording.after_wake else None
                 )
+                sentence = transcript if remainder is None else remainder
                 if not sentence:
                     logger.debug(
                         "transcript has no sentence after the wake word", content=transcript
