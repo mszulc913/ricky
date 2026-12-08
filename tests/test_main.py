@@ -1,9 +1,6 @@
-import io
 import json
 import re
 import sys
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -16,8 +13,6 @@ from ricky.log_reader import log_tail
 from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
 from ricky.paths import settings_path
 from ricky.remote import ShellHost
-from ricky.robot import AudioDevice
-from tests.fakes import FakeAudioDevice, FakeVoiceActivityDetector, silence_frame, speech_frame
 
 DEPLOYABLE_SETTINGS = {
     "api": {"url": "https://api.example/v1", "key": "sekret"},
@@ -446,53 +441,6 @@ def test_the_dumped_default_config_loads_back(capsys: pytest.CaptureFixture[str]
     config = open_config_store().current
 
     assert config == Config()
-
-
-def test_the_wake_record_here_command_records_clips(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    backlog = [silence_frame()] * 79
-
-    @asynccontextmanager
-    async def microphone(*_args: object, **_kwargs: object) -> AsyncIterator[AudioDevice]:
-        yield FakeAudioDevice(backlog + [speech_frame()] * 10)
-
-    # The real microphone is the robot's, and the real silero vad downloads an onnx model.
-    monkeypatch.setattr("ricky.wake_record.session._open_microphone", microphone)
-    monkeypatch.setattr(
-        "ricky.wake_record.session.SileroVAD", lambda **_: FakeVoiceActivityDetector()
-    )
-    # Stands in for the person at the terminal: a positive take, an ambient take, then quit.
-    monkeypatch.setattr(sys, "stdin", io.StringIO("\na\n\nq\n"))
-    out = tmp_path / "clips"
-    monkeypatch.setattr(sys, "argv", ["ricky", "wake-record-here", str(out)])
-
-    main()
-
-    assert "REC" not in capsys.readouterr().out
-    assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["ambient", "positive"]
-
-
-def test_a_negative_take_with_silero_off_needs_no_voice_detector(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    @asynccontextmanager
-    async def microphone(*_args: object, **_kwargs: object) -> AsyncIterator[AudioDevice]:
-        yield FakeAudioDevice([speech_frame()] * 10)
-
-    def refuse_silero(**_kwargs: object) -> FakeVoiceActivityDetector:
-        raise AssertionError("silero opened with silero off")
-
-    monkeypatch.setattr("ricky.wake_record.session._open_microphone", microphone)
-    monkeypatch.setattr("ricky.wake_record.session.SileroVAD", refuse_silero)
-    # The person toggles silero off, records a free positive, a free negative, then quits.
-    monkeypatch.setattr(sys, "stdin", io.StringIO("s\n\n\nn\n\nq\n"))
-    out = tmp_path / "clips"
-    monkeypatch.setattr(sys, "argv", ["ricky", "wake-record-here", str(out)])
-
-    main()
-
-    assert sorted(path.parent.name for path in out.rglob("*.wav")) == ["negative", "positive"]
 
 
 def test_the_backup_command_uploads_a_backup(

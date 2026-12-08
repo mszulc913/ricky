@@ -4,10 +4,9 @@ import itertools
 import math
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -15,13 +14,13 @@ import numpy as np
 import soundfile
 from reachy_mini import ReachyMini
 
-from ricky.config import ConfigStore, SttConfig
+from ricky.config import SttConfig
 from ricky.config_types import ConfigView
 from ricky.files import write_atomic
 from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
-from ricky.voice.vad import VAD, SileroVAD
+from ricky.voice.vad import VAD
 from ricky.wake_record.console import (
     CaptureState,
     RecordingStatus,
@@ -57,27 +56,36 @@ class Mode:
 
 
 async def record_wake_clips(
-    config_store: ConfigStore, out: Path, *, max_take_seconds: float = DEFAULT_MAX_TAKE_SECONDS
+    microphone: AbstractAsyncContextManager[AudioDevice],
+    vad: Callable[[], VAD],
+    config: ConfigView[SttConfig],
+    out: Path,
+    *,
+    max_take_seconds: float = DEFAULT_MAX_TAKE_SECONDS,
 ) -> None:
     console = TerminalConsole()
     console.say("Starting the microphone...")
     tally: Counter[Label] = Counter()
     try:
-        async with _open_microphone(config_store.current.audio.processor) as audio:
-            recorder = UtteranceRecorder(
-                audio,
-                partial(
-                    SileroVAD,
-                    threshold=config_store.current.stt.vad_threshold,
-                    release_threshold=config_store.current.stt.vad_release_threshold,
-                ),
-                config_store.stt,
-            )
+        async with microphone as audio:
+            recorder = UtteranceRecorder(audio, vad, config)
             tally = await _record_session(recorder, out, console, max_take_seconds=max_take_seconds)
     finally:
         console.restore()
     for label, count in sorted(tally.items()):
         console.say(f"{label}: {count}")
+
+
+@asynccontextmanager
+async def open_robot_microphone(
+    processor: Mapping[str, tuple[int | float, ...]],
+) -> AsyncIterator[AudioDevice]:
+    with ReachyMini() as mini:
+        audio = ReachyAudioDevice(mini, processor)
+        try:
+            yield audio
+        finally:
+            audio.close()
 
 
 class UtteranceRecorder:
@@ -173,18 +181,6 @@ async def _record_session(
         tally[mode.label] += 1
         mode = _next_mode(answer, next_mode)
     return tally
-
-
-@asynccontextmanager
-async def _open_microphone(
-    processor: Mapping[str, tuple[int | float, ...]],
-) -> AsyncIterator[AudioDevice]:
-    with ReachyMini() as mini:
-        audio = ReachyAudioDevice(mini, processor)
-        try:
-            yield audio
-        finally:
-            audio.close()
 
 
 async def _ask_key(console: TerminalConsole, question: str, keys: Collection[str]) -> str:

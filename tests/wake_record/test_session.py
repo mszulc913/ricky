@@ -1,13 +1,16 @@
 import asyncio
+import io
+import sys
 from collections import Counter, deque
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from ricky.config import SttConfig
-from ricky.robot import SAMPLE_RATE, AudioFrame
+from ricky.robot import SAMPLE_RATE, AudioDevice, AudioFrame
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
 from ricky.wake_record.console import TerminalConsole
 from ricky.wake_record.session import (
@@ -15,6 +18,7 @@ from ricky.wake_record.session import (
     RecordingStatus,
     UtteranceRecorder,
     _record_session,
+    record_wake_clips,
 )
 from tests.fakes import FakeAudioDevice, FakeVoiceActivityDetector, silence_frame, speech_frame
 
@@ -50,6 +54,15 @@ class CountingVoiceDetector:
 
 def refuse_vad() -> VAD:
     raise AssertionError("a free take must not open the voice activity detector")
+
+
+@asynccontextmanager
+async def fake_microphone(frames: Sequence[AudioFrame]) -> AsyncIterator[AudioDevice]:
+    yield FakeAudioDevice(frames)
+
+
+def recorded_labels(out: Path) -> list[str]:
+    return sorted(path.parent.name for path in out.rglob("*.wav"))
 
 
 class ScriptedConsole(TerminalConsole):
@@ -167,3 +180,28 @@ async def test_the_vad_toggle_starts_no_take(tmp_path: Path) -> None:
         "VAD on: a take ends when you stop speaking and keeps only your speech.",
         "VAD off: a take ends when you press Enter and keeps raw sound, 5 min at most.",
     ]
+
+
+async def test_a_session_records_its_clips_into_a_directory_per_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    microphone = fake_microphone([silence_frame()] * 79 + [speech_frame()] * 10)
+    # Stands in for the person at the terminal: a positive take, an ambient take, then quit.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\na\n\nq\n"))
+
+    await record_wake_clips(microphone, FakeVoiceActivityDetector, VoiceSettings(), tmp_path)
+
+    assert "REC" not in capsys.readouterr().out
+    assert recorded_labels(tmp_path) == ["ambient", "positive"]
+
+
+async def test_a_negative_take_with_silero_off_needs_no_voice_detector(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    microphone = fake_microphone([speech_frame()] * 10)
+    # The person toggles silero off, records a free positive, a free negative, then quits.
+    monkeypatch.setattr(sys, "stdin", io.StringIO("s\n\n\nn\n\nq\n"))
+
+    await record_wake_clips(microphone, refuse_vad, VoiceSettings(), tmp_path)
+
+    assert recorded_labels(tmp_path) == ["negative", "positive"]
