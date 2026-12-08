@@ -731,6 +731,7 @@ async def test_keep_alive_restarts_the_silence() -> None:
     await asyncio.sleep(4 * TIMEOUT)
 
     assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.agent.texts == []
 
     await harness.conversation.aclose()
 
