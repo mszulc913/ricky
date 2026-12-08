@@ -1617,7 +1617,11 @@ function renderToolResult(entry) {
 }
 
 function toolResultMarkup(toolCallId, result) {
-  return `<span class="label">result</span><pre data-scroll="tool-result-${esc(toolCallId)}">${esc(pretty(result.text || "(empty)"))}</pre>`;
+  const photos = result.blocks
+    .filter((block) => block.type === "image")
+    .map((block) => `<button type="button" class="photo" data-photo title="Show larger"><img src="/api/photos/${encodeURIComponent(block.id)}" alt="photo no longer kept" loading="lazy"></button>`)
+    .join("");
+  return `<span class="label">result</span><pre data-scroll="tool-result-${esc(toolCallId)}">${esc(pretty(result.text || "(empty)"))}</pre>${photos}`;
 }
 const player = new Audio();
 
@@ -1653,6 +1657,11 @@ player.addEventListener("ended", () => {
 document.addEventListener("click", (event) => {
   const button = event.target instanceof Element ? event.target.closest("[data-recording-id]") : null;
   if (button) togglePlayback(button.dataset.recordingId);
+});
+
+document.addEventListener("click", (event) => {
+  const photo = event.target instanceof Element ? event.target.closest("[data-photo]") : null;
+  if (photo) photo.classList.toggle("open");
 });
 
 const recordingKinds = {

@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,6 +26,7 @@ from ricky.llm.types import (
     ToolCall,
     Usage,
 )
+from ricky.photos import PhotoStore
 from ricky.tools.session import Move
 from tests.helpers import RecordedTelemetry, spans_named
 
@@ -38,6 +41,7 @@ type Reply = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 USER_MESSAGE = Message(role="user", content=[Text("hi")])
 REQUEST = Request([USER_MESSAGE])
+UNKNOWN_PHOTO_ID = "20261208T120000000000Z-0123456789abcdef0123456789abcdef"
 
 
 def chunk(delta: dict[str, Any], *, finish_reason: str | None = None) -> dict[str, Any]:
@@ -102,6 +106,10 @@ def truncated(*chunks: dict[str, Any]) -> Reply:
     return reply
 
 
+def data_url(jpeg: bytes) -> str:
+    return f"data:image/jpeg;base64,{base64.b64encode(jpeg).decode()}"
+
+
 def sse_text(*chunks: dict[str, Any], done: bool = True) -> str:
     events = [f"data: {json.dumps(payload)}" for payload in chunks]
     if done:
@@ -123,10 +131,11 @@ class Result:
 
 
 class Harness:
-    def __init__(self, server: TestServer) -> None:
+    def __init__(self, server: TestServer, photos: PhotoStore) -> None:
         self.replies: list[Reply] = [sse(OK_CHUNK)]
         self.requests: list[Recorded] = []
         self.zero_data_retention = True
+        self.photos = photos
         self._server = server
 
     async def collect(
@@ -139,6 +148,7 @@ class Harness:
         completion = OpenRouterCompletion(
             "test-key",
             "test-model",
+            photos=self.photos,
             zero_data_retention=self.zero_data_retention,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
@@ -162,10 +172,10 @@ class Harness:
 
 
 @pytest.fixture
-async def harness() -> AsyncIterator[Harness]:
+async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
     app = web.Application()
     server = TestServer(app)
-    instance = Harness(server)
+    instance = Harness(server, PhotoStore(tmp_path / "photos", max_bytes=1_000_000))
     app.router.add_post("/v1/chat/completions", instance.handle)
     async with server:
         yield instance
@@ -184,25 +194,6 @@ async def harness() -> AsyncIterator[Harness]:
                 {"role": "user", "content": "hello world"},
             ],
             id="roles-and-joined-text",
-        ),
-        pytest.param(
-            [Message(role="user", content=[Text("look"), Image(content_b64="abc123")])],
-            [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "look",
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": "data:image/jpeg;base64,abc123"},
-                        },
-                    ],
-                },
-            ],
-            id="user-images-become-image-url-parts",
         ),
         pytest.param(
             [Message(role="assistant", content=[])],
@@ -277,6 +268,100 @@ async def test_messages_are_converted(
     await harness.collect(Request(messages))
 
     assert harness.requests[0].payload["messages"] == expected
+
+
+async def test_user_images_become_image_url_parts(harness: Harness) -> None:
+    photo_id = harness.photos.save(b"JPEG")
+    request = Request([Message(role="user", content=[Text("look"), Image(id=photo_id)])])
+
+    await harness.collect(request)
+
+    assert harness.requests[0].payload["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "look"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": data_url(b"JPEG")},
+                },
+            ],
+        },
+    ]
+
+
+async def test_tool_images_follow_the_tool_results_in_one_user_message(harness: Harness) -> None:
+    first = harness.photos.save(b"ONE")
+    second = harness.photos.save(b"TWO")
+    request = Request(
+        [
+            Message(
+                role="assistant",
+                content=[
+                    ToolCall(name="take_photo", id="call_1", arguments="{}"),
+                    ToolCall(name="take_photo", id="call_2", arguments="{}"),
+                ],
+            ),
+            Message(
+                role="tool", content=[Text("Photo taken."), Image(id=first)], tool_call_id="call_1"
+            ),
+            Message(
+                role="tool", content=[Text("Photo taken."), Image(id=second)], tool_call_id="call_2"
+            ),
+            Message(role="assistant", content=[Text("Two cats.")]),
+        ]
+    )
+
+    await harness.collect(request)
+
+    assert harness.requests[0].payload["messages"][1:] == [
+        {"role": "tool", "tool_call_id": "call_1", "content": "Photo taken."},
+        {"role": "tool", "tool_call_id": "call_2", "content": "Photo taken."},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "The photos from the tool results above:"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": data_url(b"ONE")},
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {"url": data_url(b"TWO")},
+                },
+            ],
+        },
+        {"role": "assistant", "content": "Two cats."},
+    ]
+
+
+async def test_a_photo_that_is_no_longer_kept_becomes_a_note(harness: Harness) -> None:
+    request = Request(
+        [
+            Message(
+                role="assistant",
+                content=[ToolCall(name="take_photo", id="call_1", arguments="{}")],
+            ),
+            Message(
+                role="tool",
+                content=[Text("Photo taken."), Image(id=UNKNOWN_PHOTO_ID)],
+                tool_call_id="call_1",
+            ),
+        ]
+    )
+
+    await harness.collect(request)
+
+    assert harness.requests[0].payload["messages"][1:] == [
+        {"role": "tool", "tool_call_id": "call_1", "content": "Photo taken."},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "The photos from the tool results above:"},
+                {"type": "text", "text": "[photo no longer kept]"},
+            ],
+        },
+    ]
 
 
 async def test_tool_message_without_call_id_is_rejected(harness: Harness) -> None:

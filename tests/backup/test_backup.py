@@ -34,6 +34,8 @@ def write_ricky_files(config: Config) -> None:
     (root / "jobs" / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
     (root / "recordings").mkdir(parents=True)
     (root / "recordings" / "one.wav").write_bytes(b"RIFF")
+    (root / "photos").mkdir(parents=True)
+    (root / "photos" / "one.jpg").write_bytes(b"JPEG")
     config.persona.path.parent.mkdir(parents=True, exist_ok=True)
     config.persona.path.write_text("# Ricky\n", encoding="utf-8")
     settings_path().write_text('{"api": {"key": "sekret"}}', encoding="utf-8")
@@ -121,6 +123,22 @@ async def test_a_backup_has_the_recordings_only_when_asked(tmp_path: Path) -> No
         "data/jobs/jobs.json",
         "data/memory/memory.md",
         "data/recordings/one.wav",
+        "settings/RICKY.md",
+        "settings/settings.json",
+    ]
+
+
+async def test_a_backup_has_the_photos_only_when_asked(tmp_path: Path) -> None:
+    config = backup_config([tmp_path / "nas"], photos=True)
+    write_ricky_files(config)
+
+    await back_up(config, NOW)
+
+    assert unpacked_files(tmp_path / "nas" / NAME, tmp_path) == [
+        "data/conversations/one.jsonl",
+        "data/jobs/jobs.json",
+        "data/memory/memory.md",
+        "data/photos/one.jpg",
         "settings/RICKY.md",
         "settings/settings.json",
     ]

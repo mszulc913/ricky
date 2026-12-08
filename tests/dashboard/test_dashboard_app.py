@@ -28,6 +28,7 @@ from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.paths import job_history_path, listening_socket_path, settings_path
+from ricky.photos import PhotoStore
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.speakers import (
     SPEAKER_MODEL,
@@ -694,6 +695,34 @@ async def test_an_unknown_or_invalid_false_wake_is_not_found(
     response = await client.get(f"/api/false-wakes/{identifier}{suffix}", headers=signed_in())
 
     assert (response.status, await response.json()) == (404, {"error": "recording not found"})
+
+
+async def test_a_saved_photo_is_served(client: TestClient, store: ConfigStore) -> None:
+    photos = PhotoStore(store.current.storage.root / "photos", max_bytes=1_000_000)
+    photo_id = photos.save(b"JPEG")
+
+    response = await client.get(f"/api/photos/{photo_id}", headers=signed_in())
+
+    assert (response.status, response.headers["Content-Type"], await response.read()) == (
+        200,
+        "image/jpeg",
+        b"JPEG",
+    )
+
+
+@pytest.mark.parametrize(
+    "identifier", ["20261208T120000000000Z-0123456789abcdef0123456789abcdef", "..%2Fsettings"]
+)
+async def test_an_unknown_or_invalid_photo_is_not_found(
+    client: TestClient, store: ConfigStore, identifier: str
+) -> None:
+    root = store.current.storage.root / "photos"
+    root.mkdir(parents=True)
+    (root.parent / "settings.jpg").write_bytes(b"JPEG")
+
+    response = await client.get(f"/api/photos/{identifier}", headers=signed_in())
+
+    assert (response.status, await response.json()) == (404, {"error": "photo not found"})
 
 
 @pytest.mark.parametrize(

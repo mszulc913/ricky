@@ -54,6 +54,7 @@ from ricky.sdk import Plugin
 from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
+from ricky.tools.camera import TakePhoto
 from ricky.tools.clock import CurrentTime
 from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from ricky.tools.jobs import CancelJob, ScheduleJob
@@ -116,6 +117,7 @@ def build_assistant(
     speakers: Speakers | None,
     failures: Failures,
     lines: AsyncIterable[str] | None = None,
+    photo_tool: TakePhoto | None = None,
     system_jobs: Sequence[SystemJob] = (),
     plugins: Sequence[Plugin] = PLUGINS,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -209,7 +211,12 @@ def build_assistant(
     ]
     context = agent_context(
         conversation_sections,
-        [*([RecognizeSpeaker(speakers)] if speakers is not None else []), Sleep(), Wait()],
+        [
+            *([RecognizeSpeaker(speakers)] if speakers is not None else []),
+            *([photo_tool] if photo_tool is not None else []),
+            Sleep(),
+            Wait(),
+        ],
         background=False,
     )
     agent = Agent(completion, config_store.llm)

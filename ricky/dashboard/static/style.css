@@ -1302,6 +1302,39 @@ nav,
   border-right: 1px dashed var(--dash);
 }
 
+.tool-row:has(.photo.open) {
+  grid-column: 1 / -1;
+}
+
+.tool-row:not(:first-child):has(.photo.open) {
+  border-top: 1px dashed var(--dash);
+}
+
+.photo {
+  display: block;
+  margin-top: 8px;
+  padding: 0;
+  border: 1px solid var(--dash);
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.photo img {
+  display: block;
+  width: 240px;
+  max-width: 100%;
+  height: auto;
+}
+
+.photo.open {
+  width: 100%;
+  cursor: zoom-out;
+}
+
+.photo.open img {
+  width: 100%;
+}
+
 @media (max-width: 700px) {
   .tool-card {
     grid-template-columns: 1fr;
@@ -1310,6 +1343,10 @@ nav,
   .tool-row:first-child {
     border-right: 0;
     border-bottom: 1px dashed var(--dash);
+  }
+
+  .tool-row:not(:first-child):has(.photo.open) {
+    border-top: 0;
   }
 }
 

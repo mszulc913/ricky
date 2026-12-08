@@ -66,7 +66,7 @@ class Agent:
             f"{EXECUTE_TOOL} {tool_call.name}", attributes=attributes
         ) as span:
             result = await self._invoke_tool(tool_call, tool)
-            shown = draft.add_tool_result(tool_call, result.result)
+            shown = draft.add_tool_result(tool_call, result.result, result.images)
             span.set_attribute("gen_ai.tool.call.result", shown)
             if result.is_error:
                 span.set_status(Status(StatusCode.ERROR, result.result))

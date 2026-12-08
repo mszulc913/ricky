@@ -7,7 +7,7 @@ from reachy_mini.apps.app import ReachyMiniApp
 
 from ricky.config.store import ConfigStore
 from ricky.logging import get_logger, setup_logging
-from ricky.robot.reachy import ReachyAudioDevice, ReachyMotionDevice
+from ricky.robot.reachy import ReachyAudioDevice, ReachyCamera, ReachyMotionDevice
 from ricky.runtime import serve
 from ricky.service import RICKY_SERVICE
 from ricky.system_jobs import system_jobs
@@ -29,10 +29,6 @@ class RickyApp(ReachyMiniApp):
             api_url=self._config_store.current.api.url,
             model=self._config_store.current.llm.model,
         )
-        media = reachy_mini.media
-        # the WebRTC backend serves the camera and the microphone from one client
-        if media.camera is not None and media.camera is not media.audio:
-            media.camera.close()
         asyncio.run(_serve(reachy_mini, stop_event, self._config_store))
 
 
@@ -43,6 +39,7 @@ async def _serve(
         config_store=config_store,
         audio=partial(ReachyAudioDevice, reachy_mini, config_store.current.audio.processor),
         motion=partial(ReachyMotionDevice.for_robot, reachy_mini),
+        camera=None if reachy_mini.media.camera is None else ReachyCamera(reachy_mini),
         stopped=partial(_wait_until_stopped, stop_event),
         system_jobs=system_jobs(config_store),
     )

@@ -393,7 +393,7 @@ async def test_every_block_round_trips(tmp_path: Path) -> None:
             Thinking(content="hmm", signature="sig", format="anthropic"),
             Text(content="hi"),
             ToolCall(name="move", id="call-1", arguments='{"move": "nod"}'),
-            Image(content_b64="aGk="),
+            Image(id="20261208T120000000000Z-0123456789abcdef0123456789abcdef"),
             ToolCall(
                 name="sleep",
                 id="call-2",

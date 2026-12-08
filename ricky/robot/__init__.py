@@ -6,6 +6,7 @@ from ricky.robot.base import (
     Audio,
     AudioDevice,
     AudioFrame,
+    Camera,
     Doa,
     MotionDevice,
 )
@@ -18,6 +19,7 @@ __all__ = [
     "Audio",
     "AudioDevice",
     "AudioFrame",
+    "Camera",
     "Doa",
     "MotionDevice",
 ]

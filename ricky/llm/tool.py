@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError, create_m
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaMode, JsonSchemaValue
 from pydantic_core import CoreSchema
 
-from ricky.llm.types import Effect, ToolSpec
+from ricky.llm.types import Effect, Image, ToolSpec
 
 MAX_RESULT_CHARACTERS = 4_000
 
@@ -25,6 +25,7 @@ class ToolResult:
     result: str
     is_error: bool = False
     effects: Sequence[Effect] = ()
+    images: Sequence[Image] = ()
 
     @classmethod
     def error(cls, message: str) -> Self:

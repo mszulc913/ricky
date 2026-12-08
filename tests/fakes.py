@@ -21,7 +21,16 @@ from ricky.plugins import web
 from ricky.plugins.web.fetch import Page, PageFetcher
 from ricky.plugins.web.search import SearchEngine, SearchResult
 from ricky.remote import RemoteError
-from ricky.robot import PCM, Activity, Audio, AudioDevice, AudioFrame, Doa, MotionDevice
+from ricky.robot import (
+    PCM,
+    Activity,
+    Audio,
+    AudioDevice,
+    AudioFrame,
+    Camera,
+    Doa,
+    MotionDevice,
+)
 from ricky.sdk import Plugin
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToTextProvider
@@ -133,6 +142,14 @@ class FakeMotionDevice(MotionDevice):
     def _stop(self, activity: Activity) -> None:
         self.activities.discard(activity)
         self.activity_changes.append(("stop", activity))
+
+
+class FakeCamera(Camera):
+    def __init__(self, jpeg: bytes | None) -> None:
+        self._jpeg = jpeg
+
+    async def capture_jpeg(self) -> bytes | None:
+        return self._jpeg
 
 
 class FakeSpeechToText(SpeechToTextProvider):

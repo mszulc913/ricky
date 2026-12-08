@@ -24,6 +24,7 @@ from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.llm.types import (
     EndSession,
     Event,
+    Image,
     IncomingMessage,
     Message,
     PerformMove,
@@ -35,9 +36,11 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.photos import PhotoStore
+from ricky.tools.camera import TakePhoto
 from ricky.tools.files import spill
 from ricky.tools.session import Move, Sleep, Wait
-from tests.fakes import FakeCompletion, FakeFailures
+from tests.fakes import FakeCamera, FakeCompletion, FakeFailures
 from tests.helpers import (
     RecordedTelemetry,
     build_config_store,
@@ -402,6 +405,26 @@ async def test_a_spilled_result_is_traced_as_the_model_saw_it(otel: RecordedTele
     )
     assert tool_results(harness.context) == [shown]
     assert (span.attributes or {})["gen_ai.tool.call.result"] == shown
+
+
+async def test_the_next_request_sees_the_photo_in_the_tool_result(tmp_path: Path) -> None:
+    photos = PhotoStore(tmp_path, max_bytes=1_000_000)
+    tool_call = ToolCall(name="take_photo", id="call-1", arguments="{}")
+    harness = build(
+        [[tool_call], [TextDelta(content="A cat.")]],
+        tools=[TakePhoto(FakeCamera(b"JPEG"), photos)],
+    )
+
+    _events = await run_turn(harness)
+
+    seen = harness.completion.requests[1].messages[-1]
+    [photo_id] = [block.id for block in seen.content if isinstance(block, Image)]
+    assert seen == Message(
+        role="tool",
+        content=[Text(content="Photo taken."), Image(id=photo_id)],
+        tool_call_id="call-1",
+    )
+    assert photos.photo(photo_id) == b"JPEG"
 
 
 async def test_request_offers_every_tool() -> None:

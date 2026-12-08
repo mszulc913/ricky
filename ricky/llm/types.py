@@ -42,7 +42,7 @@ class ToolCall:
 
 @dataclass(frozen=True)
 class Image:
-    content_b64: str
+    id: str
     type: Literal["image"] = "image"
 
 
