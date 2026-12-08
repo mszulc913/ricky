@@ -105,6 +105,7 @@ class Assistant:
 def build_assistant(
     *,
     config_store: ConfigStore,
+    storage: Storage,
     completion: Completion,
     motion: MotionDevice,
     voice_io: VoiceIO | None,
@@ -121,7 +122,6 @@ def build_assistant(
         raise ValueError("ricky has no way to be talked to: pass a voice, lines, or both")
 
     config = config_store.current
-    storage = Storage(config.storage.root)
     jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
     store = JsonlSessionStore(storage.directory(CONVERSATIONS))

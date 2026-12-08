@@ -45,10 +45,10 @@ from ricky.config import (
 from ricky.config_types import ConfigView
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
-from ricky.paths import speakers_path
 from ricky.recordings import FalseWake, Recording
 from ricky.robot import SAMPLE_RATE, AudioFrame
-from ricky.speakers import GROUP_SIZE, Outcome, Speakers, VoiceStore
+from ricky.speakers import GROUP_SIZE, SPEAKERS_DB, Outcome, Speakers, VoiceStore
+from ricky.storage import Storage
 from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.vad import SILERO_MODEL_URL
@@ -135,8 +135,12 @@ def llm_config(**fields: Any) -> ConfigView[LlmConfig]:
 TIMEZONE: ConfigView[ZoneInfo] = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone
 
 
+def speakers_db_path() -> Path:
+    return Storage(build_config().storage.root).file(SPEAKERS_DB)
+
+
 def build_speakers() -> Speakers:
-    return Speakers(VoiceStore(speakers_path(), model=SPEAKER_MODEL.name), SPEAKER_MODEL)
+    return Speakers(VoiceStore(speakers_db_path(), model=SPEAKER_MODEL.name), SPEAKER_MODEL)
 
 
 def teach_voice(speakers: Speakers, name: str, voiceprint: Voiceprint) -> None:

@@ -474,8 +474,8 @@ class StorageConfig(SettingsModel):
         default_factory=storage_root,
         description=(
             "Directory where ricky keeps its conversations, memory, jobs and recordings, each "
-            "in its own subdirectory. Defaults to $XDG_DATA_HOME/ricky, or ~/.local/share/ricky "
-            "when unset."
+            "in its own subdirectory, and the voices it knows in speakers.db. Defaults to "
+            "$XDG_DATA_HOME/ricky, or ~/.local/share/ricky when unset."
         ),
     )
 

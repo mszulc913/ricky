@@ -79,7 +79,7 @@ Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY
 
 ## What ricky keeps and sends
 
-ricky keeps your data in `$XDG_DATA_HOME/ricky` (default `~/.local/share/ricky`) on the machine that runs it:
+ricky keeps your data in the `storage.root` directory (default `~/.local/share/ricky`) on the machine that runs it:
 
 | Path | Content | Kept |
 |---|---|---|

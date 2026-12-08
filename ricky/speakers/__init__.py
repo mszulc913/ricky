@@ -19,6 +19,7 @@ from ricky.speakers.speakers import (
     voice_pool,
 )
 from ricky.speakers.store import (
+    SPEAKERS_DB,
     ForeignVoiceStoreError,
     HeardUtterance,
     ProfileVoiceprint,
@@ -32,6 +33,7 @@ __all__ = [
     "GROUP_SIZE",
     "NEW_VOICE",
     "RECOGNIZE_SPEAKER",
+    "SPEAKERS_DB",
     "SPEAKER_MODEL",
     "UNKNOWN_SPEAKER_PREFIX",
     "Answer",

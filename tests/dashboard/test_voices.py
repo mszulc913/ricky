@@ -1,21 +1,24 @@
 import base64
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from ricky.config import Config
+from ricky.config import Config, StorageConfig
 from ricky.dashboard import voices
 from ricky.dashboard.errors import DashboardError
-from ricky.paths import speakers_path
 from ricky.speakers import (
     SPEAKER_MODEL,
+    SPEAKERS_DB,
     HeardUtterance,
     PooledUtterance,
     Review,
     Speaker,
     VoiceStore,
 )
+from ricky.storage import Storage
 from ricky.voice.voiceprint import Voiceprint
+from tests.helpers import speakers_db_path
 
 MARCIN = Speaker("marcin", "Marcin")
 DOMINIKA = Speaker("dominika", "Dominika")
@@ -26,7 +29,7 @@ THRESHOLDS = {"match": 0.40, "cluster": 0.30, "learn": 0.60}
 
 
 def open_store() -> VoiceStore:
-    return VoiceStore(speakers_path(), model=SPEAKER_MODEL.name)
+    return VoiceStore(speakers_db_path(), model=SPEAKER_MODEL.name)
 
 
 def heard(
@@ -91,11 +94,41 @@ def test_without_a_voice_store_the_page_is_empty_and_creates_no_store() -> None:
         "accuracy": accuracy(),
         "messages": [],
     }
-    assert not speakers_path().exists()
+    assert not speakers_db_path().exists()
+
+
+def test_the_voices_come_from_the_storage_root(tmp_path: Path) -> None:
+    config = Config(storage=StorageConfig(root=tmp_path / "elsewhere"))
+    store = VoiceStore(Storage(config.storage.root).file(SPEAKERS_DB), model=SPEAKER_MODEL.name)
+    teach(store, MARCIN, MARCIN_VOICE, "taught")
+
+    people = voices.voices(config)["people"]
+
+    assert people == [
+        {
+            "id": "marcin",
+            "name": "Marcin",
+            "voiceprints": 1,
+            "learned_at_ns": 0,
+            "named": 0,
+            "checked_right": 0,
+            "checked_wrong": 0,
+            "voices": [
+                {
+                    "key": "taught",
+                    "at_ns": 0,
+                    "transcript": "said taught",
+                    "recording_id": None,
+                    "fit": None,
+                },
+            ],
+        },
+    ]
+    assert not speakers_db_path().exists()
 
 
 def test_a_store_of_another_model_is_reported_and_kept() -> None:
-    other = VoiceStore(speakers_path(), model="ecapa")
+    other = VoiceStore(speakers_db_path(), model="ecapa")
     teach(other, MARCIN, MARCIN_VOICE, "taught")
     other.close()
 
@@ -105,11 +138,11 @@ def test_a_store_of_another_model_is_reported_and_kept() -> None:
         "the voice store has model ecapa and schema 3; ricky opens it first",
         [],
     )
-    assert VoiceStore(speakers_path(), model="ecapa").speakers() == [MARCIN]
+    assert VoiceStore(speakers_db_path(), model="ecapa").speakers() == [MARCIN]
 
 
 def test_an_action_on_a_store_of_another_model_is_refused() -> None:
-    VoiceStore(speakers_path(), model="ecapa").speakers()
+    VoiceStore(speakers_db_path(), model="ecapa").speakers()
 
     with pytest.raises(DashboardError, match="the voice store has model ecapa"):
         voices.forget(Config(), "marcin")
