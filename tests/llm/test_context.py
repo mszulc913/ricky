@@ -35,7 +35,7 @@ from ricky.llm.types import (
     UsageEvent,
 )
 from ricky.tools.clock import CurrentTime
-from ricky.tools.session import Sleep
+from ricky.tools.session import Sleep, Wait
 from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import build_config_store
 
@@ -383,7 +383,7 @@ async def test_closing_a_stored_session_returns_its_transcript(tmp_path: Path) -
 
     closed = await context.close_session()
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert closed == ClosedSession(metadata.id, (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE))
     assert context.session_id is None
     assert store.is_open(metadata.id) is False
@@ -410,7 +410,7 @@ async def test_closing_a_session_without_a_turn_returns_nothing(
     closed = await context.close_session()
 
     assert closed is None
-    assert await store.list_sessions() == []
+    assert await store.sessions() == []
 
 
 async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
@@ -520,7 +520,7 @@ async def test_nothing_is_stored_before_a_turn_finishes(tmp_path: Path) -> None:
 
     draft.add_reply(await streamed(TextDelta(content="hi")))
 
-    assert await store.list_sessions() == []
+    assert await store.sessions() == []
     assert context.session_id is None
 
 
@@ -539,7 +539,7 @@ async def test_the_stored_session_records_the_trace_the_first_turn_finished_in(
     with trace.get_tracer(__name__).start_as_current_span("turn") as span:
         await draft.finish()
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert metadata.trace_id == f"{span.get_span_context().trace_id:032x}"
     assert context.session_id == metadata.id
 
@@ -565,8 +565,8 @@ async def test_every_stored_entry_records_the_trace_it_was_added_in(tmp_path: Pa
         draft.add_tool_result(WEATHER, "sunny")
     await draft.finish()
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [entry.trace_id for entry in session.message_entries] == [
         f"{span.get_span_context().trace_id:032x}" for span in (prompt, inputs, replied, tool)
     ]
@@ -578,7 +578,7 @@ async def test_the_stored_session_is_named_after_the_first_input(tmp_path: Path)
 
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert metadata.name == "hello"
 
 
@@ -588,7 +588,7 @@ async def test_a_long_first_input_is_cut_down_to_a_name(tmp_path: Path) -> None:
 
     await (await begin_turn(context, "w" * 150)).finish()
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert metadata.name == "w" * 100 + "..."
 
 
@@ -600,7 +600,7 @@ async def test_a_given_session_name_replaces_the_first_input(tmp_path: Path) -> 
     await context.begin_turn(incoming("hello", "turn off the lights")).finish()
     await context.begin_turn(incoming("again", "ignored")).finish()
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert metadata.name == "turn off the lights"
 
 
@@ -620,8 +620,8 @@ async def test_the_system_prompt_and_tools_are_stored_before_the_first_turn(
     await record_turn(context, await streamed(TextDelta(content="hi")))
     await record_turn(context)
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [entry.type for entry in session.entries] == [
         "message",
         "tools",
@@ -644,10 +644,17 @@ async def test_a_context_without_tools_stores_no_tool_definitions(tmp_path: Path
 
     await record_turn(context)
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [entry.type for entry in session.entries] == ["message", "message"]
     assert session.tool_specs == ()
+
+
+def test_two_tools_with_one_name_are_refused() -> None:
+    tools = [Sleep(), Wait(), Sleep()]
+
+    with pytest.raises(ValueError, match="tool names are not unique: sleep"):
+        AgentContext(sections=(), tools=tools, temp=TempMount(), failures=FakeFailures())
 
 
 async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
@@ -656,8 +663,8 @@ async def test_the_usage_of_a_reply_reaches_the_store(tmp_path: Path) -> None:
 
     await record_turn(context, await streamed(TextDelta(content="hi"), UsageEvent(USAGE)))
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (ASSISTANT_MESSAGE, replace(USAGE, model="fake/model")),
@@ -693,8 +700,8 @@ async def test_a_turn_that_failed_to_save_is_saved_with_the_next_one(tmp_path: P
 
     await record_turn(context)
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert session.messages == [SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE, USER_MESSAGE]
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE, USER_MESSAGE)
 
@@ -710,8 +717,8 @@ async def test_every_turn_entry_records_the_time_it_was_added(tmp_path: Path) ->
 
     await draft.finish()
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [entry.timestamp <= added for entry in session.message_entries] == [True, True, True]
 
 
@@ -723,7 +730,7 @@ async def test_a_new_session_is_stored_apart_from_the_one_it_followed(tmp_path: 
     await context.close_session()
     await record_turn(context, await streamed(TextDelta(content="hi")))
 
-    sessions = [await store.get_session(metadata.id) for metadata in await store.list_sessions()]
+    sessions = [await store.session(metadata.id) for metadata in await store.sessions()]
     assert [session.messages for session in sessions] == [
         [USER_MESSAGE],
         [USER_MESSAGE, ASSISTANT_MESSAGE],
@@ -989,8 +996,8 @@ async def test_a_cut_reply_keeps_its_usage(tmp_path: Path) -> None:
     draft.mark_delivered(5)
     await draft.finish()
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (

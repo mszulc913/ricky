@@ -21,7 +21,6 @@ from ricky.input import TextInput, VoiceInput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
-from ricky.llm.conversations import ConversationsMount
 from ricky.llm.history import SessionHistory
 from ricky.llm.prompt import (
     CONVERSATION_PROMPT,
@@ -31,6 +30,7 @@ from ricky.llm.prompt import (
     PersonaSection,
     StartTimeSection,
 )
+from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.system_prompt import StaticSystemPromptSection, SystemPromptSection
@@ -130,7 +130,7 @@ def build_assistant(
             lambda: history.text(config_store.timezone.read()),
             "The jobs that ran, newest first.",
         ),
-        "/conversations": ConversationsMount(store, config_store.timezone),
+        "/conversations": SessionsMount(store, config_store.timezone),
         "/logs": LogsMount(),
     }
     system_scheduler = SystemScheduler(
@@ -209,7 +209,7 @@ def build_assistant(
         [*([RecognizeSpeaker(speakers)] if speakers is not None else []), Sleep(), Wait()],
         background=False,
     )
-    agent = Agent(completion, context.tools, config_store.llm)
+    agent = Agent(completion, config_store.llm)
     summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
     summarizer.schedule_sweep()
     conversation = Conversation(
@@ -225,9 +225,8 @@ def build_assistant(
     )
 
     background = BackgroundJobRunner(
-        completion,
+        agent,
         new_context=lambda: agent_context([], background=True),
-        llm=config_store.llm,
         timezone=config_store.timezone,
         inbox=inbox,
         tasks=tasks,

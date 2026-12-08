@@ -32,15 +32,15 @@ class EntriesEvent:
     entries: list[dict[str, object]]
 
 
-type TranscriptEvent = SessionEvent | EntriesEvent
+type SessionFeedEvent = SessionEvent | EntriesEvent
 
 
-class TranscriptSubscription:
+class SessionSubscription:
     def __init__(self) -> None:
-        self._queue: asyncio.Queue[TranscriptEvent | None] = asyncio.Queue(SUBSCRIPTION_LIMIT)
+        self._queue: asyncio.Queue[SessionFeedEvent | None] = asyncio.Queue(SUBSCRIPTION_LIMIT)
         self._closed = False
 
-    def push(self, event: TranscriptEvent) -> None:
+    def push(self, event: SessionFeedEvent) -> None:
         if self._closed:
             return
         self._put(event)
@@ -49,13 +49,13 @@ class TranscriptSubscription:
         self._closed = True
         self._put(None)
 
-    async def next(self) -> TranscriptEvent | None:
+    async def next(self) -> SessionFeedEvent | None:
         event = await self._queue.get()
         if event is None:
             self._closed = True
         return event
 
-    def _put(self, event: TranscriptEvent | None) -> None:
+    def _put(self, event: SessionFeedEvent | None) -> None:
         if self._queue.full():
             self._queue.get_nowait()
         self._queue.put_nowait(event)
@@ -69,12 +69,12 @@ class _CachedSession:
     signature: tuple[int, int] = (0, 0)
 
 
-class TranscriptFeed:
+class SessionFeed:
     def __init__(self, root: Callable[[], Path]) -> None:
         self._root = root
         self._root_path: Path | None = None
         self._sessions: dict[str, _CachedSession] = {}
-        self._subscriptions: set[TranscriptSubscription] = set()
+        self._subscriptions: set[SessionSubscription] = set()
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -100,8 +100,8 @@ class TranscriptFeed:
                 subscription.push(event)
 
     @contextmanager
-    def subscribe(self) -> Iterator[TranscriptSubscription]:
-        subscription = TranscriptSubscription()
+    def subscribe(self) -> Iterator[SessionSubscription]:
+        subscription = SessionSubscription()
         self._subscriptions.add(subscription)
         try:
             yield subscription
@@ -116,21 +116,21 @@ class TranscriptFeed:
             except Exception:
                 logger.warning("could not poll the session directory", exc_info=True)
 
-    async def _scan_in_thread(self) -> list[TranscriptEvent]:
+    async def _scan_in_thread(self) -> list[SessionFeedEvent]:
         try:
             return await asyncio.to_thread(self._scan)
         except OSError as error:
             logger.warning("could not read the session directory", error=str(error))
             return []
 
-    def _scan(self) -> list[TranscriptEvent]:
+    def _scan(self) -> list[SessionFeedEvent]:
         root = self._root()
         if root != self._root_path:
             self._root_path = root
             self._sessions.clear()
         if not root.is_dir():
             return []
-        events: list[TranscriptEvent] = []
+        events: list[SessionFeedEvent] = []
         paths = {path.name: path for path in root.glob("*.jsonl")}
         for name, path in paths.items():
             try:
@@ -152,7 +152,7 @@ class TranscriptFeed:
         mtime_ns: int,
         size: int,
         cached: _CachedSession | None,
-    ) -> list[TranscriptEvent]:
+    ) -> list[SessionFeedEvent]:
         signature = (mtime_ns, size)
         if cached is not None and cached.signature == signature:
             return []
@@ -184,13 +184,15 @@ class TranscriptFeed:
         stats.add(entries)
         return _CachedSession(metadata, stats, offset, signature), entries
 
-    def _events(self, cached: _CachedSession, entries: list[SessionEntry]) -> list[TranscriptEvent]:
+    def _events(
+        self, cached: _CachedSession, entries: list[SessionEntry]
+    ) -> list[SessionFeedEvent]:
         messages = [
             entry_json(entry)
             for entry in entries
             if isinstance(entry, MessageEntry) and entry.message.role != "system"
         ]
-        events: list[TranscriptEvent] = [
+        events: list[SessionFeedEvent] = [
             SessionEvent(cached.stats.row(cached.metadata, now=datetime.now(UTC)))
         ]
         if messages:

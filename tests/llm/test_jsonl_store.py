@@ -78,7 +78,7 @@ async def test_a_background_session_is_marked_in_its_header(tmp_path: Path) -> N
     metadata = await store.create_session("errands", background=True)
 
     [header] = jsonl_records(tmp_path / f"{metadata.id}.jsonl")
-    session = await store.get_session(metadata.id)
+    session = await store.session(metadata.id)
 
     assert header["background"] is True
     assert metadata.background
@@ -90,7 +90,7 @@ async def test_a_session_header_written_before_background_sessions_is_not_backgr
 ) -> None:
     session_id = write_session_header(tmp_path, "errands", datetime(2026, 10, 1, tzinfo=UTC))
 
-    session = await JsonlSessionStore(tmp_path).get_session(session_id)
+    session = await JsonlSessionStore(tmp_path).session(session_id)
 
     assert not session.metadata.background
 
@@ -121,7 +121,7 @@ async def test_creating_a_session_creates_its_directory(tmp_path: Path) -> None:
 async def test_a_created_session_reads_back(tmp_path: Path) -> None:
     metadata = await JsonlSessionStore(tmp_path).create_session("errands")
 
-    session = await JsonlSessionStore(tmp_path).get_session(metadata.id)
+    session = await JsonlSessionStore(tmp_path).session(metadata.id)
 
     assert session.metadata == metadata
     assert session.entries == []
@@ -151,7 +151,7 @@ async def test_listing_sessions_reports_every_created_one(tmp_path: Path) -> Non
     first = await store.create_session("errands")
     second = await store.create_session("notes")
 
-    sessions = await store.list_sessions()
+    sessions = await store.sessions()
 
     assert len(sessions) == 2
     assert first in sessions
@@ -161,7 +161,7 @@ async def test_listing_sessions_reports_every_created_one(tmp_path: Path) -> Non
 async def test_a_directory_without_sessions_is_not_an_error(tmp_path: Path) -> None:
     missing = tmp_path / "missing"
 
-    assert await JsonlSessionStore(missing).list_sessions() == []
+    assert await JsonlSessionStore(missing).sessions() == []
 
 
 async def test_listing_reads_the_header_and_not_the_transcript(tmp_path: Path) -> None:
@@ -170,7 +170,7 @@ async def test_listing_reads_the_header_and_not_the_transcript(tmp_path: Path) -
     with (tmp_path / f"{metadata.id}.jsonl").open("a", encoding="utf-8") as file:
         file.write("not a json line\n")
 
-    assert await store.list_sessions() == [metadata]
+    assert await store.sessions() == [metadata]
 
 
 async def test_listing_ignores_an_invalid_jsonl_file_in_the_root(tmp_path: Path) -> None:
@@ -178,7 +178,7 @@ async def test_listing_ignores_an_invalid_jsonl_file_in_the_root(tmp_path: Path)
     metadata = await store.create_session("errands")
     (tmp_path / "unrelated.jsonl").write_text("not json\n", encoding="utf-8")
 
-    assert await store.list_sessions() == [metadata]
+    assert await store.sessions() == [metadata]
 
 
 async def test_a_session_from_a_newer_format_is_refused(tmp_path: Path) -> None:
@@ -187,7 +187,7 @@ async def test_a_session_from_a_newer_format_is_refused(tmp_path: Path) -> None:
     path.write_text(json.dumps(jsonl_records(path)[0] | {"version": 99}) + "\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="session file is empty"):
-        await JsonlSessionStore(tmp_path).get_session(metadata.id)
+        await JsonlSessionStore(tmp_path).session(metadata.id)
 
 
 async def test_a_file_that_does_not_start_with_a_header_is_refused(tmp_path: Path) -> None:
@@ -210,12 +210,12 @@ async def test_a_file_that_does_not_start_with_a_header_is_refused(tmp_path: Pat
     )
 
     with pytest.raises(ValueError, match="does not start with a header"):
-        await JsonlSessionStore(tmp_path).get_session(session_id)
+        await JsonlSessionStore(tmp_path).session(session_id)
 
 
 async def test_reading_an_unknown_session_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unknown session"):
-        await JsonlSessionStore(tmp_path).get_session(SessionID(uuid4()))
+        await JsonlSessionStore(tmp_path).session(SessionID(uuid4()))
 
 
 async def test_appending_a_single_message_writes_one_line(tmp_path: Path) -> None:
@@ -260,7 +260,7 @@ async def test_usage_round_trips(tmp_path: Path) -> None:
 
     await store.append(metadata.id, [question, answer])
 
-    assert (await store.get_session(metadata.id)).entries == [question, answer]
+    assert (await store.session(metadata.id)).entries == [question, answer]
 
 
 async def test_a_summary_is_written_as_its_own_line(tmp_path: Path) -> None:
@@ -295,7 +295,7 @@ async def test_a_summary_reads_back_after_the_messages(tmp_path: Path) -> None:
     summary = SummaryEntry(title="Errands", points=("Buy milk.", "Call mom."), usage=USAGE)
     await store.append(metadata.id, [message, summary])
 
-    session = await store.get_session(metadata.id)
+    session = await store.session(metadata.id)
 
     assert session.entries == [message, summary]
     assert session.message_entries == [message]
@@ -330,7 +330,7 @@ async def test_tool_definitions_read_back_next_to_the_messages(tmp_path: Path) -
     message = MessageEntry(message=USER_MESSAGE)
     await store.append(metadata.id, [tools, message])
 
-    session = await store.get_session(metadata.id)
+    session = await store.session(metadata.id)
 
     assert session.entries == [tools, message]
     assert session.tool_specs == (NOD_SPEC,)
@@ -342,7 +342,7 @@ async def test_a_session_without_tool_definitions_has_no_tool_specs(tmp_path: Pa
     metadata = await store.create_session("errands")
     await store.append(metadata.id, MessageEntry(message=USER_MESSAGE))
 
-    session = await store.get_session(metadata.id)
+    session = await store.session(metadata.id)
 
     assert session.tool_specs == ()
 
@@ -366,7 +366,7 @@ async def test_a_session_written_before_usage_was_stored_still_reads(tmp_path: P
     with (tmp_path / f"{metadata.id}.jsonl").open("a", encoding="utf-8") as file:
         file.write(line + "\n")
 
-    entries = (await store.get_session(metadata.id)).entries
+    entries = (await store.session(metadata.id)).entries
 
     assert entries == [MessageEntry(message=USER_MESSAGE, id=entry_id, timestamp=TIMESTAMP)]
 
@@ -381,7 +381,7 @@ async def test_appends_accumulate_across_calls(tmp_path: Path) -> None:
     await store.append(metadata.id, question)
     await store.append(metadata.id, answer)
 
-    assert (await store.get_session(metadata.id)).entries == [question, answer]
+    assert (await store.session(metadata.id)).entries == [question, answer]
 
 
 async def test_every_block_round_trips(tmp_path: Path) -> None:
@@ -407,7 +407,7 @@ async def test_every_block_round_trips(tmp_path: Path) -> None:
 
     await store.append(metadata.id, entry)
 
-    assert (await store.get_session(metadata.id)).entries == [entry]
+    assert (await store.session(metadata.id)).entries == [entry]
 
 
 async def test_an_unknown_block_type_is_skipped(tmp_path: Path) -> None:
@@ -430,7 +430,7 @@ async def test_an_unknown_block_type_is_skipped(tmp_path: Path) -> None:
         file.write(line + "\n")
     await store.append(metadata.id, entry)
 
-    session = await store.get_session(metadata.id)
+    session = await store.session(metadata.id)
 
     assert session.entries == [entry]
 
@@ -446,7 +446,7 @@ async def test_a_zeroed_line_left_by_a_power_cut_is_skipped(tmp_path: Path) -> N
     await store.append(metadata.id, answer)
 
     with capture_logs() as logs:
-        session = await store.get_session(metadata.id)
+        session = await store.session(metadata.id)
 
     assert session == Session(metadata=metadata, entries=[question, answer])
     assert [(log["event"], log["path"]) for log in logs] == [("skipped a broken line", str(path))]
@@ -460,7 +460,7 @@ async def test_an_unfinished_last_line_is_not_read(tmp_path: Path) -> None:
     path = store.session_path(metadata.id)
     path.write_bytes(path.read_bytes() + b'{"type": "message"')
 
-    session = await store.get_session(metadata.id)
+    session = await store.session(metadata.id)
 
     assert session == Session(metadata=metadata, entries=[question])
 
@@ -474,7 +474,7 @@ async def test_a_tool_message_keeps_its_call_id(tmp_path: Path) -> None:
 
     await store.append(metadata.id, entry)
 
-    assert (await store.get_session(metadata.id)).entries == [entry]
+    assert (await store.session(metadata.id)).entries == [entry]
 
 
 async def test_a_reopened_store_reads_what_the_previous_one_wrote(tmp_path: Path) -> None:
@@ -483,7 +483,7 @@ async def test_a_reopened_store_reads_what_the_previous_one_wrote(tmp_path: Path
     entry = MessageEntry(message=USER_MESSAGE)
     await first.append(metadata.id, entry)
 
-    session = await JsonlSessionStore(tmp_path).get_session(metadata.id)
+    session = await JsonlSessionStore(tmp_path).session(metadata.id)
 
     assert session.metadata == metadata
     assert session.entries == [entry]
@@ -500,8 +500,8 @@ async def test_sessions_keep_separate_transcripts(tmp_path: Path) -> None:
     await store.append(errands.id, question)
     await store.append(notes.id, answer)
 
-    assert (await store.get_session(errands.id)).entries == [question]
-    assert (await store.get_session(notes.id)).entries == [answer]
+    assert (await store.session(errands.id)).entries == [question]
+    assert (await store.session(notes.id)).entries == [answer]
 
 
 async def test_appending_to_an_unknown_session_is_refused(tmp_path: Path) -> None:
@@ -521,7 +521,7 @@ async def test_recent_sessions_come_newest_first(tmp_path: Path) -> None:
 
     sessions = [session async for session in store.recent_sessions()]
 
-    assert sessions == [await store.get_session(newer), await store.get_session(older)]
+    assert sessions == [await store.session(newer), await store.session(older)]
 
 
 async def test_recent_sessions_stop_at_the_limit(tmp_path: Path) -> None:
@@ -532,7 +532,7 @@ async def test_recent_sessions_stop_at_the_limit(tmp_path: Path) -> None:
 
     sessions = [session async for session in store.recent_sessions(limit=2)]
 
-    assert sessions == [await store.get_session(newest), await store.get_session(middle)]
+    assert sessions == [await store.session(newest), await store.session(middle)]
 
 
 async def test_an_unreadable_session_is_skipped_among_recent_sessions(
@@ -547,7 +547,7 @@ async def test_an_unreadable_session_is_skipped_among_recent_sessions(
     with capture_logs() as logs:
         sessions = [session async for session in store.recent_sessions()]
 
-    assert sessions == [await store.get_session(readable)]
+    assert sessions == [await store.session(readable)]
     assert logs == [
         {
             "event": "could not read session",
@@ -570,7 +570,7 @@ async def test_an_unreadable_session_does_not_count_toward_the_limit(tmp_path: P
 
     sessions = [session async for session in store.recent_sessions(limit=2)]
 
-    assert sessions == [await store.get_session(newest), await store.get_session(older)]
+    assert sessions == [await store.session(newest), await store.session(older)]
 
 
 async def test_a_session_reports_its_latest_summary(tmp_path: Path) -> None:
@@ -586,7 +586,7 @@ async def test_a_session_reports_its_latest_summary(tmp_path: Path) -> None:
         ],
     )
 
-    session = await store.get_session(session_id)
+    session = await store.session(session_id)
 
     assert session.summary == latest
 
@@ -596,7 +596,7 @@ async def test_a_session_without_a_summary_reports_none(tmp_path: Path) -> None:
     session_id = write_session_header(tmp_path, "errands", TIMESTAMP)
     await store.append(session_id, MessageEntry(message=USER_MESSAGE))
 
-    session = await store.get_session(session_id)
+    session = await store.session(session_id)
 
     assert session.summary is None
 

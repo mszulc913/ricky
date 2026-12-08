@@ -1,18 +1,15 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from contextlib import aclosing
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from opentelemetry.trace import get_current_span
 
-from ricky.config import LlmConfig
 from ricky.config_types import ConfigView
 from ricky.conversation.inbox import Delivery, Inbox
 from ricky.llm.agent import Agent
-from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext, Draft
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES, system_notice
-from ricky.llm.tool import Tool
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.logging import get_logger
 from ricky.schedule.history import JobHistory, RunKind
@@ -26,19 +23,17 @@ logger = get_logger()
 class BackgroundJobRunner:
     def __init__(
         self,
-        completion: Completion,
+        agent: Agent,
         *,
         new_context: Callable[[], AgentContext],
-        llm: ConfigView[LlmConfig],
         timezone: ConfigView[ZoneInfo],
         inbox: Inbox,
         tasks: BackgroundTasks,
         history: JobHistory,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._completion = completion
+        self._agent = agent
         self._new_context = new_context
-        self._llm = llm
         self._timezone = timezone
         self._inbox = inbox
         self._tasks = tasks
@@ -69,7 +64,7 @@ class BackgroundJobRunner:
             with self._history.record(str(job.id), RunKind.BACKGROUND, job.text) as active:
                 try:
                     await context.open_session()
-                    answer = await self._run_turn(context.begin_turn(incoming), context.tools)
+                    answer = await self._run_turn(context.begin_turn(incoming))
                 finally:
                     closed = await context.close_session()
                     active.session_id = None if closed is None else closed.id
@@ -88,10 +83,9 @@ class BackgroundJobRunner:
                 delivery=Delivery.ANY_SESSION,
             )
 
-    async def _run_turn(self, draft: Draft, tools: Sequence[Tool]) -> str:
-        agent = Agent(self._completion, tools, self._llm)
+    async def _run_turn(self, draft: Draft) -> str:
         try:
-            async with aclosing(agent.turn(draft)) as events:
+            async with aclosing(self._agent.turn(draft)) as events:
                 async for _event in events:
                     pass
         finally:

@@ -148,7 +148,7 @@ def _deploy(args: argparse.Namespace, directory: Path) -> None:
     urls = deploy(
         host,
         config=store.current if store else None,
-        overridden=store.overridden if store else frozenset(),
+        pinned_detected=store.pinned_detected if store else frozenset(),
         confirm=_confirm_overrides if store else None,
         project_root=args.project_root,
         back_up=not args.skip_backup,

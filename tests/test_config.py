@@ -30,7 +30,7 @@ from ricky.config import (
     config_options,
     format_settings,
     open_config_store,
-    overridden_paths,
+    pinned_detected_paths,
     walk,
 )
 from ricky.config_types import EnvVar, ModelVisible, Required, Secret
@@ -981,7 +981,7 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
 ) -> None:
     monkeypatch.setenv("TZ", "Asia/Tokyo")
 
-    settings = config_dump(Config(), overridden=frozenset({"timezone"}))
+    settings = config_dump(Config(), pinned_detected=frozenset({"timezone"}))
 
     assert settings == {"timezone": "Asia/Tokyo"}
 
@@ -997,10 +997,10 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
         ({"storage": "not-a-section"}, frozenset()),
     ],
 )
-def test_overridden_paths_reports_the_detected_settings_written_in_a_settings_file(
+def test_pinned_detected_paths_reports_the_detected_settings_written_in_a_settings_file(
     document: dict[str, object], expected: frozenset[str]
 ) -> None:
-    assert overridden_paths(document) == expected
+    assert pinned_detected_paths(document) == expected
 
 
 def test_telemetry_header_keys_are_normalized_to_lowercase() -> None:
