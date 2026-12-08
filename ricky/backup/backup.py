@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,10 +29,9 @@ PARTIAL_BACKUP_EXIT_CODE = 3
 class PartialBackupError(BackupError): ...
 
 
-def back_up(config: Config, now: datetime) -> None:
+async def back_up(config: Config, now: datetime) -> None:
     backup_config = config.backup
-    kept = [directory for directory in data_directories(config) if directory.name != RECORDINGS]
-    if not any(path.is_file() for root in kept for path in root.rglob("*")):
+    if not await asyncio.to_thread(_has_data, config):
         logger.info("nothing to back up: there is no data yet")
         return
     rclone = Rclone(backup_config.rclone_config)
@@ -40,16 +40,11 @@ def back_up(config: Config, now: datetime) -> None:
     uploaded = 0
     with TemporaryDirectory() as directory:
         backup = Path(directory) / name
-        sources = backup_sources(config)
-        if backup_config.speakers and speakers_path().exists():
-            profiles = Path(directory) / "speakers.db"
-            _copy_profiles(profiles)
-            sources[f"{DATA_DIRECTORY}/speakers.db"] = profiles
-        write_backup(sources, backup_config.recipients, backup)
+        await _finish_in_thread(_write_archive, config, backup)
         size = backup.stat().st_size
         for destination in backup_config.destinations:
             try:
-                rclone.upload(backup, destination)
+                await rclone.upload(backup, destination)
             except BackupError as e:
                 logger.warning("backup upload failed", destination=destination, error=str(e))
                 failed.append(f"{destination}: {e}")
@@ -57,7 +52,7 @@ def back_up(config: Config, now: datetime) -> None:
             logger.info("backup uploaded", destination=destination, backup=name, bytes=size)
             uploaded += 1
             try:
-                _prune(rclone, destination, backup_config.keep)
+                await _prune(rclone, destination, backup_config.keep)
             except BackupError as e:
                 logger.warning("old backups not deleted", destination=destination, error=str(e))
                 failed.append(f"{destination}: {e}")
@@ -91,7 +86,31 @@ class BackupJob:
         return self._config_store.current.backup.schedule
 
     async def run(self) -> None:
-        await asyncio.to_thread(back_up, self._config_store.current, self._now())
+        await back_up(self._config_store.current, self._now())
+
+
+def _has_data(config: Config) -> bool:
+    kept = [directory for directory in data_directories(config) if directory.name != RECORDINGS]
+    return any(path.is_file() for root in kept for path in root.rglob("*"))
+
+
+def _write_archive(config: Config, backup: Path) -> None:
+    sources = backup_sources(config)
+    if config.backup.speakers and speakers_path().exists():
+        profiles = backup.parent / "speakers.db"
+        _copy_profiles(profiles)
+        sources[f"{DATA_DIRECTORY}/speakers.db"] = profiles
+    write_backup(sources, config.backup.recipients, backup)
+
+
+async def _finish_in_thread[*Ts](function: Callable[[*Ts], None], *args: *Ts) -> None:
+    work = asyncio.ensure_future(asyncio.to_thread(function, *args))
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await work
+        raise
 
 
 def _copy_profiles(destination: Path) -> None:
@@ -101,9 +120,9 @@ def _copy_profiles(destination: Path) -> None:
         raise BackupError(f"could not copy the voice profiles: {e}") from None
 
 
-def _prune(rclone: Rclone, destination: str, keep: int) -> None:
-    old = rclone.backup_names(destination)[:-keep]
+async def _prune(rclone: Rclone, destination: str, keep: int) -> None:
+    old = (await rclone.backup_names(destination))[:-keep]
     for name in old:
-        rclone.delete(destination, name)
+        await rclone.delete(destination, name)
     if old:
         logger.info("old backups deleted", destination=destination, backups=old)
