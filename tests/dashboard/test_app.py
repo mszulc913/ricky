@@ -26,14 +26,20 @@ from ricky.dashboard.system import Machine
 from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
-from ricky.paths import job_history_path, listening_socket_path, settings_path, speakers_path
+from ricky.paths import job_history_path, listening_socket_path, settings_path
 from ricky.recordings import RecordingStore
 from ricky.schedule import JobRun, RunKind, RunStatus
-from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
+from ricky.speakers import (
+    SPEAKER_MODEL,
+    HeardUtterance,
+    PooledUtterance,
+    Review,
+    Speaker,
+    VoiceStore,
+)
 from ricky.speakers.store import Placement
-from ricky.voice.voiceprint import TITANET_SMALL
 from tests.fakes import FakeClock, FakeShell, completed, speech_frame
-from tests.helpers import build_false_wake, build_recording
+from tests.helpers import build_false_wake, build_recording, speakers_db_path
 
 TOKEN = "dashboard-token"
 VITALS = next(item for item in PAGES if item.name == "vitals")
@@ -727,7 +733,7 @@ async def test_a_voice_change_with_a_bad_body_is_refused(
 
 
 async def test_a_voice_check_is_saved(client: TestClient) -> None:
-    store = VoiceStore(speakers_path(), model=TITANET_SMALL.name)
+    store = VoiceStore(speakers_db_path(), model=SPEAKER_MODEL.name)
     voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     store.save_utterance(
         HeardUtterance("guest", "trace", 1, "hello", "unknown-new", voiceprint, pooled=True)
@@ -744,7 +750,7 @@ async def test_a_voice_check_is_saved(client: TestClient) -> None:
 
 
 async def test_a_voice_is_assigned_and_unassigned(client: TestClient) -> None:
-    store = VoiceStore(speakers_path(), model=TITANET_SMALL.name)
+    store = VoiceStore(speakers_db_path(), model=SPEAKER_MODEL.name)
     voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     store.save_utterance(
         HeardUtterance("guest", "trace", 1, "hello", "unknown-new", voiceprint, pooled=True)

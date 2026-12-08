@@ -17,7 +17,9 @@ from ricky.speakers.store import (
     Speaker,
     VoiceStore,
 )
-from ricky.voice.voiceprint import SpeakerModel, Voiceprint
+from ricky.voice.voiceprint import TITANET_SMALL, SpeakerModel, Voiceprint
+
+SPEAKER_MODEL = TITANET_SMALL
 
 UNKNOWN_SPEAKER_PREFIX = "unknown-"
 RECOGNIZE_SPEAKER = "recognize_speaker"
@@ -232,7 +234,7 @@ class Speakers:
         if group is None:
             raise SpeakerError(f"the voice of {pooled.key} is in no group")
         if target is not None:
-            moved = self._move(pool, target, list(group.utterances))
+            moved = self._move_group(pool, group, target)
             return AnswerResult(Outcome.ADDED, target, target.name, moved)
         self._record_answer(pooled, given)
         self._clear_answers(
@@ -259,7 +261,7 @@ class Speakers:
             return None
         name = max(answers, key=lambda answer: answer.id).name
         speaker = speaker_for(name, self._store.speakers())
-        return _NamedGroup(speaker, self._move(pool, speaker, list(group.utterances)))
+        return _NamedGroup(speaker, self._move_group(pool, group, speaker))
 
     def _learn(self, utterance: SessionUtterance, speaker_id: str) -> None:
         if self._learned[speaker_id] >= LEARNED_PER_CONVERSATION:
@@ -277,12 +279,8 @@ class Speakers:
         self._profiles = None
         self._learned[speaker_id] += 1
 
-    def _move(
-        self, pool: VoicePool, speaker: Speaker, utterances: Sequence[PooledUtterance]
-    ) -> list[str]:
-        self._store.move(speaker, utterances)
-        keys = {item.key for item in utterances}
-        pool.remove(keys)
+    def _move_group(self, pool: VoicePool, group: Group, speaker: Speaker) -> list[str]:
+        keys = set(move_group(self._store, pool, group, speaker))
         self._profiles = None
         return [item.id for item in self._utterances.values() if item.key in keys]
 
@@ -360,12 +358,34 @@ class Speakers:
 
     def _current_pool(self) -> VoicePool:
         if self._pool is None:
-            pool = VoicePool(threshold=self._model.cluster_threshold, group_size=GROUP_SIZE)
-            for pooled in self._store.pool():
-                pool.add(pooled)
-            self._pool = pool
+            self._pool = voice_pool(self._store, self._model)
         self._pool.trim(limit=POOL_LIMIT)
         return self._pool
+
+
+def voice_pool(store: VoiceStore, model: SpeakerModel) -> VoicePool:
+    pool = VoicePool(threshold=model.cluster_threshold, group_size=GROUP_SIZE)
+    for pooled in store.pool():
+        pool.add(pooled)
+    return pool
+
+
+def assign_voice(store: VoiceStore, key: str, speaker: Speaker) -> None:
+    voice = store.voice(key)
+    if voice is None:
+        raise SpeakerError("ricky no longer keeps this voice")
+    store.save_check(key, speaker.id)
+    placement = store.placement(key)
+    if placement is None or placement.speaker_id != speaker.id:
+        store.move(speaker, [voice])
+
+
+def move_group(store: VoiceStore, pool: VoicePool, group: Group, speaker: Speaker) -> list[str]:
+    moved = list(group.utterances)
+    store.move(speaker, moved)
+    keys = [item.key for item in moved]
+    pool.remove(keys)
+    return keys
 
 
 def speaker_for(name: str, known: list[Speaker]) -> Speaker:

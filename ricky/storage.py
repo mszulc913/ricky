@@ -9,6 +9,9 @@ class Storage:
     def directory(self, name: str) -> Path:
         return self.root / name
 
+    def file(self, name: str) -> Path:
+        return self.root / name
+
     def directories(self) -> list[Path]:
         if not self.root.is_dir():
             return []

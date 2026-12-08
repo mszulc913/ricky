@@ -17,9 +17,9 @@ from ricky.backup.archive import (
 from ricky.backup.rclone import Rclone
 from ricky.config import Config, ConfigStore
 from ricky.logging import get_logger
-from ricky.paths import speakers_path
 from ricky.recordings import RECORDINGS
-from ricky.speakers import copy_profiles
+from ricky.speakers import SPEAKERS_DB, copy_profiles
+from ricky.storage import Storage
 
 logger = get_logger()
 
@@ -96,10 +96,11 @@ def _has_data(config: Config) -> bool:
 
 def _write_archive(config: Config, backup: Path) -> None:
     sources = backup_sources(config)
-    if config.backup.speakers and speakers_path().exists():
-        profiles = backup.parent / "speakers.db"
-        _copy_profiles(profiles)
-        sources[f"{DATA_DIRECTORY}/speakers.db"] = profiles
+    profiles = Storage(config.storage.root).file(SPEAKERS_DB)
+    if config.backup.speakers and profiles.exists():
+        copy = backup.parent / SPEAKERS_DB
+        _copy_profiles(profiles, copy)
+        sources[f"{DATA_DIRECTORY}/{SPEAKERS_DB}"] = copy
     write_backup(sources, config.backup.recipients, backup)
 
 
@@ -113,9 +114,9 @@ async def _finish_in_thread[*Ts](function: Callable[[*Ts], None], *args: *Ts) ->
         raise
 
 
-def _copy_profiles(destination: Path) -> None:
+def _copy_profiles(source: Path, destination: Path) -> None:
     try:
-        copy_profiles(speakers_path(), destination)
+        copy_profiles(source, destination)
     except sqlite3.Error as e:
         raise BackupError(f"could not copy the voice profiles: {e}") from None
 

@@ -30,10 +30,6 @@ def telemetry_path() -> Path:
     return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "telemetry.db"
 
 
-def speakers_path() -> Path:
-    return _xdg_root("XDG_DATA_HOME", ".local/share") / "ricky" / "speakers.db"
-
-
 def dashboard_dir() -> Path:
     return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "dashboard"
 

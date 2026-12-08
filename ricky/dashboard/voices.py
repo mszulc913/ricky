@@ -9,32 +9,34 @@ import numpy as np
 
 from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
-from ricky.paths import speakers_path
 from ricky.recordings import RECORDINGS, RecordingStore
 from ricky.speakers import (
-    GROUP_SIZE,
+    SPEAKER_MODEL,
+    SPEAKERS_DB,
     UNKNOWN_SPEAKER_PREFIX,
     ForeignVoiceStoreError,
     HeardUtterance,
-    PooledUtterance,
     ProfileVoiceprint,
     Review,
     Speaker,
-    VoicePool,
+    SpeakerError,
     VoiceStore,
+    assign_voice,
+    move_group,
     speaker_for,
     unit_mean,
+    voice_pool,
 )
 from ricky.speakers.pool import Group
 from ricky.storage import Storage
-from ricky.voice.voiceprint import TITANET_SMALL, Voiceprint
+from ricky.voice.voiceprint import Voiceprint
 
 MAP_LIMIT = 1200
 _WILSON_Z = 1.96
 
 
 def voices(config: Config) -> dict[str, object]:
-    snapshot = _snapshot()
+    snapshot = _snapshot(config)
     names = {speaker.id: speaker.name for speaker in snapshot.speakers}
     means = {
         speaker_id: unit_mean([item.voiceprint for item in items])
@@ -51,9 +53,9 @@ def voices(config: Config) -> dict[str, object]:
         "enabled": config.speakers.enabled,
         "problem": snapshot.problem,
         "thresholds": {
-            "match": TITANET_SMALL.match_threshold,
-            "cluster": TITANET_SMALL.cluster_threshold,
-            "learn": TITANET_SMALL.learn_threshold,
+            "match": SPEAKER_MODEL.match_threshold,
+            "cluster": SPEAKER_MODEL.cluster_threshold,
+            "learn": SPEAKER_MODEL.learn_threshold,
         },
         "people": [_person(speaker, snapshot, recordings) for speaker in snapshot.speakers],
         "groups": [
@@ -73,7 +75,7 @@ def voices(config: Config) -> dict[str, object]:
 
 
 def voice_map(config: Config) -> dict[str, object]:
-    snapshot = _snapshot()
+    snapshot = _snapshot(config)
     tags = _tags(snapshot)
     transcripts = {item.key: item.transcript for item in snapshot.heard}
     recordings = _recordings(config, snapshot.heard)
@@ -120,12 +122,12 @@ def voice_map(config: Config) -> dict[str, object]:
 def check(config: Config, key: str, name: str) -> None:
     given = _valid_name(name)
     with _required_store(config) as store:
-        _assign(store, key, speaker_for(given, store.speakers()))
+        assign_voice(store, key, speaker_for(given, store.speakers()))
 
 
 def assign(config: Config, key: str, speaker_id: str) -> None:
     with _required_store(config) as store:
-        _assign(store, key, _require_known(store, speaker_id))
+        assign_voice(store, key, _require_known(store, speaker_id))
 
 
 def unassign(config: Config, key: str) -> None:
@@ -186,11 +188,12 @@ class _Snapshot:
 
 
 @contextmanager
-def _open_store() -> Iterator[VoiceStore | None]:
-    if not speakers_path().exists():
+def _open_store(config: Config) -> Iterator[VoiceStore | None]:
+    path = Storage(config.storage.root).file(SPEAKERS_DB)
+    if not path.exists():
         yield None
         return
-    store = VoiceStore(speakers_path(), model=TITANET_SMALL.name, owner=False)
+    store = VoiceStore(path, model=SPEAKER_MODEL.name, owner=False)
     try:
         yield store
     finally:
@@ -201,17 +204,17 @@ def _open_store() -> Iterator[VoiceStore | None]:
 def _required_store(config: Config) -> Iterator[VoiceStore]:
     if not config.speakers.enabled:
         raise DashboardError("speaker recognition is off")
-    with _open_store() as store:
+    with _open_store(config) as store:
         if store is None:
             raise DashboardError("ricky knows no voices yet")
         try:
             yield store
-        except ForeignVoiceStoreError as error:
+        except (ForeignVoiceStoreError, SpeakerError) as error:
             raise DashboardError(str(error)) from error
 
 
-def _snapshot() -> _Snapshot:
-    with _open_store() as store:
+def _snapshot(config: Config) -> _Snapshot:
+    with _open_store(config) as store:
         if store is None:
             return _Snapshot()
         try:
@@ -220,7 +223,7 @@ def _snapshot() -> _Snapshot:
                 voiceprints=store.voiceprints(),
                 heard=store.utterances(),
                 reviews=store.reviews(),
-                groups=_pool(store).groups(),
+                groups=voice_pool(store, SPEAKER_MODEL).groups(),
             )
         except ForeignVoiceStoreError as error:
             return _Snapshot(problem=str(error))
@@ -233,13 +236,6 @@ def _recordings(config: Config, heard: list[HeardUtterance]) -> dict[str, str]:
     return RecordingStore.heard(config.stt.recordings, root).ids_by_trace(
         {item.trace_id for item in heard}
     )
-
-
-def _pool(store: VoiceStore) -> VoicePool:
-    pool = VoicePool(threshold=TITANET_SMALL.cluster_threshold, group_size=GROUP_SIZE)
-    for pooled in store.pool():
-        pool.add(pooled)
-    return pool
 
 
 def _tags(snapshot: _Snapshot) -> dict[int, str]:
@@ -433,30 +429,12 @@ def _valid_name(name: str) -> str:
     return given
 
 
-def _assign(store: VoiceStore, key: str, speaker: Speaker) -> None:
-    voice = _stored_voice(store, key)
-    if voice is None:
-        raise DashboardError("ricky no longer keeps this voice")
-    store.save_check(key, speaker.id)
-    placement = store.placement(key)
-    if placement is None or placement.speaker_id != speaker.id:
-        store.move(speaker, [voice])
-
-
-def _stored_voice(store: VoiceStore, key: str) -> PooledUtterance | None:
-    heard = next((item for item in store.utterances() if item.key == key), None)
-    if heard is not None:
-        return PooledUtterance(heard.key, heard.at_ns, heard.voiceprint)
-    placed = (item for items in store.voiceprints().values() for item in items if item.key == key)
-    found = next(placed, None)
-    return None if found is None else PooledUtterance(found.key, found.at_ns, found.voiceprint)
-
-
 def _move_group(store: VoiceStore, key: str, speaker: Speaker) -> None:
-    group = _pool(store).group_of(key)
+    pool = voice_pool(store, SPEAKER_MODEL)
+    group = pool.group_of(key)
     if group is None:
         raise DashboardError("this voice is no longer among the unknown voices")
-    store.move(speaker, list(group.utterances))
+    move_group(store, pool, group, speaker)
 
 
 def _require_known(store: VoiceStore, speaker_id: str) -> Speaker:

@@ -2,6 +2,7 @@ import asyncio
 import signal
 import sys
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
@@ -9,7 +10,6 @@ from structlog.testing import capture_logs
 
 from ricky.assistant import VoiceIO
 from ricky.config import ConfigError, SpeakersConfig, TtsConfig
-from ricky.paths import speakers_path
 from ricky.runtime import (
     _build_speaker_encoder,
     _build_speakers,
@@ -18,6 +18,7 @@ from ricky.runtime import (
     serve,
 )
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.storage import Storage
 from tests.fakes import (
     FakeAudioDevice,
     FakeMotionDevice,
@@ -58,8 +59,8 @@ def speaker_voice_io() -> VoiceIO:
     )
 
 
-def speaker_files() -> list[str]:
-    return sorted(path.name for path in speakers_path().parent.iterdir())
+def speaker_files(root: Path) -> list[str]:
+    return sorted(path.name for path in root.iterdir())
 
 
 # Removing the modules is the only way to run without the optional piper extra installed.
@@ -134,12 +135,12 @@ def test_speaker_recognition_turns_off_when_its_model_cannot_be_downloaded() -> 
     ]
 
 
-async def test_the_voice_store_closes_when_the_runtime_stops() -> None:
+async def test_the_voice_store_closes_when_the_runtime_stops(tmp_path: Path) -> None:
     async with AsyncExitStack() as stack:
-        speakers = _build_speakers(stack, speaker_voice_io())
+        speakers = _build_speakers(stack, Storage(tmp_path), speaker_voice_io())
         assert speakers is not None
         await speakers.render()
-        files_while_running = speaker_files()
+        files_while_running = speaker_files(tmp_path)
 
     assert files_while_running == ["speakers.db", "speakers.db-shm", "speakers.db-wal"]
-    assert speaker_files() == ["speakers.db"]
+    assert speaker_files(tmp_path) == ["speakers.db"]
