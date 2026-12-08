@@ -25,7 +25,7 @@ _SPEAKERS = {"user": "human", "assistant": "you"}
 _MAX_ARGUMENTS_LENGTH = 200
 
 
-class ConversationsMount(Mount):
+class SessionsMount(Mount):
     description = (
         "Your past conversations, one file for each, such as /conversations/2026/11/29-1300.md "
         "for one that started at 13:00. A file starts with the summary. Your background jobs are "

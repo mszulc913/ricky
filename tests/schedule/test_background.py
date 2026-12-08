@@ -9,6 +9,7 @@ from structlog.testing import capture_logs
 
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
+from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import AgentContext
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
@@ -93,9 +94,8 @@ def build_runner(
         )
 
     return BackgroundJobRunner(
-        completion,
+        Agent(completion, llm_config()),
         new_context=new_context,
-        llm=llm_config(),
         timezone=TIMEZONE,
         inbox=inbox,
         tasks=tasks,

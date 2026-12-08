@@ -828,10 +828,12 @@ def config_options() -> tuple[ConfigOption, ...]:
     return tuple(_option(path, field) for path, field in walk(Config))
 
 
-def config_dump(config: Config, *, overridden: frozenset[str] = frozenset()) -> dict[str, object]:
+def config_dump(
+    config: Config, *, pinned_detected: frozenset[str] = frozenset()
+) -> dict[str, object]:
     dump = config.model_dump(mode="json")
     for option in config_options():
-        if option.read(config) == option.default and option.path not in overridden:
+        if option.read(config) == option.default and option.path not in pinned_detected:
             _discard(dump, option.path)
     return _without_empty_sections(dump)
 
@@ -854,7 +856,7 @@ def merge_settings(
     return merged
 
 
-def overridden_paths(document: Mapping[str, object]) -> frozenset[str]:
+def pinned_detected_paths(document: Mapping[str, object]) -> frozenset[str]:
     return frozenset(
         option.path
         for option in config_options()
@@ -914,8 +916,8 @@ class ConfigStore:
         return self._current
 
     @property
-    def overridden(self) -> frozenset[str]:
-        return overridden_paths(self._document)
+    def pinned_detected(self) -> frozenset[str]:
+        return pinned_detected_paths(self._document)
 
     @property
     def timezone(self) -> ConfigView[ZoneInfo]:

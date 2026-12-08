@@ -48,7 +48,7 @@ async def closed_session(store: SessionStore) -> ClosedSession:
 
 
 async def stored_summaries(store: SessionStore, session: ClosedSession) -> list[SummaryEntry]:
-    entries = (await store.get_session(session.id)).entries
+    entries = (await store.session(session.id)).entries
     return [entry for entry in entries if isinstance(entry, SummaryEntry)]
 
 
@@ -235,7 +235,7 @@ async def test_the_summary_follows_the_stored_messages(tmp_path: Path) -> None:
     await summarizer(completion, store).summarize(session)
 
     [summary] = await stored_summaries(store, session)
-    assert (await store.get_session(session.id)).entries == [message, summary]
+    assert (await store.session(session.id)).entries == [message, summary]
 
 
 async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
@@ -253,8 +253,8 @@ async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
 
     await summarizer(completion, store).sweep()
 
-    newer_summary = (await store.get_session(newer)).summary
-    older_summary = (await store.get_session(older)).summary
+    newer_summary = (await store.session(newer)).summary
+    older_summary = (await store.session(older)).summary
     assert newer_summary is not None
     assert older_summary is not None
     assert completion.requests == [
@@ -280,7 +280,7 @@ async def test_the_sweep_summarizes_sessions_without_a_summary_newest_first(
         id=older_summary.id,
         timestamp=older_summary.timestamp,
     )
-    assert (await store.get_session(summarized)).summary == kept
+    assert (await store.session(summarized)).summary == kept
 
 
 async def test_the_sweep_skips_background_sessions(tmp_path: Path) -> None:
@@ -294,7 +294,7 @@ async def test_the_sweep_skips_background_sessions(tmp_path: Path) -> None:
     await summarizer(completion, store).sweep()
 
     assert completion.requests == []
-    assert (await store.get_session(metadata.id)).summary is None
+    assert (await store.session(metadata.id)).summary is None
 
 
 async def test_the_sweep_looks_at_the_ten_newest_sessions_only(tmp_path: Path) -> None:
@@ -308,7 +308,7 @@ async def test_the_sweep_looks_at_the_ten_newest_sessions_only(tmp_path: Path) -
 
     await summarizer(completion, store).sweep()
 
-    summaries = [(await store.get_session(session_id)).summary for session_id in newest]
+    summaries = [(await store.session(session_id)).summary for session_id in newest]
     assert completion.requests == [
         Request(
             [
@@ -323,8 +323,8 @@ async def test_the_sweep_looks_at_the_ten_newest_sessions_only(tmp_path: Path) -
     assert [(summary.title, summary.points) if summary else None for summary in summaries] == [
         ("Rain", ("It will rain.",))
     ] * 9
-    assert (await store.get_session(summarized)).summary == kept
-    assert (await store.get_session(oldest)).summary is None
+    assert (await store.session(summarized)).summary == kept
+    assert (await store.session(oldest)).summary is None
 
 
 @pytest.mark.parametrize(
@@ -340,8 +340,8 @@ async def test_a_failed_summary_does_not_stop_the_sweep(tmp_path: Path, error: E
         await summarizer(completion, store).sweep()
 
     assert len(completion.requests) == 2
-    assert (await store.get_session(older)).summary is None
-    assert (await store.get_session(newer)).summary is None
+    assert (await store.session(older)).summary is None
+    assert (await store.session(newer)).summary is None
     assert [log for log in logs if log["log_level"] == "warning"] == [
         {
             "session_id": str(session_id),
@@ -362,7 +362,7 @@ async def test_scheduling_the_sweep_leaves_it_to_the_background(tmp_path: Path) 
         SessionSummarizer(completion, store, tasks, tools=TOOLS).schedule_sweep()
         requested_before_drain = list(completion.requests)
 
-    summary = (await store.get_session(session_id)).summary
+    summary = (await store.session(session_id)).summary
     assert requested_before_drain == []
     assert summary is not None
     assert summary == SummaryEntry(

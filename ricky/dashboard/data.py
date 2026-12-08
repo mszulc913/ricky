@@ -33,7 +33,7 @@ from ricky.schedule import (
     SystemJob,
     job_runs,
     latest_run,
-    next_run,
+    next_fire,
 )
 from ricky.storage import Storage
 from ricky.system_jobs import system_jobs
@@ -136,7 +136,7 @@ async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
 async def session_detail(config: Config, session_id: str) -> dict[str, object] | None:
     store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
     try:
-        session = await store.get_session(SessionID(UUID(session_id)))
+        session = await store.session(SessionID(UUID(session_id)))
     except (OSError, ValueError):
         return None
     message_entries = session.message_entries
@@ -292,16 +292,16 @@ def settings(config: Config) -> list[dict[str, object]]:
 
 
 def _job(job: Job, timezone: ZoneInfo) -> dict[str, object]:
-    next_fire = job.next_fire(timezone)
+    upcoming = job.next_fire(timezone)
     return {
         **job.model_dump(mode="json"),
-        "next_fire": None if next_fire is None else next_fire.astimezone(timezone).isoformat(),
+        "next_fire": None if upcoming is None else upcoming.astimezone(timezone).isoformat(),
     }
 
 
 def _system_job(job: SystemJob, runs: list[JobRun], timezone: ZoneInfo) -> dict[str, object]:
     last = latest_run(runs, RunKind.SYSTEM, job.name)
-    upcoming = next_run(job, last, timezone)
+    upcoming = next_fire(job, last, timezone)
     return {
         "name": job.name,
         "description": job.description,

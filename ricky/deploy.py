@@ -67,7 +67,7 @@ def deploy(
     host: Host,
     *,
     config: Config | None,
-    overridden: frozenset[str] = frozenset(),
+    pinned_detected: frozenset[str] = frozenset(),
     confirm: ConfirmOverrides | None = None,
     project_root: Path,
     back_up: bool = True,
@@ -82,10 +82,12 @@ def deploy(
         settings_files: list[_SettingsFile] = []
         selected = frozenset()
     else:
-        robot_config, overridden_paths = _build_robot_config(config, overridden)
+        robot_config, robot_pinned_detected = _build_robot_config(config, pinned_detected)
         settings_files = _read_settings_files(config)
         robot_document = _read_robot_document(host)
-        candidates = _candidates(robot_config, overridden_paths, robot_document, settings_files)
+        candidates = _candidates(
+            robot_config, robot_pinned_detected, robot_document, settings_files
+        )
         if confirm is None:
             selected = frozenset(candidate.path for candidate in candidates)
         else:
@@ -179,7 +181,7 @@ def _require_project_sources(project_root: Path) -> list[Path]:
 
 
 def _build_robot_config(
-    config: Config, overridden: frozenset[str]
+    config: Config, pinned_detected: frozenset[str]
 ) -> tuple[Config, frozenset[str]]:
     wake = config.wake
     if (model := _shipped_wake_model(wake)) is not None:
@@ -191,7 +193,9 @@ def _build_robot_config(
     }
     robot_config = config.model_copy(update={**replaced_sections, "tts": _robot_tts(config.tts)})
     check_config(robot_config, voice=True)
-    kept = frozenset(path for path in overridden if path.partition(".")[0] not in replaced_sections)
+    kept = frozenset(
+        path for path in pinned_detected if path.partition(".")[0] not in replaced_sections
+    )
     return robot_config, kept
 
 
@@ -221,12 +225,12 @@ def _read_robot_document(host: Host) -> dict[str, object]:
 
 def _candidates(
     robot_config: Config,
-    overridden: frozenset[str],
+    pinned_detected: frozenset[str],
     robot_document: Mapping[str, object],
     settings_files: Sequence[_SettingsFile],
 ) -> list[SettingOverride]:
     shipped = {settings_file.setting for settings_file in settings_files}
-    paths = set(_setting_paths(config_dump(robot_config, overridden=overridden)))
+    paths = set(_setting_paths(config_dump(robot_config, pinned_detected=pinned_detected)))
     paths.difference_update(_FIXED_FILES)
     paths.update(shipped)
     values = robot_config.model_dump(mode="json")

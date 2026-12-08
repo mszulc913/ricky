@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -53,6 +54,10 @@ class AgentContext:
         storage: SessionStore | None = None,
         background: bool = False,
     ) -> None:
+        counts = Counter(tool.name for tool in tools)
+        duplicates = sorted(name for name, count in counts.items() if count > 1)
+        if duplicates:
+            raise ValueError(f"tool names are not unique: {', '.join(duplicates)}")
         self._sections = tuple(sections)
         self._tools = tuple(tools)
         self._store = storage
@@ -90,7 +95,7 @@ class AgentContext:
             raise RuntimeError("a turn needs an open session")
         for listener in self._listeners:
             listener.turn_started(incoming.message.text)
-        return Draft(self._session, incoming, self._temp)
+        return Draft(self._session, incoming, self._tools, self._temp)
 
     async def close_session(self) -> ClosedSession | None:
         session, self._session = self._session, None
@@ -104,8 +109,16 @@ class AgentContext:
 
 
 class Draft:
-    def __init__(self, session: "_Session", incoming: IncomingMessage, temp: TempMount) -> None:
+    def __init__(
+        self,
+        session: "_Session",
+        incoming: IncomingMessage,
+        tools: Sequence[Tool],
+        temp: TempMount,
+    ) -> None:
         self._session = session
+        self._tools = tuple(tools)
+        self._tools_by_name = {tool.name: tool for tool in tools}
         self._temp = temp
         self._history = session.messages()
         self._session_name = (
@@ -114,6 +127,13 @@ class Draft:
         self._inputs = MessageEntry(message=incoming.message, trace_id=current_trace_id())
         self._steps: list[_Reply | MessageEntry] = []
         self._delivered: int | None = None
+
+    @property
+    def tools(self) -> tuple[Tool, ...]:
+        return self._tools
+
+    def tool(self, name: str) -> Tool | None:
+        return self._tools_by_name.get(name)
 
     def messages(self) -> Sequence[Message]:
         return (*self._history, self._inputs.message, *(step.message for step in self._steps))

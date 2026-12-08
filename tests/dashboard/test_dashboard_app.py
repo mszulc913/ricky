@@ -525,7 +525,7 @@ async def test_the_conversation_stream_sends_new_entries(
     app = create_app(store, machine)
     sessions = JsonlSessionStore(store.current.storage.root / "conversations")
     async with TestClient(TestServer(app)) as client:
-        feed = app[dashboard_app._TRANSCRIPTS]
+        feed = app[dashboard_app._SESSIONS]
         await feed.stop()
         response = await client.get("/api/conversations/stream", headers=signed_in())
         metadata = await sessions.create_session("Weather", trace_id="a" * 32)
