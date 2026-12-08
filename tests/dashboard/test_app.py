@@ -3,11 +3,11 @@ import json
 import shutil
 import signal
 import socket
-import subprocess
 import time
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
@@ -19,10 +19,10 @@ from structlog.testing import capture_logs
 from ricky.config import Config, ConfigStore, open_config_store
 from ricky.dashboard import app as dashboard_app
 from ricky.dashboard import logs as dashboard_logs
-from ricky.dashboard import system
 from ricky.dashboard.app import _serve_redirects, create_app, run_dashboard
 from ricky.dashboard.auth import SESSION_MAX_AGE, rotate_token, session_cookie, valid_session
 from ricky.dashboard.pages import PAGES, login, page
+from ricky.dashboard.system import Machine
 from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
@@ -32,7 +32,7 @@ from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
 from ricky.speakers.store import Placement
 from ricky.voice.voiceprint import TITANET_SMALL
-from tests.fakes import speech_frame
+from tests.fakes import FakeClock, FakeShell, completed, speech_frame
 from tests.helpers import build_false_wake, build_recording
 
 TOKEN = "dashboard-token"
@@ -48,9 +48,20 @@ def store() -> ConfigStore:
     return ConfigStore({"dashboard": {"token": TOKEN}})
 
 
+# The host running the tests may have systemctl and a real ricky service.
 @pytest.fixture
-async def client(store: ConfigStore) -> AsyncIterator[TestClient]:
-    async with TestClient(TestServer(create_app(store))) as client:
+def shell() -> FakeShell:
+    return FakeShell(programs=())
+
+
+@pytest.fixture
+def machine(tmp_path: Path, shell: FakeShell) -> Machine:
+    return Machine(tmp_path / "host", shell, FakeClock())
+
+
+@pytest.fixture
+async def client(machine: Machine, store: ConfigStore) -> AsyncIterator[TestClient]:
+    async with TestClient(TestServer(create_app(store, machine))) as client:
         yield client
 
 
@@ -111,15 +122,8 @@ async def test_every_response_carries_the_security_headers(client: TestClient, p
     }
 
 
-async def test_a_dashboard_error_is_a_bad_request(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The real command runs sudo systemctl on the host.
-    monkeypatch.setattr(
-        system,
-        "_run",
-        lambda command: subprocess.CompletedProcess(command, 1, "", "refused"),
-    )
+async def test_a_dashboard_error_is_a_bad_request(client: TestClient, shell: FakeShell) -> None:
+    shell.result = completed(stderr="refused", returncode=1)
 
     response = await client.post("/api/system/restart", headers={**signed_in(), "X-Dashboard": "1"})
 
@@ -233,12 +237,14 @@ async def test_a_missing_conversation_is_not_found(client: TestClient, path: str
     assert (response.status, await response.json()) == (404, {"error": "session not found"})
 
 
-async def test_a_plain_http_request_redirects_to_the_dashboard_port(store: ConfigStore) -> None:
+async def test_a_plain_http_request_redirects_to_the_dashboard_port(
+    machine: Machine, store: ConfigStore
+) -> None:
     http_port = unused_port()
     config = Config.model_validate(
         {"dashboard": {"host": "127.0.0.1", "port": 9443, "http_port": http_port}}
     )
-    app = create_app(store)
+    app = create_app(store, machine)
     _serve_redirects(app, config.dashboard)
 
     async with TestServer(app), ClientSession() as session:
@@ -252,7 +258,9 @@ async def test_a_plain_http_request_redirects_to_the_dashboard_port(store: Confi
     )
 
 
-async def test_a_busy_http_port_leaves_the_dashboard_running(store: ConfigStore) -> None:
+async def test_a_busy_http_port_leaves_the_dashboard_running(
+    machine: Machine, store: ConfigStore
+) -> None:
     with socket.socket() as busy:
         busy.bind(("127.0.0.1", 0))
         busy.listen()
@@ -260,7 +268,7 @@ async def test_a_busy_http_port_leaves_the_dashboard_running(store: ConfigStore)
         config = Config.model_validate(
             {"dashboard": {"host": "127.0.0.1", "port": 9443, "http_port": http_port}}
         )
-        app = create_app(store)
+        app = create_app(store, machine)
         _serve_redirects(app, config.dashboard)
 
         with capture_logs() as logs:
@@ -286,12 +294,14 @@ async def test_the_login_and_static_files_need_no_session(client: TestClient, pa
     assert response.status == 200
 
 
-async def test_the_vitals_report_missing_telemetry_with_the_wake_thresholds() -> None:
+async def test_the_vitals_report_missing_telemetry_with_the_wake_thresholds(
+    machine: Machine,
+) -> None:
     store = ConfigStore(
         {"dashboard": {"token": TOKEN}, "wake": {"threshold": 0.4, "trusted_threshold": 0.9}}
     )
 
-    async with TestClient(TestServer(create_app(store))) as client:
+    async with TestClient(TestServer(create_app(store, machine))) as client:
         response = await client.get("/api/vitals", headers=signed_in())
         body = await response.json()
 
@@ -345,9 +355,10 @@ async def publish_listening(app: web.Application, *samples: ListeningSample) -> 
 
 
 async def test_the_listening_stream_sends_the_backlog_the_clock_and_then_new_samples(
+    machine: Machine,
     store: ConfigStore,
 ) -> None:
-    app = create_app(store)
+    app = create_app(store, machine)
     async with TestClient(TestServer(app)) as client:
         await publish_listening(app, listening_sample(1))
         before_ns = time.time_ns()
@@ -369,8 +380,10 @@ async def test_the_listening_stream_sends_the_backlog_the_clock_and_then_new_sam
     assert live == ("samples", [listening_sample(2).model_dump()])
 
 
-async def test_the_listening_stream_ends_once_the_session_is_revoked(store: ConfigStore) -> None:
-    async with TestClient(TestServer(create_app(store))) as client:
+async def test_the_listening_stream_ends_once_the_session_is_revoked(
+    machine: Machine, store: ConfigStore
+) -> None:
+    async with TestClient(TestServer(create_app(store, machine))) as client:
         response = await client.get("/api/listening/stream", headers=signed_in())
         await next_event(response)
         await next_event(response)
@@ -383,9 +396,10 @@ async def test_the_listening_stream_ends_once_the_session_is_revoked(store: Conf
 
 
 async def test_a_disconnected_listening_client_releases_its_subscription(
+    machine: Machine,
     store: ConfigStore,
 ) -> None:
-    app = create_app(store)
+    app = create_app(store, machine)
     feed = app[dashboard_app._LISTENING]
     async with TestClient(TestServer(app)) as client:
         response = await client.get("/api/listening/stream", headers=signed_in())
@@ -400,8 +414,10 @@ async def test_a_disconnected_listening_client_releases_its_subscription(
     assert (subscribed, len(feed._subscriptions)) == (1, 0)
 
 
-async def test_an_open_listening_stream_does_not_hold_up_the_shutdown(store: ConfigStore) -> None:
-    client = TestClient(TestServer(create_app(store)))
+async def test_an_open_listening_stream_does_not_hold_up_the_shutdown(
+    machine: Machine, store: ConfigStore
+) -> None:
+    client = TestClient(TestServer(create_app(store, machine)))
     await client.start_server()
     response = await client.get("/api/listening/stream", headers=signed_in())
     await next_event(response)
@@ -422,15 +438,14 @@ async def test_an_open_listening_stream_does_not_hold_up_the_shutdown(store: Con
     ],
 )
 async def test_the_system_report_passes_only_a_known_severity_filter(
+    machine: Machine,
     store: ConfigStore,
     monkeypatch: pytest.MonkeyPatch,
     query: str,
     expected: str | None,
 ) -> None:
     requested: list[str | None] = []
-    app = create_app(store)
-    monkeypatch.setattr(system, "health", lambda _config, _sample: {})
-    monkeypatch.setattr(system, "system_state", dict)
+    app = create_app(store, machine)
     monkeypatch.setattr(
         dashboard_logs,
         "log_entries",
@@ -448,8 +463,6 @@ async def test_the_system_report_passes_only_a_known_severity_filter(
 async def test_the_status_reports_an_unknown_assistant_without_systemctl(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The host running the tests may have systemctl and a real ricky service.
-    monkeypatch.setattr(system.shutil, "which", lambda _name: None)
     monkeypatch.setattr(
         dashboard_logs, "counts", lambda: {"errors": 0, "warnings": 0, "available": True}
     )
@@ -506,8 +519,10 @@ def wire_entry(entry: MessageEntry) -> dict[str, object]:
     }
 
 
-async def test_the_conversation_stream_sends_new_entries(store: ConfigStore) -> None:
-    app = create_app(store)
+async def test_the_conversation_stream_sends_new_entries(
+    machine: Machine, store: ConfigStore
+) -> None:
+    app = create_app(store, machine)
     sessions = JsonlSessionStore(store.current.storage.root / "conversations")
     async with TestClient(TestServer(app)) as client:
         feed = app[dashboard_app._TRANSCRIPTS]
@@ -573,9 +588,10 @@ async def test_the_conversation_stream_sends_new_entries(store: ConfigStore) -> 
 
 
 async def test_the_conversation_stream_ends_once_the_session_is_revoked(
+    machine: Machine,
     store: ConfigStore,
 ) -> None:
-    async with TestClient(TestServer(create_app(store))) as client:
+    async with TestClient(TestServer(create_app(store, machine))) as client:
         response = await client.get("/api/conversations/stream", headers=signed_in())
         store.apply({"dashboard.token": "rotated-token"})
         async with asyncio.timeout(5):
@@ -844,20 +860,12 @@ async def test_the_job_history_is_served_for_the_picked_job(
 
 
 async def test_a_restart_with_the_dashboard_header_restarts_the_assistant(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, shell: FakeShell
 ) -> None:
-    commands: list[list[str]] = []
-    # The real command runs sudo systemctl on the host.
-    monkeypatch.setattr(
-        system,
-        "_run",
-        lambda command: commands.append(command) or subprocess.CompletedProcess(command, 0),
-    )
-
     response = await client.post("/api/system/restart", headers={**signed_in(), "X-Dashboard": "1"})
 
     assert response.status == 204
-    assert commands == [["sudo", "-n", "systemctl", "restart", "ricky"]]
+    assert shell.commands == [["sudo", "-n", "systemctl", "restart", "ricky"]]
 
 
 @pytest.mark.parametrize(
@@ -868,16 +876,14 @@ async def test_a_restart_with_the_dashboard_header_restarts_the_assistant(
     ],
 )
 async def test_sleep_and_wake_signal_the_assistant(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str, signum: int
+    client: TestClient, shell: FakeShell, path: str, signum: int
 ) -> None:
-    signals: list[tuple[int, int]] = []
-    # The real assistant runs as a systemd service on the host.
-    monkeypatch.setattr(system, "_assistant_pid", lambda: 4321)
-    monkeypatch.setattr(system.os, "kill", lambda pid, received: signals.append((pid, received)))
+    shell.programs = {"systemctl"}
+    shell.result = completed("4321\n")
 
     response = await client.post(path, headers={**signed_in(), "X-Dashboard": "1"})
 
-    assert (response.status, signals) == (204, [(4321, signum)])
+    assert (response.status, shell.signals) == (204, [(4321, signum)])
 
 
 async def test_a_broken_settings_file_keeps_the_last_token(

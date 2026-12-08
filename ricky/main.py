@@ -39,11 +39,13 @@ from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
 from ricky.service import DASHBOARD_SERVICE, RICKY_LOCAL_SERVICE
 from ricky.voice.tts import TextToSpeechError
+from ricky.voice.vad import SileroVAD
 from ricky.voice.wake.openwakeword import WakeModelError
 from ricky.wake_record.robot import record_wake_clips_on_robot
 from ricky.wake_record.session import (
     DEFAULT_MAX_TAKE_SECONDS,
     WakeRecordingError,
+    open_robot_microphone,
     record_wake_clips,
 )
 
@@ -107,10 +109,18 @@ def main() -> None:
                     )
             case "wake-record-here":
                 setup_logging(level="warning")
+                config_store = open_config_store()
+                stt = config_store.current.stt
                 with suppress(KeyboardInterrupt):
                     asyncio.run(
                         record_wake_clips(
-                            open_config_store(),
+                            open_robot_microphone(config_store.current.audio.processor),
+                            partial(
+                                SileroVAD,
+                                threshold=stt.vad_threshold,
+                                release_threshold=stt.vad_release_threshold,
+                            ),
+                            config_store.stt,
                             args.out,
                             max_take_seconds=args.max_take_seconds,
                         )

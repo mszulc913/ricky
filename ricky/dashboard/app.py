@@ -34,6 +34,7 @@ logger = get_logger()
 _COOKIE = "ricky_session"
 _STATIC = Path(__file__).parent / "static"
 _CONFIG_STORE = web.AppKey("config_store", ConfigStore)
+_MACHINE = web.AppKey("machine", system.Machine)
 _METRICS = web.AppKey("metrics", system.MetricsHistory)
 _LISTENING = web.AppKey("listening", ListeningFeed)
 _TRANSCRIPTS = web.AppKey("transcripts", TranscriptFeed)
@@ -54,7 +55,7 @@ def run_dashboard(config_store: ConfigStore) -> None:
     logger.info("dashboard ready", urls=dashboard_urls(config, addresses))
     if first_start:
         logger.info("run `ricky dashboard --show-token` to print the login token")
-    app = create_app(config_store)
+    app = create_app(config_store, system.Machine())
     _serve_redirects(app, config)
     web.run_app(
         app,
@@ -65,10 +66,11 @@ def run_dashboard(config_store: ConfigStore) -> None:
     )
 
 
-def create_app(config_store: ConfigStore) -> web.Application:
+def create_app(config_store: ConfigStore, machine: system.Machine) -> web.Application:
     app = web.Application(middlewares=[_errors, _auth])
     app[_CONFIG_STORE] = config_store
-    app[_METRICS] = system.MetricsHistory()
+    app[_MACHINE] = machine
+    app[_METRICS] = system.MetricsHistory(machine)
     app[_LISTENING] = ListeningFeed(listening_socket_path())
     app[_TRANSCRIPTS] = TranscriptFeed(
         lambda: Storage(config_store.current.storage.root).directory(CONVERSATIONS)
@@ -113,9 +115,9 @@ def create_app(config_store: ConfigStore) -> web.Application:
     app.router.add_get("/api/jobs/history", _job_history)
     app.router.add_get("/api/config", _config)
     app.router.add_get("/api/system", _system)
-    app.router.add_post("/api/system/restart", _action(system.restart_assistant))
-    app.router.add_post("/api/system/sleep", _action(system.sleep_assistant))
-    app.router.add_post("/api/system/wake", _action(system.wake_assistant))
+    app.router.add_post("/api/system/restart", _action(machine.restart_assistant))
+    app.router.add_post("/api/system/sleep", _action(machine.sleep_assistant))
+    app.router.add_post("/api/system/wake", _action(machine.wake_assistant))
     return app
 
 
@@ -210,9 +212,9 @@ async def _logout(_request: web.Request) -> web.StreamResponse:
     raise response
 
 
-async def _status(_request: web.Request) -> web.Response:
+async def _status(request: web.Request) -> web.Response:
     state, counts = await asyncio.gather(
-        asyncio.to_thread(system.system_state),
+        asyncio.to_thread(request.app[_MACHINE].state),
         asyncio.to_thread(logs.counts),
     )
     service = state.get("assistant_service")
@@ -433,12 +435,13 @@ async def _config(request: web.Request) -> web.Response:
 
 async def _system(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
+    machine = request.app[_MACHINE]
     metrics = request.app[_METRICS]
     levels = request.query.get("levels")
     levels = levels if levels in logs.PROBLEM_LEVELS else None
     health, state, log_entries = await asyncio.gather(
-        asyncio.to_thread(system.health, config, metrics.latest()),
-        asyncio.to_thread(system.system_state),
+        asyncio.to_thread(machine.health, config, metrics.latest()),
+        asyncio.to_thread(machine.state),
         asyncio.to_thread(logs.log_entries, levels),
     )
     return web.json_response(
