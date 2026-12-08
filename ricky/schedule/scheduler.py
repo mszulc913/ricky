@@ -4,8 +4,8 @@ from contextlib import suppress
 from datetime import UTC, datetime
 
 from ricky.durable import READ_ERRORS
-from ricky.llm.prompt import REMINDER_RULES
 from ricky.logging import get_logger
+from ricky.prompts import REMINDER_RULES
 from ricky.schedule.background import BackgroundJobRunner
 from ricky.schedule.history import JobHistory, RunKind
 from ricky.schedule.jobs import DueJob, JobKind, Jobs

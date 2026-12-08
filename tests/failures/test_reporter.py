@@ -23,8 +23,8 @@ from ricky.failures import (
     WakeVerificationFailed,
 )
 from ricky.failures.reporter import FailureReporter
-from ricky.llm.prompt import FAILURE_RULES
 from ricky.llm.types import IncomingMessage, Message, Text
+from ricky.prompts import FAILURE_RULES
 from ricky.sounds import Sounds
 from ricky.tracing import InputKind
 from tests.fakes import FakeAudioDevice

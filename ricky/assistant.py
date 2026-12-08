@@ -3,6 +3,7 @@ import sys
 from collections.abc import AsyncIterable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Protocol
 
 from ricky.config import ConfigStore, TtsConfig
@@ -22,14 +23,6 @@ from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
 from ricky.llm.history import SessionHistory
-from ricky.llm.prompt import (
-    CONVERSATION_PROMPT,
-    SYSTEM_PROMPT,
-    EmotionTagsSection,
-    LanguageSection,
-    PersonaSection,
-    StartTimeSection,
-)
 from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
@@ -38,6 +31,14 @@ from ricky.llm.tool import Tool
 from ricky.log_reader import LogsMount
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
+from ricky.prompts import (
+    CONVERSATION_PROMPT,
+    SYSTEM_PROMPT,
+    EmotionTagsSection,
+    LanguageSection,
+    PersonaSection,
+    StartTimeSection,
+)
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import (
     JOBS,
@@ -53,7 +54,7 @@ from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.tools.clock import CurrentTime
-from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
+from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from ricky.tools.jobs import CancelJob, ScheduleJob
 from ricky.tools.session import Sleep, Wait
 from ricky.tools.settings import Settings
@@ -193,6 +194,7 @@ def build_assistant(
             sections,
             tools,
             temp=temp,
+            spill=partial(spill, temp),
             failures=failures,
             listeners=loaded_plugins,
             storage=store,
