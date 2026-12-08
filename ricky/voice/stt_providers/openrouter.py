@@ -4,7 +4,7 @@ from collections.abc import Sequence
 import aiohttp
 from pydantic import BaseModel, JsonValue, ValidationError
 
-from ricky.config import Language
+from ricky.config.sections import Language
 from ricky.config_types import ConfigView
 from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger

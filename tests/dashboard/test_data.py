@@ -6,7 +6,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ricky.config import Config, ConfigStore
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore
 from ricky.dashboard import data
 from ricky.llm.storage import (
     JsonlSessionStore,

@@ -9,7 +9,10 @@ from pathlib import Path
 from aiohttp import hdrs, web
 from aiohttp.typedefs import Handler
 
-from ricky.config import Config, ConfigError, ConfigStore, DashboardConfig
+from ricky.config.errors import ConfigError
+from ricky.config.root import Config
+from ricky.config.sections import DashboardConfig
+from ricky.config.store import ConfigStore
 from ricky.dashboard import data, logs, pages, queries, system, voices
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,

@@ -8,7 +8,9 @@ from typing import Literal, Self, Union, get_args, get_origin
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from ricky.config import Config, ConfigOption, ConfigStore, config_options
+from ricky.config.options import ConfigOption, config_options
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore
 from ricky.dashboard import queries
 from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
 from ricky.durable import READ_ERRORS

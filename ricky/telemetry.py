@@ -31,7 +31,7 @@ from opentelemetry.sdk.trace.export import (
 )
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON, TraceIdRatioBased
 
-from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
+from ricky.config.sections import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
 from ricky.logging import get_logger
 from ricky.paths import telemetry_path
 from ricky.span_store import Span, SpanLink, SpanStore

@@ -15,7 +15,8 @@ from ricky.backup.archive import (
     write_backup,
 )
 from ricky.backup.rclone import Rclone
-from ricky.config import Config, ConfigStore
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore
 from ricky.logging import get_logger
 from ricky.paths import speakers_path
 from ricky.speakers import copy_profiles

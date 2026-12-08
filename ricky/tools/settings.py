@@ -5,7 +5,9 @@ from typing import Annotated
 
 from pydantic import Field, JsonValue, WithJsonSchema
 
-from ricky.config import ConfigError, ConfigOption, ConfigStore, config_options
+from ricky.config.errors import ConfigError
+from ricky.config.options import ConfigOption, config_options
+from ricky.config.store import ConfigStore
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
 
 

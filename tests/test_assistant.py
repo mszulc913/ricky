@@ -16,15 +16,10 @@ from structlog.testing import capture_logs
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.backup import BackupJob
-from ricky.config import (
-    AlertsConfig,
-    BackupConfig,
-    Config,
-    ConfigError,
-    ConfigStore,
-    TtsConfig,
-    open_config_store,
-)
+from ricky.config.errors import ConfigError
+from ricky.config.root import Config
+from ricky.config.sections import AlertsConfig, BackupConfig, TtsConfig
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
 from ricky.llm.completion import Request
