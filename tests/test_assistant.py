@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -22,6 +22,7 @@ from ricky.config import (
     Config,
     ConfigError,
     ConfigStore,
+    SttConfig,
     TtsConfig,
     open_config_store,
 )
@@ -84,9 +85,11 @@ from tests.helpers import (
     write_summarized_session,
 )
 
-RUN_TIMEOUT = 0.2
+GUARD_TIMEOUT = 5.0
 RECIPIENT = str(x25519.Identity.generate().to_public())
 SPEECH_FRAMES = 5
+STARTUP_FRAMES = 10
+SILENCE_SECONDS = 0.1
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 FILES_SECTION = (
     "<files>\n"
@@ -167,14 +170,16 @@ def build(
     stt = FakeSpeechToText(transcripts)
     fake_tts = FakeTextToSpeech()
     config_store = build_config_store(
-        tts=tts if tts is not None else TtsConfig(emotion_tags=()), timezone=TIMEZONE.read()
+        stt=SttConfig(model="test/stt", silence_seconds=SILENCE_SECONDS),
+        tts=tts if tts is not None else TtsConfig(emotion_tags=()),
+        timezone=TIMEZONE.read(),
     )
     speakers = None if speaker_encoder is None else build_speakers()
     assistant = build_assistant(
         config_store=config_store,
         completion=completion,
         motion=motion,
-        tasks=BackgroundTasks(drain_timeout=RUN_TIMEOUT),
+        tasks=BackgroundTasks(drain_timeout=GUARD_TIMEOUT),
         voice_io=VoiceIO(
             audio=audio,
             stt=stt,
@@ -220,7 +225,7 @@ def build_typed(
         system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
         motion=motion,
-        tasks=tasks or BackgroundTasks(drain_timeout=RUN_TIMEOUT),
+        tasks=tasks or BackgroundTasks(drain_timeout=GUARD_TIMEOUT),
         voice_io=None,
         lines=stream(lines),
         inbox=Inbox(TIMEZONE),
@@ -243,9 +248,17 @@ def agent_requests(completion: FakeCompletion) -> list[Request]:
 
 
 async def run(assistant: Assistant) -> None:
-    with suppress(TimeoutError):
-        async with asyncio.timeout(RUN_TIMEOUT):
-            await assistant.run()
+    await asyncio.wait_for(assistant.run(), GUARD_TIMEOUT)
+
+
+async def run_until(assistant: Assistant, predicate: Callable[[], bool]) -> None:
+    running = asyncio.create_task(assistant.run())
+    try:
+        await until(predicate)
+    finally:
+        running.cancel()
+        with suppress(asyncio.CancelledError):
+            await running
 
 
 async def stopped() -> None:
@@ -417,7 +430,7 @@ async def test_serve_refuses_an_unconfigured_setup_before_opening_a_device() -> 
 async def test_startup_makes_no_requests_and_plays_no_moves() -> None:
     harness = build()
 
-    await run(harness.assistant)
+    await run_until(harness.assistant, lambda: harness.audio.served >= STARTUP_FRAMES)
 
     assert harness.completion.requests == []
     assert harness.motion.played == []
@@ -431,7 +444,7 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
         transcripts=["hey ricky how are you"],
     )
 
-    await run(harness.assistant)
+    await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
         (system, Message(role="user", content=[Text(content="how are you")])),
@@ -448,7 +461,7 @@ async def test_with_an_encoder_the_model_hears_who_speaks_and_gets_the_speaker_t
     )
     speakers = await build_speakers().render()
 
-    await run(harness.assistant)
+    await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     [request] = agent_requests(harness.completion)
     assert request.messages == (
@@ -479,7 +492,7 @@ async def test_without_an_encoder_the_model_gets_no_speaker_tool() -> None:
         transcripts=["hey ricky how are you"],
     )
 
-    await run(harness.assistant)
+    await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     [request] = agent_requests(harness.completion)
     assert "recognize_speaker" not in {tool.name for tool in request.tools}
@@ -567,7 +580,7 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
         tts=TtsConfig(emotion_tags=("[emotion=calm]", "[emotion=happy]")),
     )
 
-    await run(harness.assistant)
+    await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
         (
@@ -610,7 +623,7 @@ async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
         tts=TtsConfig(provider="piper", emotion_tags=("[emotion=calm]",)),
     )
 
-    await run(harness.assistant)
+    await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
         (system, Message(role="user", content=[Text(content="how are you")])),
@@ -1124,7 +1137,7 @@ async def test_the_goodbye_given_to_sleep_is_spoken_before_ricky_sleeps() -> Non
 async def test_the_assistant_stops_when_the_typed_input_runs_out() -> None:
     harness = build([[TextDelta(content="hi there.")]], lines=["how are you\n"])
 
-    await asyncio.wait_for(harness.assistant.run(), RUN_TIMEOUT)
+    await asyncio.wait_for(harness.assistant.run(), GUARD_TIMEOUT)
 
     assert harness.tts.synthesized == ["hi there."]
 
@@ -1134,7 +1147,7 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
     goodbye = ToolCall(name="sleep", id="call-1", arguments='{"goodbye": "Bye."}')
     reply = "TITLE: Saying goodbye\n- The user said goodbye."
 
-    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+    async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
         harness = build_typed(
             [[goodbye], [TextDelta(content=reply)]],
             lines=["thanks, bye\n"],
@@ -1171,7 +1184,7 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
     await store.append(metadata.id, MessageEntry(message=question))
     reply = "TITLE: Rain\n- It will rain."
 
-    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+    async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
         harness = build_typed([[TextDelta(content=reply)]], lines=[], tasks=tasks)
 
     summary = (await store.get_session(metadata.id)).summary
@@ -1227,10 +1240,10 @@ async def test_a_due_reminder_wakes_the_assistant_and_reaches_the_model(tmp_path
     completion = FakeCompletion(
         [[TextDelta(content="The oven is on.")], [TextDelta(content="TITLE: Oven\n- On.")]]
     )
-    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+    async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
         assistant = build_scheduled(completion, tasks)
 
-        await run(assistant)
+        await run_until(assistant, lambda: bool(agent_requests(completion)))
 
     [request] = agent_requests(completion)
     assert request.messages[1:] == (
@@ -1251,10 +1264,10 @@ async def test_a_due_reminder_wakes_the_assistant_and_reaches_the_model(tmp_path
 async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: Path) -> None:
     write_due_job(tmp_path, JobKind.BACKGROUND)
     completion = FakeCompletion([[TextDelta(content="The oven is off.")]])
-    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+    async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
         assistant = build_scheduled(completion, tasks)
 
-        await run(assistant)
+        await run_until(assistant, lambda: bool(job_runs(job_history_path())))
 
     store = JsonlSessionStore(Config().storage.root / "conversations")
     [session] = [session async for session in store.recent_sessions()]
@@ -1305,18 +1318,17 @@ async def test_a_backup_runs_on_its_own_when_ricky_starts(tmp_path: Path) -> Non
     memory = Config().storage.root / "memory"
     memory.mkdir(parents=True)
     (memory / "MEMORY.md").write_text("The human likes tea.\n", encoding="utf-8")
-    async with BackgroundTasks(drain_timeout=RUN_TIMEOUT) as tasks:
+    async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
         assistant = build_scheduled(
             FakeCompletion(),
             tasks,
             BackupConfig(recipients=(RECIPIENT,), destinations=(str(nas),)),
         )
 
-        running = asyncio.create_task(assistant.run())
-        await until(lambda: [run.status for run in job_runs(job_history_path())] == [RunStatus.OK])
-        running.cancel()
-        with suppress(asyncio.CancelledError):
-            await running
+        await run_until(
+            assistant,
+            lambda: [run.status for run in job_runs(job_history_path())] == [RunStatus.OK],
+        )
 
     [run] = job_runs(job_history_path())
     assert sorted(path.name for path in nas.iterdir()) == ["ricky-20261103T120000Z.tar.gz.age"]
