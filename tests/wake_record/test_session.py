@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.config import SttConfig
+from ricky.config.sections import SttConfig
 from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.voice.vad import CHUNK_SAMPLES, VAD
 from ricky.wake_record.console import TerminalConsole

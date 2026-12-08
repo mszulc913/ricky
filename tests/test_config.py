@@ -7,14 +7,15 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from ricky.config import (
+from ricky.config.cli import format_settings
+from ricky.config.dump import config_dump, pinned_detected_paths
+from ricky.config.errors import ConfigError
+from ricky.config.options import ConfigOption, check_config, config_options, walk
+from ricky.config.root import Config
+from ricky.config.sections import (
     LANGUAGE_NAMES,
     ApiConfig,
     BackupConfig,
-    Config,
-    ConfigError,
-    ConfigOption,
-    ConfigStore,
     Language,
     LlmConfig,
     OpenRouterTtsConfig,
@@ -25,14 +26,8 @@ from ricky.config import (
     TelemetryExporterConfig,
     TtsConfig,
     WakeConfig,
-    check_config,
-    config_dump,
-    config_options,
-    format_settings,
-    open_config_store,
-    pinned_detected_paths,
-    walk,
 )
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.config_types import EnvVar, ModelVisible, Required, Secret
 from ricky.paths import settings_path
 from ricky.plugins import web

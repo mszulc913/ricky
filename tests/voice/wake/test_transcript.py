@@ -1,6 +1,6 @@
 import pytest
 
-from ricky.config import WakeConfig
+from ricky.config.sections import WakeConfig
 from ricky.voice.wake.transcript import WakePhrases
 
 

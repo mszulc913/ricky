@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
-from ricky.config import LlmConfig
+from ricky.config.sections import LlmConfig
 from ricky.config_types import ConfigView
 from ricky.llm.completion import Completion, Reasoning, Request
 from ricky.llm.context import Draft

@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from ricky.config import ConfigStore
+from ricky.config.store import ConfigStore
 from ricky.dashboard.auth import (
     LoginLimiter,
     ensure_token,
