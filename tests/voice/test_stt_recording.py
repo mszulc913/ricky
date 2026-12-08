@@ -8,7 +8,8 @@ import pytest
 from opentelemetry import trace
 from structlog.testing import capture_logs
 
-from ricky.config import ConfigStore, RecordingsConfig, SttConfig
+from ricky.config.sections import RecordingsConfig, SttConfig
+from ricky.config.store import ConfigStore
 from ricky.robot import AudioFrame
 from ricky.voice.recordings import Recorder, Recording, RecordingStore
 from ricky.voice.stt import TranscriptionError

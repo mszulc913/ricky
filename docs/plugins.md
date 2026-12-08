@@ -127,4 +127,4 @@ ricky reads `enabled` only at start. Put the other settings in the `Settings` cl
 
 ## Imports
 
-Import from `ricky.sdk`, not from `ricky.config` or a module that imports it, such as `ricky.tools.settings`. `ricky.config` loads the plugins, so such an import stops ricky at start with an `ImportError`.
+Import from `ricky.sdk`, not from `ricky.config` or a module that imports it, such as `ricky.tools.settings`. `ricky.config.root` loads the plugins, so such an import can stop ricky at start with an `ImportError`.

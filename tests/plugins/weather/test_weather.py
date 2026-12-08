@@ -3,7 +3,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigStore
+from ricky.config.store import ConfigStore
 from ricky.llm.tool import Tool, ToolResult
 from ricky.plugins import weather
 from ricky.plugins.weather.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError

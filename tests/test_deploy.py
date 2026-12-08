@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from ricky.config import Config, ConfigError
+from ricky.config.errors import ConfigError
+from ricky.config.root import Config
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.paths import settings_path
 from ricky.remote import RemoteError
