@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.paths import speakers_path
 from ricky.speakers import (
     Answer,
     ForeignVoiceStoreError,
@@ -24,6 +23,7 @@ from ricky.speakers.store import (
     Placement,
 )
 from ricky.voice.voiceprint import Voiceprint
+from tests.helpers import speakers_db_path
 
 MARCIN = Speaker("marcin", "Marcin")
 DOMINIKA = Speaker("dominika", "Dominika")
@@ -46,8 +46,8 @@ def pooled(key: str, at_ns: int) -> PooledUtterance:
 
 
 def write_first_schema() -> None:
-    speakers_path().parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(speakers_path())) as old:
+    speakers_db_path().parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(speakers_db_path())) as old:
         old.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         old.execute("INSERT INTO meta VALUES ('model', 'titanet')")
         old.execute("CREATE TABLE speakers (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
@@ -56,9 +56,9 @@ def write_first_schema() -> None:
 
 
 def write_schema_2() -> None:
-    speakers_path().parent.mkdir(parents=True, exist_ok=True)
+    speakers_db_path().parent.mkdir(parents=True, exist_ok=True)
     vector = voiceprint(1.0).astype("<f4").tobytes()
-    with closing(sqlite3.connect(speakers_path())) as old:
+    with closing(sqlite3.connect(speakers_db_path())) as old:
         old.executescript(
             """
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -122,12 +122,12 @@ def stored_utterances(
 
 
 def test_profiles_survive_a_restart_with_one_batch_for_each_move() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.move(MARCIN, [pooled("a", 1), pooled("b", 2)])
     store.move(DOMINIKA, [pooled("c", 3)])
     store.close()
 
-    reopened = VoiceStore(speakers_path(), model="titanet")
+    reopened = VoiceStore(speakers_db_path(), model="titanet")
 
     assert reopened.speakers() == [DOMINIKA, MARCIN]
     assert stored_voiceprints(reopened) == {
@@ -137,12 +137,12 @@ def test_profiles_survive_a_restart_with_one_batch_for_each_move() -> None:
 
 
 def test_another_model_drops_everything() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("a", 1))
     store.move(MARCIN, [pooled("a", 1)])
     store.close()
 
-    reopened = VoiceStore(speakers_path(), model="ecapa")
+    reopened = VoiceStore(speakers_db_path(), model="ecapa")
 
     assert reopened.speakers() == []
     assert reopened.voiceprints() == {}
@@ -152,7 +152,7 @@ def test_another_model_drops_everything() -> None:
 def test_a_store_of_the_first_schema_starts_empty() -> None:
     write_first_schema()
 
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
 
     assert store.speakers() == []
 
@@ -160,7 +160,7 @@ def test_a_store_of_the_first_schema_starts_empty() -> None:
 def test_a_store_of_schema_2_is_upgraded_and_keeps_its_voices() -> None:
     write_schema_2()
 
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_check("b", "marcin")
 
     assert store.speakers() == [MARCIN]
@@ -180,7 +180,7 @@ def test_a_store_of_schema_2_is_upgraded_and_keeps_its_voices() -> None:
 def test_a_voice_is_found_among_the_messages_and_the_profiles(
     key: str, expected: tuple[str, int, list[float]] | None
 ) -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("heard", 1))
     store.move(MARCIN, [pooled("placed", 2)])
 
@@ -195,13 +195,13 @@ def test_a_store_that_is_not_its_own_is_refused_and_kept() -> None:
     write_first_schema()
 
     with pytest.raises(ForeignVoiceStoreError, match="model titanet and schema None"):
-        VoiceStore(speakers_path(), model="titanet", owner=False).speakers()
+        VoiceStore(speakers_db_path(), model="titanet", owner=False).speakers()
 
-    assert table_names(speakers_path()) == ["meta", "speakers"]
+    assert table_names(speakers_db_path()) == ["meta", "speakers"]
 
 
 def test_the_pool_is_the_pooled_utterances_with_their_answers() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("matched", 2, pooled=False, speaker="marcin"))
     store.save_utterance(heard("answered", 3))
     store.save_utterance(heard("plain", 4))
@@ -216,7 +216,7 @@ def test_the_pool_is_the_pooled_utterances_with_their_answers() -> None:
 
 
 def test_cleared_answers_leave_their_utterances() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("a", 1))
     store.record_answer("Anna", "a")
 
@@ -226,7 +226,7 @@ def test_cleared_answers_leave_their_utterances() -> None:
 
 
 def test_a_move_takes_utterances_out_of_the_pool() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("a", 1))
     store.save_utterance(heard("b", 2))
     store.record_answer("Anna", "a")
@@ -243,7 +243,7 @@ def test_a_move_takes_utterances_out_of_the_pool() -> None:
 
 
 def test_an_undone_batch_returns_its_utterances_to_the_pool() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     for at_ns, key in enumerate(["a", "b", "c"], start=1):
         store.save_utterance(heard(key, at_ns, pooled=False, speaker="marcin"))
     store.move(MARCIN, [pooled("a", 1)])
@@ -266,7 +266,7 @@ def test_an_undone_batch_returns_its_utterances_to_the_pool() -> None:
 
 
 def test_a_matched_utterance_returns_to_the_pool_with_the_speaker_it_was_heard_as() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("a", 1, pooled=False, speaker="marcin"))
 
     store.return_to_pool("a")
@@ -277,7 +277,7 @@ def test_a_matched_utterance_returns_to_the_pool_with_the_speaker_it_was_heard_a
 
 
 def test_an_utterance_keeps_its_score() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
 
     store.save_utterance(replace(heard("a", 1), score=0.25))
 
@@ -285,7 +285,7 @@ def test_an_utterance_keeps_its_score() -> None:
 
 
 def test_reviews_hold_the_answered_names_and_the_checks() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     for at_ns, key in enumerate(["a", "b", "c"], start=1):
         store.save_utterance(heard(key, at_ns))
 
@@ -296,7 +296,7 @@ def test_reviews_hold_the_answered_names_and_the_checks() -> None:
 
 
 def test_a_renamed_speaker_keeps_its_voiceprints() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.move(MARCIN, [pooled("a", 1)])
 
     store.rename("marcin", "Marcin S.")
@@ -306,7 +306,7 @@ def test_a_renamed_speaker_keeps_its_voiceprints() -> None:
 
 
 def test_a_forgotten_speaker_loses_its_voiceprints_and_the_others_stay() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.move(MARCIN, [pooled("a", 1)])
     store.move(DOMINIKA, [pooled("b", 2)])
 
@@ -317,8 +317,8 @@ def test_a_forgotten_speaker_loses_its_voiceprints_and_the_others_stay() -> None
 
 
 def test_the_data_version_changes_when_another_connection_writes() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
-    other = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
+    other = VoiceStore(speakers_db_path(), model="titanet")
     before = store.data_version()
 
     store.move(MARCIN, [pooled("a", 1)])
@@ -330,7 +330,7 @@ def test_the_data_version_changes_when_another_connection_writes() -> None:
 
 
 def test_a_profile_keeps_only_its_newest_voiceprints() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
 
     store.move(MARCIN, [pooled(f"t{n}", n) for n in range(PROFILE_LIMIT + 2)])
 
@@ -340,7 +340,7 @@ def test_a_profile_keeps_only_its_newest_voiceprints() -> None:
 
 
 def test_matched_utterances_do_not_push_pooled_ones_out() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("guest", 0))
 
     for n in range(1, UTTERANCE_LIMIT + 2):
@@ -353,7 +353,7 @@ def test_matched_utterances_do_not_push_pooled_ones_out() -> None:
 
 
 def test_the_pool_keeps_only_its_newest_utterances() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
 
     for n in range(POOL_LIMIT + 1):
         store.save_utterance(heard(f"t{n}", n))
@@ -362,7 +362,7 @@ def test_the_pool_keeps_only_its_newest_utterances() -> None:
 
 
 def test_utterances_with_the_same_trace_are_saved_apart() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     first = HeardUtterance("a", "0" * 32, 1, "first", "unknown-new", voiceprint(1.0), True)
     second = HeardUtterance("b", "0" * 32, 2, "second", "unknown-new", voiceprint(2.0), True)
 
@@ -377,7 +377,7 @@ def test_a_copy_of_schema_2_keeps_the_profiles_without_the_heard_utterances(
 ) -> None:
     write_schema_2()
 
-    copy_profiles(speakers_path(), tmp_path / "copy.db")
+    copy_profiles(speakers_db_path(), tmp_path / "copy.db")
 
     copy = VoiceStore(tmp_path / "copy.db", model="titanet")
     assert copy.speakers() == [MARCIN]
@@ -388,13 +388,13 @@ def test_a_copy_of_schema_2_keeps_the_profiles_without_the_heard_utterances(
 def test_a_copy_of_the_first_schema_holds_no_voices(tmp_path: Path) -> None:
     write_first_schema()
 
-    copy_profiles(speakers_path(), tmp_path / "copy.db")
+    copy_profiles(speakers_db_path(), tmp_path / "copy.db")
 
     assert table_names(tmp_path / "copy.db") == ["meta"]
 
 
 def test_returning_a_profile_voice_to_the_pool_takes_it_out_of_the_profile() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+    store = VoiceStore(speakers_db_path(), model="titanet")
     store.save_utterance(heard("a", 1, pooled=False, speaker="marcin"))
     store.move(MARCIN, [pooled("a", 1)])
 

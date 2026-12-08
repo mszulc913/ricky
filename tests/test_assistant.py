@@ -55,6 +55,7 @@ from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
 from ricky.service import RICKY_SERVICE
+from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.voice.voiceprint import SpeakerEncoder
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
@@ -170,6 +171,7 @@ def build(
     speakers = None if speaker_encoder is None else build_speakers()
     assistant = build_assistant(
         config_store=config_store,
+        storage=Storage(config_store.current.storage.root),
         completion=completion,
         motion=motion,
         tasks=BackgroundTasks(drain_timeout=RUN_TIMEOUT),
@@ -215,6 +217,7 @@ def build_typed(
     )
     assistant = build_assistant(
         config_store=config_store,
+        storage=Storage(config_store.current.storage.root),
         system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
         motion=motion,
@@ -1193,6 +1196,7 @@ def build_scheduled(
     )
     return build_assistant(
         config_store=config_store,
+        storage=Storage(config_store.current.storage.root),
         system_jobs=[] if backup is None else [BackupJob(config_store, lambda: NOW)],
         completion=completion,
         motion=FakeMotionDevice(),

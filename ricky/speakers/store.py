@@ -9,6 +9,7 @@ import numpy as np
 from ricky.speakers.pool import Answer, PooledUtterance
 from ricky.voice.voiceprint import Voiceprint
 
+SPEAKERS_DB = "speakers.db"
 PROFILE_LIMIT = 50
 UTTERANCE_LIMIT = 1000
 POOL_LIMIT = 1000

@@ -9,10 +9,10 @@ import numpy as np
 
 from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
-from ricky.paths import speakers_path
 from ricky.recordings import RECORDINGS, RecordingStore
 from ricky.speakers import (
     SPEAKER_MODEL,
+    SPEAKERS_DB,
     UNKNOWN_SPEAKER_PREFIX,
     ForeignVoiceStoreError,
     HeardUtterance,
@@ -36,7 +36,7 @@ _WILSON_Z = 1.96
 
 
 def voices(config: Config) -> dict[str, object]:
-    snapshot = _snapshot()
+    snapshot = _snapshot(config)
     names = {speaker.id: speaker.name for speaker in snapshot.speakers}
     means = {
         speaker_id: unit_mean([item.voiceprint for item in items])
@@ -75,7 +75,7 @@ def voices(config: Config) -> dict[str, object]:
 
 
 def voice_map(config: Config) -> dict[str, object]:
-    snapshot = _snapshot()
+    snapshot = _snapshot(config)
     tags = _tags(snapshot)
     transcripts = {item.key: item.transcript for item in snapshot.heard}
     recordings = _recordings(config, snapshot.heard)
@@ -188,11 +188,12 @@ class _Snapshot:
 
 
 @contextmanager
-def _open_store() -> Iterator[VoiceStore | None]:
-    if not speakers_path().exists():
+def _open_store(config: Config) -> Iterator[VoiceStore | None]:
+    path = Storage(config.storage.root).file(SPEAKERS_DB)
+    if not path.exists():
         yield None
         return
-    store = VoiceStore(speakers_path(), model=SPEAKER_MODEL.name, owner=False)
+    store = VoiceStore(path, model=SPEAKER_MODEL.name, owner=False)
     try:
         yield store
     finally:
@@ -203,7 +204,7 @@ def _open_store() -> Iterator[VoiceStore | None]:
 def _required_store(config: Config) -> Iterator[VoiceStore]:
     if not config.speakers.enabled:
         raise DashboardError("speaker recognition is off")
-    with _open_store() as store:
+    with _open_store(config) as store:
         if store is None:
             raise DashboardError("ricky knows no voices yet")
         try:
@@ -212,8 +213,8 @@ def _required_store(config: Config) -> Iterator[VoiceStore]:
             raise DashboardError(str(error)) from error
 
 
-def _snapshot() -> _Snapshot:
-    with _open_store() as store:
+def _snapshot(config: Config) -> _Snapshot:
+    with _open_store(config) as store:
         if store is None:
             return _Snapshot()
         try:

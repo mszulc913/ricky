@@ -7,10 +7,11 @@ from pyrage import x25519
 
 from ricky.backup import BackupError, BackupJob, PartialBackupError, back_up, unpack_backup
 from ricky.backup.rclone import Rclone
-from ricky.config import BackupConfig, Config
-from ricky.paths import settings_path, speakers_path
-from ricky.speakers import HeardUtterance, PooledUtterance, Speaker, VoiceStore
-from tests.helpers import build_config, build_config_store
+from ricky.config import BackupConfig, Config, StorageConfig
+from ricky.paths import settings_path
+from ricky.speakers import SPEAKERS_DB, HeardUtterance, PooledUtterance, Speaker, VoiceStore
+from ricky.storage import Storage
+from tests.helpers import build_config, build_config_store, speakers_db_path
 
 NOW = datetime(2026, 11, 28, 11, 0, tzinfo=UTC)
 NAME = "ricky-20261128T110000Z.tar.gz.age"
@@ -29,6 +30,7 @@ def write_ricky_files(config: Config) -> None:
     (root / "jobs" / "jobs.json").write_text('{"jobs": []}', encoding="utf-8")
     (root / "recordings").mkdir(parents=True)
     (root / "recordings" / "one.wav").write_bytes(b"RIFF")
+    config.persona.path.parent.mkdir(parents=True, exist_ok=True)
     config.persona.path.write_text("# Ricky\n", encoding="utf-8")
     settings_path().write_text('{"api": {"key": "sekret"}}', encoding="utf-8")
 
@@ -49,8 +51,8 @@ def unpacked_files(backup: Path, tmp_path: Path) -> list[str]:
     )
 
 
-def write_voices() -> None:
-    store = VoiceStore(speakers_path(), model="titanet")
+def write_voices(config: Config) -> None:
+    store = VoiceStore(Storage(config.storage.root).file(SPEAKERS_DB), model="titanet")
     voiceprint = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     store.save_utterance(
         HeardUtterance(
@@ -223,10 +225,14 @@ async def test_the_backup_job_follows_the_current_settings(tmp_path: Path) -> No
     assert sorted(path.name for path in (tmp_path / "nas").iterdir()) == [NAME]
 
 
-def test_a_backup_has_the_voice_profiles_but_not_the_utterances(tmp_path: Path) -> None:
-    config = backup_config([tmp_path / "nas"])
+def test_a_backup_has_the_voice_profiles_of_the_storage_root_but_not_the_utterances(
+    tmp_path: Path,
+) -> None:
+    config = backup_config([tmp_path / "nas"]).model_copy(
+        update={"storage": StorageConfig(root=tmp_path / "elsewhere")}
+    )
     write_ricky_files(config)
-    write_voices()
+    write_voices(config)
 
     back_up(config, NOW)
 
@@ -255,7 +261,7 @@ def test_a_backup_has_the_voice_profiles_but_not_the_utterances(tmp_path: Path) 
 def test_a_backup_leaves_out_the_voice_profiles_when_asked(tmp_path: Path) -> None:
     config = backup_config([tmp_path / "nas"], speakers=False)
     write_ricky_files(config)
-    write_voices()
+    write_voices(config)
 
     back_up(config, NOW)
 
@@ -265,7 +271,7 @@ def test_a_backup_leaves_out_the_voice_profiles_when_asked(tmp_path: Path) -> No
 def test_an_unreadable_voice_store_fails_the_backup(tmp_path: Path) -> None:
     config = backup_config([tmp_path / "nas"])
     write_ricky_files(config)
-    speakers_path().write_bytes(b"this is not a database" * 100)
+    speakers_db_path().write_bytes(b"this is not a database" * 100)
 
     with pytest.raises(BackupError, match="could not copy the voice profiles"):
         back_up(config, NOW)

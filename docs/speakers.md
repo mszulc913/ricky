@@ -63,7 +63,7 @@ flowchart TD
 
 ## What ricky keeps and sends
 
-ricky keeps the voices in `~/.local/share/ricky/speakers.db` on the robot:
+ricky keeps the voices in `speakers.db` in the `storage.root` directory (default `~/.local/share/ricky`) on the robot:
 
 - The profiles keep the 50 newest voiceprints of each person.
 - The pool keeps the voiceprints of the 1000 newest messages from unknown voices, and the names that people gave for them. A quiet month does not delete them.

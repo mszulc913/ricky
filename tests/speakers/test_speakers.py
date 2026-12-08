@@ -7,7 +7,6 @@ import numpy as np
 import pytest
 from structlog.testing import capture_logs
 
-from ricky.paths import speakers_path
 from ricky.speakers import (
     AnswerResult,
     HeardUtterance,
@@ -28,7 +27,7 @@ from ricky.speakers.store import POOL_LIMIT, Placement
 from ricky.tools.speakers import RecognizeSpeaker
 from ricky.voice.voiceprint import Voiceprint
 from tests.fakes import SPEAKER_MODEL
-from tests.helpers import build_speakers, logged_errors, teach_voice
+from tests.helpers import build_speakers, logged_errors, speakers_db_path, teach_voice
 
 MARCIN_VOICE = np.array([1.0, 0.0, 0.0], dtype=np.float32)
 GUEST_VOICE = np.array([0.0, 1.0, 0.0], dtype=np.float32)
@@ -65,7 +64,7 @@ class MoveFailingStore(VoiceStore):
 
 
 def open_store() -> VoiceStore:
-    return VoiceStore(speakers_path(), model=SPEAKER_MODEL.name)
+    return VoiceStore(speakers_db_path(), model=SPEAKER_MODEL.name)
 
 
 def hear(speakers: Speakers, voiceprint: Voiceprint, times: int = 1) -> list[str]:
@@ -94,8 +93,8 @@ def save_profile(store: VoiceStore, speaker: Speaker, voiceprint: Voiceprint, *k
 
 
 def with_broken_store() -> Speakers:
-    speakers_path().parent.mkdir(parents=True, exist_ok=True)
-    speakers_path().write_bytes(b"this is not a database" * 100)
+    speakers_db_path().parent.mkdir(parents=True, exist_ok=True)
+    speakers_db_path().write_bytes(b"this is not a database" * 100)
     return build_speakers()
 
 
@@ -347,7 +346,7 @@ def test_a_correction_takes_a_learned_voice_out_of_the_profile() -> None:
 
 
 def test_a_failed_learning_keeps_the_name_and_logs_it() -> None:
-    store = MoveFailingStore(speakers_path(), model=SPEAKER_MODEL.name)
+    store = MoveFailingStore(speakers_db_path(), model=SPEAKER_MODEL.name)
     speakers = Speakers(store, SPEAKER_MODEL)
     teach_voice(speakers, "Marcin", MARCIN_VOICE)
     store.failing = True
@@ -517,7 +516,7 @@ def test_a_broken_store_refuses_an_answer() -> None:
 
 
 def test_a_failed_move_leaves_the_answers_to_name_the_group_later() -> None:
-    store = MoveFailingStore(speakers_path(), model=SPEAKER_MODEL.name)
+    store = MoveFailingStore(speakers_db_path(), model=SPEAKER_MODEL.name)
     speakers = Speakers(store, SPEAKER_MODEL)
     hear(speakers, GUEST_VOICE, times=3)
     speakers.answer("u1", "Anna")
@@ -533,7 +532,7 @@ def test_a_failed_move_leaves_the_answers_to_name_the_group_later() -> None:
 
 
 def test_a_failed_move_while_hearing_keeps_the_group_name_and_logs_it() -> None:
-    store = MoveFailingStore(speakers_path(), model=SPEAKER_MODEL.name)
+    store = MoveFailingStore(speakers_db_path(), model=SPEAKER_MODEL.name)
     speakers = Speakers(store, SPEAKER_MODEL)
     hear(speakers, GUEST_VOICE, times=2)
     speakers.answer("u1", "Anna")

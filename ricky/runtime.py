@@ -12,13 +12,13 @@ from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
-from ricky.paths import listening_socket_path, speakers_path
+from ricky.paths import listening_socket_path
 from ricky.recordings import RECORDINGS, Recorder
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
-from ricky.speakers import SPEAKER_MODEL, Speakers, VoiceStore
+from ricky.speakers import SPEAKER_MODEL, SPEAKERS_DB, Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
@@ -58,16 +58,18 @@ async def serve(
         completion = await stack.enter_async_context(_build_completion(config_store))
         tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
-        voice_io = await _build_voice_io(stack, config_store, audio_device, failures)
+        storage = Storage(config_store.current.storage.root)
+        voice_io = await _build_voice_io(stack, config_store, storage, audio_device, failures)
         assistant = build_assistant(
             config_store=config_store,
+            storage=storage,
             completion=completion,
             motion=motion_device,
             voice_io=voice_io,
             lines=None if lines is None else lines(),
             tasks=tasks,
             inbox=inbox,
-            speakers=_build_speakers(stack, voice_io),
+            speakers=_build_speakers(stack, storage, voice_io),
             failures=failures,
             system_jobs=system_jobs,
         )
@@ -148,14 +150,16 @@ def _stop_signals(stop_event: asyncio.Event) -> Iterator[None]:
 async def _build_voice_io(
     stack: AsyncExitStack,
     config_store: ConfigStore,
+    storage: Storage,
     audio: AudioDevice | None,
     failures: Failures,
 ) -> VoiceIO | None:
     if audio is None:
         return None
     stt = await stack.enter_async_context(_build_stt(config_store))
-    recordings = Storage(config_store.current.storage.root).directory(RECORDINGS)
-    recorder = await stack.enter_async_context(Recorder(config_store.stt, recordings))
+    recorder = await stack.enter_async_context(
+        Recorder(config_store.stt, storage.directory(RECORDINGS))
+    )
     return VoiceIO(
         audio=audio,
         stt=RecordingSpeechToText(stt, recorder),
@@ -222,11 +226,13 @@ def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
             )
 
 
-def _build_speakers(stack: AsyncExitStack, voice_io: VoiceIO | None) -> Speakers | None:
+def _build_speakers(
+    stack: AsyncExitStack, storage: Storage, voice_io: VoiceIO | None
+) -> Speakers | None:
     if voice_io is None or voice_io.speaker_encoder is None:
         return None
     model = voice_io.speaker_encoder.model
-    store = VoiceStore(speakers_path(), model=model.name)
+    store = VoiceStore(storage.file(SPEAKERS_DB), model=model.name)
     stack.callback(store.close)
     return Speakers(store, model)
 
