@@ -1,35 +1,75 @@
-import asyncio
 import os
 import shutil
 import signal
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from ricky.dashboard import system
 from ricky.dashboard.errors import DashboardError
+from ricky.dashboard.system import Machine, MetricsHistory, _disk, _ProcessSampler
+from tests.fakes import FakeClock, FakeShell, completed
+from tests.helpers import until
+
+SAMPLE = {
+    "cpu_percent": 12.5,
+    "memory_used": 614_400,
+    "memory_total": 1_024_000,
+    "temperature_c": 41.5,
+}
 
 
-def completed(
-    stdout: str = "", stderr: str = "", returncode: int = 0
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], returncode, stdout, stderr)
-
-
-def test_ram_is_parsed_from_meminfo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    meminfo = tmp_path / "meminfo"
-    meminfo.write_text(
+def write_meminfo(root: Path) -> None:
+    (root / "proc").mkdir(parents=True, exist_ok=True)
+    (root / "proc" / "meminfo").write_text(
         "MemTotal:       1000 kB\n"
         "MemAvailable:    400 kB\n"
         "SwapTotal:       200 kB\n"
         "SwapFree:         50 kB\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(system, "_MEMINFO", meminfo)
 
-    assert system._ram() == {
+
+def write_cpu_stat(root: Path, *, busy: int, idle: int) -> None:
+    (root / "proc").mkdir(parents=True, exist_ok=True)
+    (root / "proc" / "stat").write_text(
+        f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\ncpu0 0 0 0 0\n", encoding="utf-8"
+    )
+
+
+def write_process_stat(root: Path, pid: int, ticks: int) -> None:
+    (root / "proc" / str(pid)).mkdir(parents=True, exist_ok=True)
+    fields = ["0"] * 13 + [str(ticks), "0"]
+    (root / "proc" / str(pid) / "stat").write_text(" ".join(fields), encoding="utf-8")
+
+
+def write_sensor(root: Path, sensor: str, reading: str) -> None:
+    path = root / "sys" / "class" / sensor
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(reading, encoding="utf-8")
+
+
+def busy_machine(root: Path, clock: FakeClock) -> Machine:
+    write_meminfo(root)
+    write_sensor(root, "thermal/thermal_zone0/temp", "41500\n")
+    return Machine(root, FakeShell(), clock)
+
+
+def advance_cpu(root: Path, step: int) -> None:
+    write_cpu_stat(root, busy=125 * step, idle=875 * step)
+
+
+def latest_at(history: MetricsHistory) -> float | None:
+    sample = history.latest()
+    return None if sample is None else sample.at
+
+
+def test_memory_is_parsed_from_meminfo(tmp_path: Path) -> None:
+    write_meminfo(tmp_path)
+
+    memory = Machine(tmp_path).memory()
+
+    assert memory == {
         "total": 1_024_000,
         "used": 614_400,
         "available": 409_600,
@@ -41,161 +81,130 @@ def test_ram_is_parsed_from_meminfo(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_disk_usage_of_a_missing_path_is_read_from_the_root(tmp_path: Path) -> None:
     missing = tmp_path / "missing"
 
-    usage = system._disk(missing)
+    usage = _disk(missing)
 
     assert usage["total"] == shutil.disk_usage("/").total
 
 
-def test_service_state_reads_active_and_sub_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system.shutil, "which", lambda _name: "/usr/bin/systemctl")
-    monkeypatch.setattr(system, "_run", lambda _command: completed("active\nrunning\n"))
+def test_service_state_reads_active_and_sub_state(tmp_path: Path) -> None:
+    shell = FakeShell(completed("active\nrunning\n"))
 
-    assert system.service_state("ricky.service") == {
-        "state": "active",
-        "substate": "running",
-    }
+    state = Machine(tmp_path, shell).service_state("ricky.service")
 
-
-def test_service_state_is_unavailable_without_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system.shutil, "which", lambda _name: None)
-
-    assert system.service_state("ricky.service") == {"state": "unavailable"}
+    assert state == {"state": "active", "substate": "running"}
+    assert shell.commands == [
+        ["systemctl", "show", "-p", "ActiveState", "-p", "SubState", "--value", "ricky.service"]
+    ]
 
 
-def running_assistant(monkeypatch: pytest.MonkeyPatch, stdout: str = "4321\n") -> None:
-    monkeypatch.setattr(system.shutil, "which", lambda _name: "/usr/bin/systemctl")
-    monkeypatch.setattr(system, "_run", lambda _command: completed(stdout))
+def test_service_state_is_unavailable_without_systemctl(tmp_path: Path) -> None:
+    shell = FakeShell(programs=())
+
+    state = Machine(tmp_path, shell).service_state("ricky.service")
+
+    assert state == {"state": "unavailable"}
+    assert shell.commands == []
 
 
-def test_restart_uses_a_fixed_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    commands = []
-    monkeypatch.setattr(system, "_run", lambda command: commands.append(command) or completed())
+def test_restart_uses_a_fixed_command(tmp_path: Path) -> None:
+    shell = FakeShell()
 
-    system.restart_assistant()
+    Machine(tmp_path, shell).restart_assistant()
 
-    assert commands == [["sudo", "-n", "systemctl", "restart", "ricky"]]
+    assert shell.commands == [["sudo", "-n", "systemctl", "restart", "ricky"]]
 
 
-def test_a_refused_restart_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        system,
-        "_run",
-        lambda _command: completed(stderr="not permitted", returncode=1),
-    )
+def test_a_refused_restart_raises(tmp_path: Path) -> None:
+    machine = Machine(tmp_path, FakeShell(completed(stderr="not permitted", returncode=1)))
 
     with pytest.raises(DashboardError, match="not permitted"):
-        system.restart_assistant()
+        machine.restart_assistant()
 
 
 @pytest.mark.parametrize(
     ("action", "signum"),
     [
-        pytest.param(system.sleep_assistant, signal.SIGUSR2, id="sleep"),
-        pytest.param(system.wake_assistant, signal.SIGUSR1, id="wake"),
+        pytest.param(Machine.sleep_assistant, signal.SIGUSR2, id="sleep"),
+        pytest.param(Machine.wake_assistant, signal.SIGUSR1, id="wake"),
     ],
 )
 def test_sleep_and_wake_signal_the_assistant(
-    monkeypatch: pytest.MonkeyPatch, action: Callable[[], None], signum: int
+    tmp_path: Path, action: Callable[[Machine], None], signum: int
 ) -> None:
-    signals: list[tuple[int, int]] = []
-    running_assistant(monkeypatch)
-    monkeypatch.setattr(system.os, "kill", lambda pid, received: signals.append((pid, received)))
+    shell = FakeShell(completed("4321\n"))
 
-    action()
+    action(Machine(tmp_path, shell))
 
-    assert signals == [(4321, signum)]
+    assert shell.commands == [["systemctl", "show", "-p", "MainPID", "--value", "ricky"]]
+    assert shell.signals == [(4321, signum)]
 
 
-def test_signalling_without_a_running_assistant_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    running_assistant(monkeypatch, stdout="0\n")
+def test_signalling_without_a_running_assistant_raises(tmp_path: Path) -> None:
+    shell = FakeShell(completed("0\n"))
 
     with pytest.raises(DashboardError, match="the assistant is not running"):
-        system.wake_assistant()
+        Machine(tmp_path, shell).wake_assistant()
+
+    assert shell.signals == []
 
 
-def test_a_refused_signal_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(_pid: int, _signum: int) -> None:
-        raise PermissionError(1, "Operation not permitted")
-
-    running_assistant(monkeypatch)
-    monkeypatch.setattr(system.os, "kill", refuse)
+def test_a_refused_signal_raises(tmp_path: Path) -> None:
+    shell = FakeShell(completed("4321\n"), refusal=PermissionError(1, "Operation not permitted"))
 
     with pytest.raises(DashboardError, match="Operation not permitted"):
-        system.sleep_assistant()
+        Machine(tmp_path, shell).sleep_assistant()
 
 
-def test_service_state_is_unknown_when_systemctl_does_not_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(system.shutil, "which", lambda _name: "/usr/bin/systemctl")
-    monkeypatch.setattr(system, "_run", lambda _command: None)
+def test_service_state_is_unknown_when_systemctl_does_not_run(tmp_path: Path) -> None:
+    machine = Machine(tmp_path, FakeShell(None))
 
-    assert system.service_state("ricky") == {"state": "unknown"}
+    state = machine.service_state("ricky")
+
+    assert state == {"state": "unknown"}
 
 
-def test_a_restart_without_systemctl_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system, "_run", lambda _command: None)
+def test_a_restart_without_systemctl_raises(tmp_path: Path) -> None:
+    machine = Machine(tmp_path, FakeShell(None))
 
     with pytest.raises(DashboardError, match="systemctl is not available"):
-        system.restart_assistant()
+        machine.restart_assistant()
 
 
-def test_the_system_state_names_the_assistant_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(system, "_run", lambda _command: completed("active\nrunning\n"))
+def test_the_system_state_names_the_assistant_service(tmp_path: Path) -> None:
+    machine = Machine(tmp_path, FakeShell(completed("active\nrunning\n")))
 
-    assert system.system_state() == {
+    state = machine.state()
+
+    assert state == {
         "systemctl_available": True,
         "assistant_service": {"state": "active", "substate": "running"},
     }
 
 
-def write_cpu_stat(path: Path, *, busy: int, idle: int) -> None:
-    path.write_text(f"cpu  {busy} 0 0 {idle} 0 0 0 0 0 0\ncpu0 0 0 0 0\n", encoding="utf-8")
+def test_the_cpu_load_is_the_busy_share_between_two_reads(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    write_cpu_stat(tmp_path, busy=100, idle=900)
+    first = machine.cpu_percent()
+    write_cpu_stat(tmp_path, busy=130, idle=970)
 
-
-def test_the_cpu_load_is_the_busy_share_between_two_reads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stat = tmp_path / "stat"
-    # The real file is the host's /proc/stat, which changes on every read.
-    monkeypatch.setattr(system, "_STAT", stat)
-    sampler = system._CpuSampler()
-    write_cpu_stat(stat, busy=100, idle=900)
-    first = sampler.read()
-    write_cpu_stat(stat, busy=130, idle=970)
-
-    second = sampler.read()
-    unchanged = sampler.read()
+    second = machine.cpu_percent()
+    unchanged = machine.cpu_percent()
 
     assert (first, second, unchanged) == (None, 30.0, None)
 
 
-def write_process_stat(proc: Path, pid: int, ticks: int) -> None:
-    (proc / str(pid)).mkdir(exist_ok=True)
-    fields = ["0"] * 13 + [str(ticks), "0"]
-    (proc / str(pid) / "stat").write_text(" ".join(fields), encoding="utf-8")
-
-
-def test_the_process_load_restarts_when_the_process_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = os.sysconf("SC_CLK_TCK")
-    now = [100.0]
-    # The real files and clock belong to the host and change on every read.
-    monkeypatch.setattr(system, "_PROC", tmp_path)
-    monkeypatch.setattr(system.time, "monotonic", lambda: now[0])
-    sampler = system._ProcessSampler()
+def test_the_process_load_restarts_when_the_process_changes(tmp_path: Path) -> None:
+    ticks_per_second = os.sysconf("SC_CLK_TCK")
+    clock = FakeClock(100.0)
+    sampler = _ProcessSampler(tmp_path / "proc", clock)
     write_process_stat(tmp_path, 7, ticks=0)
     first = sampler.read(7)
-    write_process_stat(tmp_path, 7, ticks=clock // 2)
-    now[0] = 101.0
+    write_process_stat(tmp_path, 7, ticks=ticks_per_second // 2)
+    clock.advance(1.0)
 
     second = sampler.read(7)
-    write_process_stat(tmp_path, 8, ticks=clock)
-    now[0] = 102.0
+    write_process_stat(tmp_path, 8, ticks=ticks_per_second)
+    clock.advance(1.0)
     restarted = sampler.read(8)
     stopped = sampler.read(None)
     missing = sampler.read(9)
@@ -203,107 +212,68 @@ def test_the_process_load_restarts_when_the_process_changes(
     assert (first, second, restarted, stopped, missing) == (None, 50.0, None, None, None)
 
 
-def test_the_temperature_is_the_hottest_readable_sensor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    thermal = tmp_path / "thermal"
-    hwmon = tmp_path / "hwmon"
-    (thermal / "thermal_zone0").mkdir(parents=True)
-    (hwmon / "hwmon0").mkdir(parents=True)
-    (thermal / "thermal_zone0" / "temp").write_text("48250\n", encoding="utf-8")
-    (hwmon / "hwmon0" / "temp1_input").write_text("51500\n", encoding="utf-8")
-    (hwmon / "hwmon0" / "temp2_input").write_text("broken\n", encoding="utf-8")
-    # The real sensors are the host's hardware.
-    monkeypatch.setattr(system, "_THERMAL_ZONES", thermal)
-    monkeypatch.setattr(system, "_HWMON", hwmon)
+def test_the_temperature_is_the_hottest_readable_sensor(tmp_path: Path) -> None:
+    write_sensor(tmp_path, "thermal/thermal_zone0/temp", "48250\n")
+    write_sensor(tmp_path, "hwmon/hwmon0/temp1_input", "51500\n")
+    write_sensor(tmp_path, "hwmon/hwmon0/temp2_input", "broken\n")
 
-    temperature = system._temperature()
+    temperature = Machine(tmp_path).temperature()
 
     assert temperature == 51.5
 
 
-def test_the_temperature_is_unknown_without_sensors(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The real sensors are the host's hardware.
-    monkeypatch.setattr(system, "_THERMAL_ZONES", tmp_path / "thermal")
-    monkeypatch.setattr(system, "_HWMON", tmp_path / "hwmon")
-
-    temperature = system._temperature()
+def test_the_temperature_is_unknown_without_sensors(tmp_path: Path) -> None:
+    temperature = Machine(tmp_path).temperature()
 
     assert temperature is None
 
 
-def fixed_readers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system, "_ram", lambda: {"used": 512, "total": 1024})
-    monkeypatch.setattr(system, "_temperature", lambda: 41.5)
-    monkeypatch.setattr(system._CpuSampler, "read", lambda _self: 12.5)
+def test_the_history_keeps_only_the_last_window_of_samples(tmp_path: Path) -> None:
+    clock = FakeClock()
+    history = MetricsHistory(busy_machine(tmp_path, clock), interval=30, window=60)
 
+    for step in range(5):
+        advance_cpu(tmp_path, step)
+        history.record()
+        clock.advance(30)
 
-def test_the_history_keeps_only_the_last_window_of_samples(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fixed_readers(monkeypatch)
-    history = system.MetricsHistory(interval=30, window=60)
-
-    for at in (0.0, 30.0, 60.0, 90.0, 120.0):
-        history.record(at)
-
-    sample = {
-        "cpu_percent": 12.5,
-        "memory_used": 512,
-        "memory_total": 1024,
-        "temperature_c": 41.5,
-    }
     assert history.report() == {
         "interval": 30,
         "window": 60,
         "until": 120.0,
-        "samples": [{"at": at, **sample} for at in (60.0, 90.0, 120.0)],
+        "samples": [{"at": at, **SAMPLE} for at in (60.0, 90.0, 120.0)],
     }
 
 
-async def test_the_sampler_records_on_its_interval_and_stops(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fixed_readers(monkeypatch)
-    history = system.MetricsHistory(interval=0.01, window=60)
+async def test_the_sampler_records_on_its_interval_and_stops(tmp_path: Path) -> None:
+    clock = FakeClock(100.0)
+    history = MetricsHistory(busy_machine(tmp_path, clock), interval=30, window=3600)
+    advance_cpu(tmp_path, 0)
 
     history.start()
-    await asyncio.sleep(0.05)
+    await until(lambda: latest_at(history) == 100.0)
+    advance_cpu(tmp_path, 1)
+    clock.advance(30)
+    await until(lambda: latest_at(history) == 130.0)
     await history.stop()
+    advance_cpu(tmp_path, 2)
+    clock.advance(30)
 
-    samples = history.report()["samples"]
-    assert isinstance(samples, list)
-    assert len(samples) >= 2
-    assert [sample["cpu_percent"] for sample in samples] == [12.5] * len(samples)
-    assert [sample["at"] for sample in samples] == sorted(sample["at"] for sample in samples)
-    count = len(samples)
-
-    await asyncio.sleep(0.03)
-
-    later = history.report()["samples"]
-    assert isinstance(later, list)
-    assert len(later) == count
+    assert history.report() == {
+        "interval": 30,
+        "window": 3600,
+        "until": 130.0,
+        "samples": [
+            {"at": 100.0, **SAMPLE, "cpu_percent": None},
+            {"at": 130.0, **SAMPLE},
+        ],
+    }
 
 
-def test_a_failed_cpu_read_still_records_a_sample(monkeypatch: pytest.MonkeyPatch) -> None:
-    fixed_readers(monkeypatch)
+def test_a_failed_cpu_read_still_records_a_sample(tmp_path: Path) -> None:
+    clock = FakeClock(10.0)
+    history = MetricsHistory(busy_machine(tmp_path, clock), interval=30, window=60)
 
-    def fail(_self: system._CpuSampler) -> float:
-        raise OSError
+    history.record()
 
-    monkeypatch.setattr(system._CpuSampler, "read", fail)
-    history = system.MetricsHistory(interval=30, window=60)
-
-    history.record(at=10.0)
-
-    assert history.report()["samples"] == [
-        {
-            "at": 10.0,
-            "cpu_percent": None,
-            "memory_used": 512,
-            "memory_total": 1024,
-            "temperature_c": 41.5,
-        }
-    ]
+    assert history.report()["samples"] == [{"at": 10.0, **SAMPLE, "cpu_percent": None}]

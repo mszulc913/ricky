@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 import time
 from collections import deque
 from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
@@ -11,6 +12,7 @@ import numpy as np
 from opentelemetry import trace
 
 from ricky.conversation import Conversation, ConversationState
+from ricky.dashboard.system import Clock, Shell
 from ricky.failures import Failure
 from ricky.fs import File, Mount, PathNotFoundError
 from ricky.llm.completion import Completion, Request
@@ -513,3 +515,63 @@ class FakeWritableMount(FakeMount):
         if path not in self.texts:
             raise PathNotFoundError(path)
         del self.texts[path]
+
+
+def completed(
+    stdout: str = "", stderr: str = "", returncode: int = 0
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+# The real shell runs systemctl and signals processes on the host.
+class FakeShell(Shell):
+    def __init__(
+        self,
+        result: subprocess.CompletedProcess[str] | None = completed(),
+        *,
+        programs: Collection[str] = ("systemctl",),
+        refusal: OSError | None = None,
+    ) -> None:
+        self.result = result
+        self.programs = set(programs)
+        self.refusal = refusal
+        self.commands: list[list[str]] = []
+        self.signals: list[tuple[int, int]] = []
+
+    def available(self, program: str) -> bool:
+        return program in self.programs
+
+    def run(self, command: list[str]) -> subprocess.CompletedProcess[str] | None:
+        self.commands.append(command)
+        return self.result
+
+    def signal(self, pid: int, signum: int) -> None:
+        if self.refusal is not None:
+            raise self.refusal
+        self.signals.append((pid, signum))
+
+
+class FakeClock(Clock):
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+        self._ticks: list[asyncio.Future[None]] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        deadline = self.now + seconds
+        while self.now < deadline:
+            tick = asyncio.get_running_loop().create_future()
+            self._ticks.append(tick)
+            await tick
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+        for tick in self._ticks:
+            if not tick.done():
+                tick.set_result(None)
+        self._ticks.clear()
