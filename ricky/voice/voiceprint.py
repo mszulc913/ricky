@@ -88,7 +88,7 @@ class SpeakerEncoder(ABC):
 
 
 class TitaNetEncoder(SpeakerEncoder):
-    def __init__(self, model: SpeakerModel = TITANET_SMALL) -> None:
+    def __init__(self, model: SpeakerModel) -> None:
         self._model = model
         self._session = load_session(download_model(model.url))
 

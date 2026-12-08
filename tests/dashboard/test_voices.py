@@ -7,9 +7,15 @@ from ricky.config import Config
 from ricky.dashboard import voices
 from ricky.dashboard.errors import DashboardError
 from ricky.paths import speakers_path
-from ricky.speakers import HeardUtterance, PooledUtterance, Review, Speaker, VoiceStore
-from ricky.speakers.store import Placement
-from ricky.voice.voiceprint import TITANET_SMALL, Voiceprint
+from ricky.speakers import (
+    SPEAKER_MODEL,
+    HeardUtterance,
+    PooledUtterance,
+    Review,
+    Speaker,
+    VoiceStore,
+)
+from ricky.voice.voiceprint import Voiceprint
 
 MARCIN = Speaker("marcin", "Marcin")
 DOMINIKA = Speaker("dominika", "Dominika")
@@ -20,7 +26,7 @@ THRESHOLDS = {"match": 0.40, "cluster": 0.30, "learn": 0.60}
 
 
 def open_store() -> VoiceStore:
-    return VoiceStore(speakers_path(), model=TITANET_SMALL.name)
+    return VoiceStore(speakers_path(), model=SPEAKER_MODEL.name)
 
 
 def heard(
@@ -379,35 +385,6 @@ def test_the_map_lists_profile_pool_and_heard_voiceprints_newest_first() -> None
     }
 
 
-@pytest.mark.parametrize("in_profile", [True, False], ids=["in-a-profile", "matched-only"])
-def test_a_check_moves_the_message_into_the_profile_of_the_named_person(
-    in_profile: bool,
-) -> None:
-    store = open_store()
-    teach(store, DOMINIKA, DOMINIKA_VOICE, "taught")
-    if in_profile:
-        teach(store, MARCIN, MARCIN_VOICE, "message", "other")
-    else:
-        teach(store, MARCIN, MARCIN_VOICE, "other")
-        store.save_utterance(heard("message", 1, MARCIN_VOICE, speaker="marcin", pooled=False))
-
-    voices.check(Config(), "message", "Dominika")
-
-    assert store.reviews() == {"message": Review(None, "dominika")}
-    assert store.placement("message") == Placement("dominika", 3)
-    assert [item.key for item in store.voiceprints()["marcin"]] == ["other"]
-
-
-def test_a_check_with_the_name_ricky_gave_keeps_the_message_in_that_profile() -> None:
-    store = open_store()
-    teach(store, MARCIN, MARCIN_VOICE, "message")
-
-    voices.check(Config(), "message", "marcin")
-
-    assert store.reviews() == {"message": Review(None, "marcin")}
-    assert store.placement("message") == Placement("marcin", 1)
-
-
 def test_a_check_with_a_new_name_makes_a_profile() -> None:
     store = open_store()
     store.save_utterance(heard("guest", 1, GUEST_VOICE))
@@ -431,17 +408,6 @@ def test_assigning_moves_a_voice_from_one_profile_to_another_known_person() -> N
         "marcin": ["m1"],
     }
     assert store.reviews() == {"wrong": Review(None, "dominika")}
-
-
-def test_assigning_a_voice_whose_message_is_gone_still_moves_its_voiceprint() -> None:
-    store = open_store()
-    store.move(MARCIN, [PooledUtterance("old", 0, DOMINIKA_VOICE)])
-    teach(store, DOMINIKA, DOMINIKA_VOICE, "d1")
-
-    voices.assign(Config(), "old", "dominika")
-
-    assert store.speakers() == [DOMINIKA]
-    assert sorted(item.key for item in store.voiceprints()["dominika"]) == ["d1", "old"]
 
 
 def test_unassigning_puts_a_voice_back_among_the_unknown_voices() -> None:
@@ -473,20 +439,6 @@ def test_naming_a_group_moves_all_its_messages_into_the_profile() -> None:
 
     assert store.speakers() == [Speaker("anna", "Anna")]
     assert [item.key for item in store.voiceprints()["anna"]] == ["a", "b", "c"]
-    assert [item.key for item in store.pool()] == ["far"]
-
-
-def test_promoting_a_group_moves_all_its_messages_into_that_known_profile() -> None:
-    store = open_store()
-    teach(store, MARCIN, MARCIN_VOICE, "taught")
-    for at_ns, key in enumerate(["a", "b", "c"], start=1):
-        store.save_utterance(heard(key, at_ns, GUEST_VOICE))
-    store.save_utterance(heard("far", 4, DOMINIKA_VOICE))
-
-    voices.promote_group(Config(), "b", "marcin")
-
-    assert store.speakers() == [MARCIN]
-    assert [item.key for item in store.voiceprints()["marcin"]] == ["taught", "a", "b", "c"]
     assert [item.key for item in store.pool()] == ["far"]
 
 

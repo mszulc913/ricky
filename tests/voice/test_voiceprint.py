@@ -7,6 +7,7 @@ from ricky.voice.voiceprint import (
     FRAME_SAMPLES,
     MAX_SPEECH_SECONDS,
     MEL_BANDS,
+    TITANET_SMALL,
     EncodingError,
     TitaNetEncoder,
     log_mel_features,
@@ -26,7 +27,7 @@ def heard(pcm: PCM, *, is_speech: bool = True) -> list[HeardFrame]:
 
 @pytest.fixture(scope="module")
 def encoder() -> TitaNetEncoder:
-    return TitaNetEncoder()
+    return TitaNetEncoder(TITANET_SMALL)
 
 
 async def test_a_voiceprint_is_a_unit_vector(encoder: TitaNetEncoder) -> None:

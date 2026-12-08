@@ -18,7 +18,7 @@ from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
-from ricky.speakers import Speakers, VoiceStore
+from ricky.speakers import SPEAKER_MODEL, Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
@@ -235,7 +235,7 @@ def _build_speaker_encoder(config_store: ConfigStore) -> SpeakerEncoder | None:
     if not config_store.current.speakers.enabled:
         return None
     try:
-        return TitaNetEncoder()
+        return TitaNetEncoder(SPEAKER_MODEL)
     except ModelDownloadError:
         logger.exception("speaker recognition is off: its model could not be downloaded")
         return None

@@ -169,6 +169,28 @@ def test_a_store_of_schema_2_is_upgraded_and_keeps_its_voices() -> None:
     assert store.reviews() == {"b": Review(None, "marcin")}
 
 
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("heard", ("heard", 1, [1.0, 1.0, 0.0])),
+        ("placed", ("placed", 2, [2.0, 1.0, 0.0])),
+        ("gone", None),
+    ],
+)
+def test_a_voice_is_found_among_the_messages_and_the_profiles(
+    key: str, expected: tuple[str, int, list[float]] | None
+) -> None:
+    store = VoiceStore(speakers_path(), model="titanet")
+    store.save_utterance(heard("heard", 1))
+    store.move(MARCIN, [pooled("placed", 2)])
+
+    found = store.voice(key)
+
+    assert (None if found is None else (found.key, found.at_ns, found.voiceprint.tolist())) == (
+        expected
+    )
+
+
 def test_a_store_that_is_not_its_own_is_refused_and_kept() -> None:
     write_first_schema()
 
