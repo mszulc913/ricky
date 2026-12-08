@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Protocol
 
-from ricky.config import ConfigStore, TtsConfig
+from ricky.config.sections import TtsConfig
+from ricky.config.store import ConfigStore
 from ricky.config_types import ConfigView
 from ricky.conversation import Conversation
 from ricky.conversation.inbox import Inbox

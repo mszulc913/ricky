@@ -10,7 +10,8 @@ from pyrage import x25519
 
 from ricky.backup import BackupError, BackupJob, PartialBackupError, back_up, unpack_backup
 from ricky.backup.rclone import Rclone
-from ricky.config import BackupConfig, Config, StorageConfig
+from ricky.config.root import Config
+from ricky.config.sections import BackupConfig, StorageConfig
 from ricky.paths import settings_path
 from ricky.speakers import SPEAKERS_DB, HeardUtterance, PooledUtterance, Speaker, VoiceStore
 from ricky.storage import Storage

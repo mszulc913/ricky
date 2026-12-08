@@ -1,5 +1,5 @@
 from ricky.backup import BackupJob
-from ricky.config import ConfigStore
+from ricky.config.store import ConfigStore
 from ricky.schedule import SystemJob
 
 

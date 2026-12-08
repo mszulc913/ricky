@@ -30,18 +30,18 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.util.types import AttributeValue
 from structlog.typing import EventDict
 
-from ricky.config import (
+from ricky.config.dump import config_dump
+from ricky.config.root import Config
+from ricky.config.sections import (
     ApiConfig,
-    Config,
-    ConfigStore,
     LlmConfig,
     OpenRouterTtsConfig,
     SpeakersConfig,
     SttConfig,
     TtsConfig,
     WakeConfig,
-    config_dump,
 )
+from ricky.config.store import ConfigStore
 from ricky.config_types import ConfigView
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent

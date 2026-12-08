@@ -16,7 +16,8 @@ from aiohttp import ClientResponse, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request, unused_port
 from structlog.testing import capture_logs
 
-from ricky.config import Config, ConfigStore, open_config_store
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.dashboard import app as dashboard_app
 from ricky.dashboard import logs as dashboard_logs
 from ricky.dashboard.app import _serve_redirects, create_app, run_dashboard

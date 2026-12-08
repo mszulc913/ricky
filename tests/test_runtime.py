@@ -9,7 +9,8 @@ import pytest
 from structlog.testing import capture_logs
 
 from ricky.assistant import VoiceIO
-from ricky.config import ConfigError, SpeakersConfig, TtsConfig
+from ricky.config.errors import ConfigError
+from ricky.config.sections import SpeakersConfig, TtsConfig
 from ricky.runtime import (
     _build_speaker_encoder,
     _build_speakers,

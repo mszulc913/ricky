@@ -12,7 +12,7 @@ from piper import PiperVoice
 from piper.config import PiperConfig
 from piper.download_voices import download_voice
 
-from ricky.config import PiperTtsConfig
+from ricky.config.sections import PiperTtsConfig
 from ricky.durable import write_atomic
 from ricky.robot import PCM
 from ricky.voice.effects import resample

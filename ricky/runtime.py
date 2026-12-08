@@ -6,7 +6,9 @@ from functools import partial
 from pathlib import Path
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
-from ricky.config import ConfigError, ConfigStore, check_config
+from ricky.config.errors import ConfigError
+from ricky.config.options import check_config
+from ricky.config.store import ConfigStore
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures
 from ricky.failures.reporter import FailureReporter
