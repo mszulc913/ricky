@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ricky.config.sections import DashboardConfig
+from ricky.config import DashboardConfig
 from ricky.dashboard.network import Interface, dashboard_urls, interfaces
 
 

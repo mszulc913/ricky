@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.config.sections import PiperTtsConfig
+from ricky.config import PiperTtsConfig
 from ricky.voice.tts import TextToSpeechError
 from ricky.voice.tts_providers.piper import PiperTextToSpeech, fetch_voice_model
 

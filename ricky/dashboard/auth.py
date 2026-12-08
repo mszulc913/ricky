@@ -5,7 +5,7 @@ import secrets
 import time
 from collections import defaultdict
 
-from ricky.config.store import ConfigStore
+from ricky.config import ConfigStore
 from ricky.dashboard.errors import DashboardError
 
 SESSION_MAX_AGE = 30 * 24 * 60 * 60

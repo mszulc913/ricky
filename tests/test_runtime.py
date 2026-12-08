@@ -4,8 +4,7 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 
-from ricky.config.errors import ConfigError
-from ricky.config.sections import TtsConfig
+from ricky.config import ConfigError, TtsConfig
 from ricky.runtime import _build_tts, _control_signals
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from tests.fakes import FakeAudioDevice

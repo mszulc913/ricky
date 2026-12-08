@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ricky.config.sections import RecordingsConfig, SttConfig
+from ricky.config import RecordingsConfig, SttConfig
 from ricky.config_types import ConfigView
 from ricky.durable import write_atomic
 from ricky.logging import get_logger

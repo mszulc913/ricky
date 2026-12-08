@@ -4,8 +4,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ricky.config.sections import Language
-from ricky.config.store import ConfigStore
+from ricky.config import ConfigStore, Language
 from ricky.fs import TempMount
 from ricky.llm.context import AgentContext
 from ricky.llm.system_prompt import StaticSystemPromptSection

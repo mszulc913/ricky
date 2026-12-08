@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager, contextmanager
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind
 
-from ricky.config.sections import SttConfig
+from ricky.config import SttConfig
 from ricky.config_types import ConfigView
 from ricky.conversation import Conversation, ConversationState
 from ricky.failures import Failures, TranscriptionFailed

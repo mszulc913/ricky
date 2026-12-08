@@ -7,8 +7,7 @@ import soundfile
 from opentelemetry import trace
 from structlog.testing import capture_logs
 
-from ricky.config.sections import RecordingsConfig, SttConfig
-from ricky.config.store import ConfigStore
+from ricky.config import ConfigStore, RecordingsConfig, SttConfig
 from ricky.failures import WakeVerificationFailed
 from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.voice.recordings import FalseWake, Recorder, RecordingStore

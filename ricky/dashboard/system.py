@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ricky.config.root import Config
+from ricky.config import Config
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.network import host_addresses, interfaces
 from ricky.logging import get_logger

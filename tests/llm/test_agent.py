@@ -10,7 +10,7 @@ from typing import override
 import pytest
 from opentelemetry.trace import StatusCode
 
-from ricky.config.sections import LlmConfig
+from ricky.config import LlmConfig
 from ricky.fs import TempMount
 from ricky.llm.agent import Agent
 from ricky.llm.completion import (

@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
-from ricky.config.sections import ConversationConfig
+from ricky.config import ConversationConfig
 from ricky.config_types import ConfigView
 from ricky.prompts import silence_limit, silence_tick, wait_over
 from ricky.tracing import untraced_context

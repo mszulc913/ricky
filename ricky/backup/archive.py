@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import pyrage
 from pyrage import x25519
 
-from ricky.config.root import Config
+from ricky.config import Config
 from ricky.paths import settings_path
 from ricky.storage import Storage
 from ricky.voice.recordings import RECORDINGS

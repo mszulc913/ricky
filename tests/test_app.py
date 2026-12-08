@@ -6,7 +6,7 @@ import pytest
 from reachy_mini.apps.app import ReachyMiniApp
 
 from ricky.app import RickyApp
-from ricky.config.store import open_config_store
+from ricky.config import open_config_store
 from ricky.paths import settings_path
 
 

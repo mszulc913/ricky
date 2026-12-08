@@ -4,7 +4,7 @@ from importlib.resources import files
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from ricky.config.sections import LANGUAGE_NAMES, Language
+from ricky.config import LANGUAGE_NAMES, Language
 from ricky.config_types import ConfigView
 from ricky.llm.tool import Tool
 from ricky.logging import get_logger

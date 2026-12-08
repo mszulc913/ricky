@@ -21,10 +21,13 @@ from ricky.backup import (
     parse_identities,
     read_identity_file,
 )
-from ricky.config.cli import format_settings
-from ricky.config.dump import default_config_dump
-from ricky.config.errors import ConfigError
-from ricky.config.store import ConfigStore, open_config_store
+from ricky.config import (
+    ConfigError,
+    ConfigStore,
+    default_config_dump,
+    format_settings,
+    open_config_store,
+)
 from ricky.dashboard.app import run_dashboard
 from ricky.dashboard.auth import ensure_token, rotate_token
 from ricky.dashboard.errors import DashboardError

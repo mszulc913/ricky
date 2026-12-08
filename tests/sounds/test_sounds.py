@@ -1,6 +1,6 @@
 from structlog.testing import capture_logs
 
-from ricky.config.sections import AlertsConfig
+from ricky.config import AlertsConfig
 from ricky.robot import Audio
 from ricky.sounds import Sound, Sounds
 from tests.fakes import FakeAudioDevice

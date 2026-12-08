@@ -2,7 +2,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from ricky.config.sections import SttConfig
+from ricky.config import SttConfig
 from ricky.config_types import ConfigView
 from ricky.robot import AudioFrame
 

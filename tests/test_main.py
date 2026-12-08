@@ -7,9 +7,7 @@ import pytest
 from pyrage import x25519
 from reachy_mini.apps.app import ReachyMiniApp
 
-from ricky.config.options import config_options
-from ricky.config.root import Config
-from ricky.config.store import open_config_store
+from ricky.config import Config, config_options, open_config_store
 from ricky.deploy import SettingOverride
 from ricky.log_reader import log_tail
 from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main

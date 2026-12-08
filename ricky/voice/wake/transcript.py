@@ -1,7 +1,7 @@
 import re
 from typing import Self
 
-from ricky.config.sections import WakeConfig
+from ricky.config import WakeConfig
 from ricky.logging import get_logger
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToText, TranscriptionError

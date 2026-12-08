@@ -13,8 +13,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext, SpanKind, StatusCode
 from structlog.testing import capture_logs
 
-from ricky.config.sections import ConversationConfig
-from ricky.config.store import ConfigStore
+from ricky.config import ConfigStore, ConversationConfig
 from ricky.conversation import Conversation, ConversationState
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import Renderer, TurnOutput

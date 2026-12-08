@@ -7,7 +7,7 @@ import aiohttp
 import miniaudio
 import numpy as np
 
-from ricky.config.sections import Language
+from ricky.config import Language
 from ricky.config_types import ConfigView
 from ricky.http import api_base, is_retryable_status
 from ricky.robot import PCM

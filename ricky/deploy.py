@@ -8,16 +8,17 @@ from pathlib import Path
 from string import Template
 
 from ricky.backup import DATA_DIRECTORY, PARTIAL_BACKUP_EXIT_CODE, SETTINGS_DIRECTORY
-from ricky.config.document import has_path, setting_paths, value_at
-from ricky.config.dump import config_dump, merge_settings
-from ricky.config.options import check_config, config_options
-from ricky.config.root import Config
-from ricky.config.sections import (
+from ricky.config import (
     BackupConfig,
+    Config,
     DashboardConfig,
     PersonaConfig,
     TtsConfig,
     WakeConfig,
+    check_config,
+    config_dump,
+    config_options,
+    merge_settings,
 )
 from ricky.dashboard.network import dashboard_urls
 from ricky.logging import get_logger
@@ -44,6 +45,7 @@ _FIXED_FILES = {
     "backup.rclone_config": _SETTINGS_DIR / "rclone.conf",
 }
 _DASHBOARD_SUDOERS_FILE = Path("/etc/sudoers.d/ricky-dashboard")
+_MISSING = object()
 
 
 class DeployError(Exception): ...
@@ -228,7 +230,7 @@ def _candidates(
     settings_files: Sequence[_SettingsFile],
 ) -> list[SettingOverride]:
     shipped = {settings_file.setting for settings_file in settings_files}
-    paths = set(setting_paths(config_dump(robot_config, pinned_detected=pinned_detected)))
+    paths = set(_setting_paths(config_dump(robot_config, pinned_detected=pinned_detected)))
     paths.difference_update(_FIXED_FILES)
     paths.update(shipped)
     values = robot_config.model_dump(mode="json")
@@ -238,22 +240,54 @@ def _candidates(
         if option.path not in paths:
             continue
         fixed = _FIXED_FILES.get(option.path)
-        new = str(fixed) if fixed is not None else value_at(values, option.path)
-        on_robot = has_path(robot_document, option.path)
-        current = value_at(robot_document, option.path) if on_robot else None
-        if fixed is None and on_robot and current == new:
+        new = str(fixed) if fixed is not None else _value_at(values, option.path)
+        current = _current_value(robot_document, option.path)
+        if fixed is None and current is not _MISSING and current == new:
             continue
         source = sources.get(option.path) if fixed is not None else None
         candidates.append(
             SettingOverride(
                 path=option.path,
-                current=current,
+                current=None if current is _MISSING else current,
                 new=new,
                 secret=option.secret,
                 source=str(source) if source is not None else None,
             )
         )
     return candidates
+
+
+def _setting_paths(document: Mapping[str, object], prefix: str = "") -> list[str]:
+    paths: list[str] = []
+    for name, value in document.items():
+        path = f"{prefix}{name}"
+        if isinstance(value, Mapping):
+            paths.extend(_setting_paths(value, f"{path}."))
+        else:
+            paths.append(path)
+    return paths
+
+
+def _current_value(document: Mapping[str, object], path: str) -> object:
+    *sections, name = path.split(".")
+    node = document
+    for section in sections:
+        child = node.get(section)
+        if not isinstance(child, Mapping):
+            return _MISSING
+        node = child
+    return node.get(name, _MISSING)
+
+
+def _value_at(values: Mapping[str, object], path: str) -> object:
+    *sections, name = path.split(".")
+    node = values
+    for section in sections:
+        child = node[section]
+        if not isinstance(child, Mapping):
+            raise KeyError(path)
+        node = child
+    return node[name]
 
 
 def _back_up_robot(host: Host) -> None:

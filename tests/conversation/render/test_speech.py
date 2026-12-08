@@ -7,7 +7,7 @@ import pytest
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
-from ricky.config.sections import TtsConfig
+from ricky.config import TtsConfig
 from ricky.conversation.render import TurnOutput
 from ricky.conversation.render.speech import (
     _CHARACTERS_PER_SECOND,

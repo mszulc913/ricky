@@ -5,7 +5,7 @@ from functools import partial
 from reachy_mini import ReachyMini
 from reachy_mini.apps.app import ReachyMiniApp
 
-from ricky.config.store import ConfigStore
+from ricky.config import ConfigStore
 from ricky.logging import get_logger, setup_logging
 from ricky.robot.reachy import ReachyAudioDevice, ReachyMotionDevice
 from ricky.runtime import serve

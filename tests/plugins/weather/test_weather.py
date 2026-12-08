@@ -5,8 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ricky.config.errors import ConfigError
-from ricky.config.store import ConfigStore
+from ricky.config import ConfigError, ConfigStore
 from ricky.llm.tool import Tool, ToolResult
 from ricky.plugins import weather
 from ricky.plugins.weather.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError

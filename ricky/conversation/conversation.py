@@ -9,7 +9,7 @@ from typing import Self
 from opentelemetry import trace
 from opentelemetry.trace import Span, SpanKind, format_trace_id
 
-from ricky.config.sections import ConversationConfig
+from ricky.config import ConversationConfig
 from ricky.config_types import ConfigView
 from ricky.conversation.inbox import Delivery, Inbox
 from ricky.conversation.render import Renderer, TurnOutput

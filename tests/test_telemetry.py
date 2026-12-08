@@ -27,7 +27,7 @@ from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.trace import Status, StatusCode
 from structlog.testing import capture_logs
 
-from ricky.config.sections import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
+from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
 from ricky.paths import telemetry_path
 from ricky.span_store import Span, SpanLink, open_span_reader
 from ricky.telemetry import (
