@@ -6,7 +6,7 @@ from pyrage import x25519
 
 from ricky.backup.archive import BackupError, unpack_backup
 from ricky.backup.rclone import Rclone
-from ricky.config import BackupConfig
+from ricky.config.sections import BackupConfig
 from ricky.logging import get_logger
 
 logger = get_logger()

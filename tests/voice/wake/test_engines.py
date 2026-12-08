@@ -4,7 +4,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from ricky.config import ConfigStore, FalseWakesConfig, RecordingsConfig, SttConfig, WakeConfig
+from ricky.config.sections import FalseWakesConfig, RecordingsConfig, SttConfig, WakeConfig
+from ricky.config.store import ConfigStore
 from ricky.voice.recordings import FalseWake, Recorder, Recording, RecordingStore
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.wake.detector import Wake, WakeDetector

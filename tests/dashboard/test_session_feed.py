@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from ricky.config import Config
+from ricky.config.root import Config
 from ricky.dashboard.sessions import (
     EntriesEvent,
     SessionEvent,

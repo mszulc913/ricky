@@ -3,7 +3,7 @@ import base64
 import numpy as np
 import pytest
 
-from ricky.config import Config
+from ricky.config.root import Config
 from ricky.dashboard import voices
 from ricky.dashboard.errors import DashboardError
 from ricky.paths import speakers_path

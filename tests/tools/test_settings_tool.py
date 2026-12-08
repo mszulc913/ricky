@@ -3,7 +3,9 @@ import json
 
 import pytest
 
-from ricky.config import Config, ConfigStore, config_options
+from ricky.config.options import config_options
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore
 from ricky.llm.tool import ToolResult
 from ricky.paths import settings_path
 from ricky.tools.settings import Settings

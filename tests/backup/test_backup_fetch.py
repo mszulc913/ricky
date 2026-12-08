@@ -4,7 +4,7 @@ import pytest
 from pyrage import x25519
 
 from ricky.backup import LATEST, BackupError, fetch_backup, write_backup
-from ricky.config import BackupConfig
+from ricky.config.sections import BackupConfig
 
 IDENTITY = x25519.Identity.generate()
 
