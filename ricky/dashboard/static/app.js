@@ -1550,12 +1550,7 @@ function userMeta(turn) {
 }
 
 function renderAssistantMessage(entry, turn, cache) {
-  const text = entry.blocks
-    .filter((block) => block.type === "text")
-    .map((block) => block.content)
-    .join("");
-  if (!text) return "";
-  const body = `<p>${esc(text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${assistantMetaMarkup(entry, turn)}</span>`;
+  const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${assistantMetaMarkup(entry, turn)}</span>`;
   const model = entry.model || turn?.model;
   const meta = `${cache}${model ? `<span class="model">${esc(model)}</span>` : ""}`;
   return messageShell(entry, body, "assistant", "R", "Me", meta);

@@ -190,7 +190,7 @@ def entry_json(entry: MessageEntry) -> dict[str, object]:
         "trace_id": entry.trace_id,
         "tool_call_id": entry.message.tool_call_id,
         "blocks": [asdict(block) for block in entry.message.content],
-        "text": entry.message.text,
+        "text": entry.message.text.strip(),
         "usage": asdict(entry.usage) if entry.usage is not None else None,
     }
 

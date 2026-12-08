@@ -16,7 +16,7 @@ from ricky.llm.storage import (
     SummaryEntry,
     ToolsEntry,
 )
-from ricky.llm.types import Message, Text, ToolSpec, Usage
+from ricky.llm.types import Message, Text, ToolCall, ToolSpec, Usage
 from ricky.paths import job_history_path, telemetry_path
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.span_store import Span, SpanLink, SpanStore
@@ -278,6 +278,39 @@ async def test_a_session_detail_contains_the_transcript() -> None:
         "turns": [],
         "recording_ids": {},
     }
+
+
+async def test_a_tool_call_with_only_whitespace_text_has_no_text() -> None:
+    config = Config()
+    call = ToolCall(name="list_files", id="call-1", arguments='{"path": "/logs"}')
+    entry = MessageEntry(message=Message(role="assistant", content=[Text(content="\n\n"), call]))
+    metadata = await stored_session(config, [entry])
+
+    detail = await data.session_detail(config, str(metadata.id))
+
+    assert detail is not None
+    assert detail["entries"] == [
+        {
+            "id": str(entry.id),
+            "timestamp": entry.timestamp.isoformat(),
+            "role": "assistant",
+            "model": None,
+            "trace_id": None,
+            "tool_call_id": None,
+            "blocks": [
+                {"content": "\n\n", "type": "text"},
+                {
+                    "name": "list_files",
+                    "id": "call-1",
+                    "arguments": '{"path": "/logs"}',
+                    "thinking_signature": None,
+                    "type": "tool_call",
+                },
+            ],
+            "text": "",
+            "usage": None,
+        }
+    ]
 
 
 async def test_a_session_detail_shows_the_summary_and_counts_its_usage() -> None:
