@@ -78,7 +78,7 @@ def _console_formatter() -> structlog.stdlib.ProcessorFormatter:
     return structlog.stdlib.ProcessorFormatter(
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
-            structlog.dev.ConsoleRenderer(),
+            structlog.dev.ConsoleRenderer(exception_formatter=structlog.dev.plain_traceback),
         ],
         foreign_pre_chain=_pre_chain(structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S")),
     )

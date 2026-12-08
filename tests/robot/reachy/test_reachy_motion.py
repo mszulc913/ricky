@@ -42,10 +42,12 @@ class FakeMini:
         *,
         failed_targets: int = 0,
         drops_on: str | None = None,
+        fails_on: str | None = None,
     ) -> None:
         self._failure = failure
         self._failed_targets = failed_targets
         self._drops_on = drops_on
+        self._fails_on = fails_on
         self.client = FakeRobotClient()
         self.sent: list[str] = []
         self.targets: list[SetTargetCall] = []
@@ -94,6 +96,8 @@ class FakeMini:
             self.client.lost = True
         if self.client.lost:
             raise ConnectionError("Lost connection with the server.")
+        if command == self._fails_on:
+            raise RuntimeError("Task failed with error: time value is out of range [0,1]")
         if command != "set_target":
             self.sent.append(command)
 
@@ -214,7 +218,7 @@ async def test_an_animation_failing_tick_after_tick_reports_once_until_it_recove
     assert failures.reported == [MotionAnimationFailed()]
 
 
-async def test_a_command_on_a_lost_connection_runs_again_on_a_new_one(
+async def test_a_robot_call_on_a_lost_connection_runs_again_on_a_new_one(
     otel: RecordedTelemetry,
 ) -> None:
     mini = FakeMini(drops_on="disable_wobbling")
@@ -241,6 +245,27 @@ async def test_a_command_on_a_lost_connection_runs_again_on_a_new_one(
     ]
     assert daemon.connects == [("localhost", 8000)]
     assert failures.reported == []
+
+
+async def test_a_failed_sleep_leaves_the_robot_asleep(otel: RecordedTelemetry) -> None:
+    mini = FakeMini(fails_on="goto_sleep")
+    failures = FakeFailures()
+
+    with reachy_motion(mini, failures) as motion:
+        motion.wake()
+        motion.sleep()
+        motion.play("nod")
+        await wait_for_commands(otel, 3)
+
+    assert mini.sent == [
+        "enable_motors",
+        "wake_up",
+        "enable_wobbling",
+        "disable_wobbling",
+        "disable_motors",
+    ]
+    assert mini.goto_body_yaws == []
+    assert failures.reported == [MotionCommandFailed("going to sleep")]
 
 
 async def test_a_command_fails_when_the_daemon_is_unreachable(otel: RecordedTelemetry) -> None:

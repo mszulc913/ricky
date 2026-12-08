@@ -86,6 +86,21 @@ def test_events_are_rendered_to_the_console(capsys: pytest.CaptureFixture[str]) 
     assert "nested.key=value" in line
 
 
+def test_the_console_renders_a_plain_traceback(capsys: pytest.CaptureFixture[str]) -> None:
+    setup_logging("INFO")
+    logger = get_logger()
+
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        logger.exception("failed")
+
+    lines = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().err).splitlines()
+    assert "failed" in lines[0]
+    assert lines[1] == "Traceback (most recent call last):"
+    assert lines[-1] == "ValueError: boom"
+
+
 def test_a_dataclass_value_is_decomposed(otel: RecordedTelemetry) -> None:
     export_logs("INFO")
     logger = get_logger()
