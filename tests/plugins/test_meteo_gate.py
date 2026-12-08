@@ -116,10 +116,10 @@ class Harness:
         self.requests: list[str] = []
         self._server = server
 
-    async def fetch(self, *, max_retries: int = 0) -> StationObservations:
+    async def fetch(self, *, wigos_id: str = WIGOS_ID, max_retries: int = 0) -> StationObservations:
         base_url = str(self._server.make_url("/collections/observations/locations/"))
         gate = MeteoGate(base_url=base_url, max_retries=max_retries, backoff=0.0)
-        return await gate.fetch_weather(WIGOS_ID)
+        return await gate.fetch_weather(wigos_id)
 
     async def handle_location(self, request: web.Request) -> web.StreamResponse:
         self.requests.append(request.match_info["wigos_id"])
@@ -231,28 +231,47 @@ async def test_retryable_status_is_retried(harness: Harness) -> None:
 async def test_terminal_error_is_not_retried(harness: Harness) -> None:
     harness.replies = [failure(400)]
 
-    with pytest.raises(WeatherError, match="status 400"):
+    with pytest.raises(WeatherError) as error:
         await harness.fetch()
 
+    assert str(error.value) == "status 400"
     assert harness.requests == [WIGOS_ID]
 
 
 async def test_exhausted_retries_raise(harness: Harness) -> None:
     harness.replies = [failure(500)]
 
-    with pytest.raises(WeatherError, match="status 500"):
+    with pytest.raises(WeatherError) as error:
         await harness.fetch(max_retries=2)
 
+    assert str(error.value) == "status 500"
     assert len(harness.requests) == 3
 
 
 async def test_malformed_body_raises(harness: Harness) -> None:
     harness.replies = [malformed_body()]
 
-    with pytest.raises(WeatherError, match="unexpected response body"):
+    with pytest.raises(WeatherError) as error:
         await harness.fetch()
 
+    assert str(error.value) == "unexpected response body"
     assert harness.requests == [WIGOS_ID]
+
+
+@pytest.mark.parametrize(
+    "wigos_id",
+    [
+        pytest.param("http://localhost:8000/admin", id="absolute-url"),
+        pytest.param("//attacker.example/x", id="scheme-relative-url"),
+        pytest.param("0-20000-0/12375", id="slash"),
+    ],
+)
+async def test_station_id_is_one_path_segment_under_the_base_url(
+    harness: Harness, wigos_id: str
+) -> None:
+    await harness.fetch(wigos_id=wigos_id)
+
+    assert harness.requests == [wigos_id]
 
 
 async def test_dropped_connection_is_retried(harness: Harness) -> None:

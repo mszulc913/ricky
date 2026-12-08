@@ -1,8 +1,16 @@
+from typing import Annotated
+from urllib.parse import quote
+
 import aiohttp
 from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationError
 
 from ricky.http import api_base, is_retryable_status
+from ricky.logging import get_logger
 from ricky.retry import RetryPolicy
+
+logger = get_logger()
+
+WigosId = Annotated[str, Field(pattern=r"^\d{1,2}-\d{1,5}-\d{1,5}-[A-Za-z0-9]{1,16}$")]
 
 _DEFAULT_BASE_URL = "https://observations.meteogate.eu/collections/observations/locations/"
 
@@ -48,21 +56,22 @@ class MeteoGate:
             base_url=api_base(self._base_url or "", _DEFAULT_BASE_URL)
         ) as session:
             try:
-                async with session.get(wigos_id) as response:
+                async with session.get(quote(wigos_id, safe="")) as response:
+                    body = await response.text()
                     if response.status != 200:
-                        body = await response.text()
-                        message = f"status {response.status}: {body}"
+                        logger.debug("weather request failed", status=response.status, body=body)
+                        message = f"status {response.status}"
                         if is_retryable_status(response.status):
                             raise RetryableWeatherError(message)
                         raise WeatherError(message)
-                    body = await response.text()
             except (aiohttp.ClientError, TimeoutError) as e:
                 raise RetryableWeatherError(str(e)) from e
 
         try:
             return _to_observations(_WIRE_RESPONSE.validate_json(body))
         except (ValidationError, ValueError) as e:
-            raise WeatherError(f"unexpected response body: {body!r}") from e
+            logger.debug("unexpected weather response", body=body)
+            raise WeatherError("unexpected response body") from e
 
 
 class _WireText(BaseModel):

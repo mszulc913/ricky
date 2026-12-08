@@ -317,7 +317,7 @@ def test_a_plugin_reads_its_settings_from_its_section() -> None:
         ),
         pytest.param(
             {"weather": {"station_id": ""}},
-            r"plugins\.weather\.station_id: String should have at least 1 character",
+            r"plugins\.weather\.station_id: String should match pattern",
             id="empty-station",
         ),
     ],
