@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from typing import Self
 
 from opentelemetry import trace
@@ -136,7 +137,11 @@ class Conversation:
         self._jobs = asyncio.Queue[_Job]()
         self._queued_turns = 0
         self._worker: asyncio.Task[None] | None = None
-        self._silence = SilenceClock(config, on_notice=self.notify, on_limit=self._end_session)
+        self._silence = SilenceClock(
+            config,
+            on_notice=partial(self._notify, delivery=Delivery.NOW),
+            on_limit=self._go_to_sleep,
+        )
         self._responded = asyncio.Event()
         self._responded.set()
 
@@ -156,9 +161,7 @@ class Conversation:
         self._start_turn()
 
     def notify(self, text: str) -> None:
-        with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
-            self._inbox.add_notice(text, span.get_span_context(), delivery=Delivery.WAKE)
-        self._start_turn()
+        self._notify(text, delivery=Delivery.WAKE)
 
     def interrupt(self) -> None:
         # cancel() does nothing on a finished turn, so the worker still acts on its result.
@@ -168,7 +171,7 @@ class Conversation:
             self._become(ConversationState.LISTENING)
 
     def wake(self) -> None:
-        self._open_session()
+        self._wake_up()
         self._silence.restart()
 
     def keep_alive(self) -> None:
@@ -177,7 +180,7 @@ class Conversation:
 
     async def sleep(self) -> None:
         done = asyncio.get_running_loop().create_future()
-        self._end_session(done)
+        self._go_to_sleep(done)
         await done
 
     async def wait_until_responded(self) -> None:
@@ -190,6 +193,7 @@ class Conversation:
         await self.aclose()
 
     async def aclose(self) -> None:
+        self._inbox.clear()
         await self.sleep()
         if self._worker is not None:
             self._worker.cancel()
@@ -212,7 +216,12 @@ class Conversation:
             span.set_attribute(SPEAKER_BEST_SCORE, recognition.best_match.score)
         return recognition
 
-    def _open_session(self) -> None:
+    def _notify(self, text: str, *, delivery: Delivery) -> None:
+        with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
+            self._inbox.add_notice(text, span.get_span_context(), delivery=delivery)
+        self._start_turn()
+
+    def _wake_up(self) -> None:
         if self._state is not ConversationState.IDLE:
             return
         self._silence.restart()
@@ -220,7 +229,7 @@ class Conversation:
         self._become(ConversationState.LISTENING)
 
     def _start_turn(self) -> None:
-        self._open_session()
+        self._wake_up()
         self._become(ConversationState.RESPONDING)
         self._queued_turns += 1
         self._enqueue(_RunTurn())
@@ -236,11 +245,11 @@ class Conversation:
         else:
             self._silence.disarm()
 
-    def _end_session(self, done: asyncio.Future[None] | None = None) -> None:
+    def _go_to_sleep(self, done: asyncio.Future[None] | None = None) -> None:
         self.interrupt()
         if self._state is not ConversationState.IDLE:
             self._motion.sleep()
-            self._inbox.clear()
+            self._inbox.end_session()
             if self._speakers is not None:
                 self._speakers.end_session()
             self._become(ConversationState.IDLE)
@@ -261,6 +270,8 @@ class Conversation:
                         self._become(ConversationState.LISTENING)
                 case _CloseSession(done):
                     await self._close_session(done)
+                    if self._inbox.has_wake_notice and not self._queued_turns:
+                        self._start_turn()
 
     async def _supervise_turn(self) -> None:
         if self._state is not ConversationState.RESPONDING or not self._inbox.has_turn_trigger:
@@ -320,7 +331,7 @@ class Conversation:
             case Completed() if self._state is ConversationState.IDLE:
                 pass
             case Completed(TurnOutcome(ended_session=True)):
-                self._end_session()
+                self._go_to_sleep()
             case Completed(TurnOutcome(wait=RequestedWait() as wait)):
                 self._silence.hold(wait)
             case TimedOut(seconds):

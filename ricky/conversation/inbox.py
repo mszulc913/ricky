@@ -23,7 +23,16 @@ class UserInput:
 class Delivery(Enum):
     IN_SESSION = "in session"
     ANY_SESSION = "any session"
+    NOW = "now"
     WAKE = "wake"
+
+    @property
+    def starts_turn(self) -> bool:
+        return self in (Delivery.NOW, Delivery.WAKE)
+
+    @property
+    def outlives_session(self) -> bool:
+        return self in (Delivery.ANY_SESSION, Delivery.WAKE)
 
 
 @dataclass(frozen=True)
@@ -63,8 +72,12 @@ class Inbox:
     @property
     def has_turn_trigger(self) -> bool:
         return bool(self._user_inputs) or any(
-            notice.delivery is Delivery.WAKE for notice in self._notices
+            notice.delivery.starts_turn for notice in self._notices
         )
+
+    @property
+    def has_wake_notice(self) -> bool:
+        return any(notice.delivery is Delivery.WAKE for notice in self._notices)
 
     def add_user_input(
         self,
@@ -91,7 +104,7 @@ class Inbox:
             return None
         triggers = [
             *(user_input.text for user_input in user_inputs),
-            *(notice.text for notice in notices if notice.delivery is Delivery.WAKE),
+            *(notice.text for notice in notices if notice.delivery.starts_turn),
         ]
         session_name = "\n".join(triggers) or None
         return TakenInputs(
@@ -99,10 +112,12 @@ class Inbox:
             [_source(item) for item in (*notices, *user_inputs)],
         )
 
+    def end_session(self) -> None:
+        self._notices = [notice for notice in self._notices if notice.delivery.outlives_session]
+        self._user_inputs = []
+
     def clear(self) -> None:
-        self._notices = [
-            notice for notice in self._notices if notice.delivery is Delivery.ANY_SESSION
-        ]
+        self._notices = []
         self._user_inputs = []
 
 
