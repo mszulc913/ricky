@@ -1,9 +1,9 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from ricky.config import WakeConfig
+from ricky.config.sections import WakeConfig
 from ricky.failures import Failures
-from ricky.recordings import Recorder
+from ricky.voice.recordings import Recorder
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.wake.detector import WakeDetector

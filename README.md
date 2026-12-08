@@ -65,7 +65,7 @@ The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `-
 
 To personalize ricky, put a `RICKY.md` file next to `settings.json`. Write ricky's character, facts about your household, or how ricky must behave. ricky adds the file to the system prompt at the start of each conversation.
 
-Your file replaces the default persona in [`ricky/llm/RICKY.md`](ricky/llm/RICKY.md), so start from a copy of it. An empty file gives ricky no persona.
+Your file replaces the default persona in [`ricky/RICKY.md`](ricky/RICKY.md), so start from a copy of it. An empty file gives ricky no persona.
 
 ## Guides
 

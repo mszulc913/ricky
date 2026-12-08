@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 
 HERE = PurePosixPath(".")
 

@@ -16,7 +16,8 @@ from aiohttp import ClientResponse, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request, unused_port
 from structlog.testing import capture_logs
 
-from ricky.config import Config, ConfigStore, open_config_store
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.dashboard import app as dashboard_app
 from ricky.dashboard import logs as dashboard_logs
 from ricky.dashboard.app import _serve_redirects, create_app, run_dashboard
@@ -27,7 +28,6 @@ from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.llm.storage import JsonlSessionStore, MessageEntry
 from ricky.llm.types import Message, Text
 from ricky.paths import job_history_path, listening_socket_path, settings_path
-from ricky.recordings import RecordingStore
 from ricky.schedule import JobRun, RunKind, RunStatus
 from ricky.speakers import (
     SPEAKER_MODEL,
@@ -38,6 +38,7 @@ from ricky.speakers import (
     VoiceStore,
 )
 from ricky.speakers.store import Placement
+from ricky.voice.recordings import RecordingStore
 from tests.fakes import FakeClock, FakeShell, completed, speech_frame
 from tests.helpers import build_false_wake, build_recording, speakers_db_path
 
@@ -531,7 +532,7 @@ async def test_the_conversation_stream_sends_new_entries(
     app = create_app(store, machine)
     sessions = JsonlSessionStore(store.current.storage.root / "conversations")
     async with TestClient(TestServer(app)) as client:
-        feed = app[dashboard_app._TRANSCRIPTS]
+        feed = app[dashboard_app._SESSIONS]
         await feed.stop()
         response = await client.get("/api/conversations/stream", headers=signed_in())
         metadata = await sessions.create_session("Weather", trace_id="a" * 32)

@@ -3,13 +3,14 @@ import json
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import override
 
 import pytest
 from opentelemetry.trace import StatusCode
 
-from ricky.config import LlmConfig
+from ricky.config.sections import LlmConfig
 from ricky.fs import TempMount
 from ricky.llm.agent import Agent
 from ricky.llm.completion import (
@@ -34,6 +35,7 @@ from ricky.llm.types import (
     Usage,
     UsageEvent,
 )
+from ricky.tools.files import spill
 from ricky.tools.session import Move, Sleep, Wait
 from tests.fakes import FakeCompletion, FakeFailures
 from tests.helpers import (
@@ -136,16 +138,16 @@ def build(
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
     tools = tools or [Move(["nod"]), Sleep()]
+    temp = TempMount()
     context = AgentContext(
         sections=(),
         tools=tools,
-        temp=TempMount(),
+        temp=temp,
+        spill=partial(spill, temp),
         failures=FakeFailures(),
         storage=storage,
     )
-    agent = Agent(
-        completion, tools, llm_config(max_iterations=max_iterations, tool_timeout=tool_timeout)
-    )
+    agent = Agent(completion, llm_config(max_iterations=max_iterations, tool_timeout=tool_timeout))
     return Harness(agent, completion, context)
 
 
@@ -174,13 +176,6 @@ def tool_results(context: AgentContext) -> list[str]:
 
 async def collect(events: AsyncIterator[TurnEvent]) -> list[TurnEvent]:
     return [event async for event in events]
-
-
-def test_two_tools_with_one_name_are_refused() -> None:
-    tools = [Sleep(), Wait(), Sleep()]
-
-    with pytest.raises(ValueError, match="tool names are not unique: sleep"):
-        Agent(FakeCompletion([]), tools, llm_config())
 
 
 async def test_turn_streams_deltas_and_records_the_answer() -> None:
@@ -212,8 +207,8 @@ async def test_every_answer_is_stored_with_the_usage_it_cost(tmp_path: Path) -> 
 
     _events = await run_turn(harness)
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
 
     assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
@@ -235,8 +230,8 @@ async def test_an_answer_the_provider_never_priced_is_stored_without_usage(tmp_p
 
     _events = await run_turn(harness)
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
 
     assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
@@ -257,8 +252,8 @@ async def test_an_interrupted_answer_is_stored_with_its_model(tmp_path: Path) ->
     await events.aclose()
     await draft.finish()
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     assert [(entry.message, entry.usage) for entry in session.message_entries] == [
         (USER_MESSAGE, None),
         (
@@ -588,7 +583,7 @@ async def test_closing_the_turn_mid_tool_calls_answers_the_calls_already_made() 
 async def test_cancelling_a_turn_mid_stream_leaves_what_it_streamed_in_the_draft() -> None:
     completion = StallingCompletion([TextDelta(content="hi ")])
     context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
-    agent = Agent(completion, (), llm_config(max_iterations=1))
+    agent = Agent(completion, llm_config(max_iterations=1))
     draft = await begin_turn(context)
     task = asyncio.create_task(collect(agent.turn(draft)))
     await completion.stalled.wait()
@@ -678,6 +673,15 @@ async def test_cancelling_a_running_tool_still_answers_its_call() -> None:
     )
 
 
+async def test_requests_offer_the_tools_of_the_context() -> None:
+    tools = [Move(["nod"]), Wait()]
+    harness = build([[TextDelta(content="hi")]], tools=tools)
+
+    _events = await run_turn(harness)
+
+    assert [request.tools for request in harness.completion.requests] == [tuple(tools)]
+
+
 async def test_last_iteration_forbids_tool_calls_and_ends_the_turn() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
     harness = build([[tool_call], [tool_call]], max_iterations=2)
@@ -690,8 +694,10 @@ async def test_last_iteration_forbids_tool_calls_and_ends_the_turn() -> None:
 async def test_requests_carry_the_configured_reasoning_effort() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
     completion = FakeCompletion([[tool_call], [TextDelta(content="done")]])
-    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
-    agent = Agent(completion, [Move(["nod"])], llm_config(reasoning_effort="xhigh"))
+    context = AgentContext(
+        sections=(), tools=[Move(["nod"])], temp=TempMount(), failures=FakeFailures()
+    )
+    agent = Agent(completion, llm_config(reasoning_effort="xhigh"))
 
     _events = await collect(agent.turn(await begin_turn(context)))
 
@@ -705,7 +711,7 @@ async def test_a_changed_reasoning_effort_applies_to_the_next_turn() -> None:
     store = build_config_store(llm=LlmConfig(model="test/model"))
     completion = FakeCompletion([[TextDelta(content="hi")], [TextDelta(content="hi again")]])
     context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
-    agent = Agent(completion, (), store.llm)
+    agent = Agent(completion, store.llm)
     _events = await collect(agent.turn(await begin_turn(context)))
 
     store.apply({"llm.reasoning_effort": "high"})

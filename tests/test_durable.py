@@ -4,7 +4,7 @@ import pytest
 from pydantic import BaseModel, TypeAdapter
 from structlog.testing import capture_logs
 
-from ricky.files import append_durable, read_records, write_atomic
+from ricky.durable import append_durable, read_records, write_atomic
 from tests.helpers import read_only
 
 

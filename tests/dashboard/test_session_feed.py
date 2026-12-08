@@ -4,13 +4,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from ricky.config import Config
-from ricky.dashboard.transcripts import (
+from ricky.config.root import Config
+from ricky.dashboard.sessions import (
     EntriesEvent,
     SessionEvent,
-    TranscriptEvent,
-    TranscriptFeed,
-    TranscriptSubscription,
+    SessionFeed,
+    SessionFeedEvent,
+    SessionSubscription,
 )
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SessionMetadata, SummaryEntry
 from ricky.llm.types import Message, Text, Usage
@@ -60,12 +60,12 @@ def entry_json(entry: MessageEntry) -> dict[str, object]:
     }
 
 
-async def next_event(subscription: TranscriptSubscription) -> TranscriptEvent | None:
+async def next_event(subscription: SessionSubscription) -> SessionFeedEvent | None:
     async with asyncio.timeout(5):
         return await subscription.next()
 
 
-async def assert_no_event(subscription: TranscriptSubscription) -> None:
+async def assert_no_event(subscription: SessionSubscription) -> None:
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.05):
             await subscription.next()
@@ -79,7 +79,7 @@ async def test_the_first_poll_reports_a_stored_session() -> None:
         MessageEntry(message=ASSISTANT, usage=USAGE, timestamp=start + timedelta(seconds=3)),
     ]
     metadata, _ = await stored_session(config, entries)
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
 
     with feed.subscribe() as subscription:
         await feed.poll()
@@ -108,7 +108,7 @@ async def test_a_poll_without_changes_reports_nothing() -> None:
     config = Config()
     start = datetime.now(UTC)
     await stored_session(config, [MessageEntry(message=USER, timestamp=start)])
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
     await feed.poll()
 
     with feed.subscribe() as subscription:
@@ -124,7 +124,7 @@ async def test_system_messages_are_not_streamed() -> None:
         config,
         [MessageEntry(message=SYSTEM, timestamp=start), question],
     )
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
 
     with feed.subscribe() as subscription:
         await feed.poll()
@@ -153,7 +153,7 @@ async def test_an_appended_entry_is_reported_with_its_updated_row() -> None:
     config = Config()
     start = datetime.now(UTC)
     metadata, store = await stored_session(config, [MessageEntry(message=USER, timestamp=start)])
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
     await feed.poll()
     answer = MessageEntry(message=ASSISTANT, usage=USAGE, timestamp=start + timedelta(seconds=3))
 
@@ -185,7 +185,7 @@ async def test_a_partial_line_waits_for_its_newline() -> None:
     config = Config()
     start = datetime.now(UTC)
     metadata, store = await stored_session(config, [MessageEntry(message=USER, timestamp=start)])
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
     await feed.poll()
     path = store.session_path(metadata.id)
     before = path.stat().st_size
@@ -212,7 +212,7 @@ async def test_a_summary_updates_the_row_without_a_new_entry() -> None:
     config = Config()
     start = datetime.now(UTC)
     metadata, store = await stored_session(config, [MessageEntry(message=USER, timestamp=start)])
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
     await feed.poll()
 
     with feed.subscribe() as subscription:
@@ -238,7 +238,7 @@ async def test_a_summary_updates_the_row_without_a_new_entry() -> None:
 
 
 async def test_stopping_the_feed_ends_its_subscriptions() -> None:
-    feed = TranscriptFeed(lambda: Config().storage.root / "conversations")
+    feed = SessionFeed(lambda: Config().storage.root / "conversations")
 
     with feed.subscribe() as subscription:
         await feed.stop()
@@ -251,7 +251,7 @@ async def test_the_watcher_reports_changes_without_an_explicit_poll() -> None:
     config = Config()
     start = datetime.now(UTC)
     metadata, store = await stored_session(config, [MessageEntry(message=USER, timestamp=start)])
-    feed = TranscriptFeed(lambda: config.storage.root / "conversations")
+    feed = SessionFeed(lambda: config.storage.root / "conversations")
     await feed.start()
     answer = MessageEntry(message=ASSISTANT, timestamp=start)
 

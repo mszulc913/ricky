@@ -8,10 +8,12 @@ from typing import Literal, Self, Union, get_args, get_origin
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from ricky.config import Config, ConfigOption, ConfigStore, config_options
+from ricky.config.options import ConfigOption, config_options
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore
 from ricky.dashboard import queries
 from ricky.dashboard.usage import add_usage, empty_usage, usage_totals
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 from ricky.llm.storage import (
     CONVERSATIONS,
     JsonlSessionStore,
@@ -24,7 +26,6 @@ from ricky.llm.storage import (
 )
 from ricky.paths import job_history_path
 from ricky.plugins.memory import MEMORY, NotesFile
-from ricky.recordings import RECORDINGS, FalseWake, Recording, RecordingStore
 from ricky.schedule import (
     JOBS,
     Job,
@@ -34,10 +35,11 @@ from ricky.schedule import (
     SystemJob,
     job_runs,
     latest_run,
-    next_run,
+    next_fire,
 )
 from ricky.storage import Storage
 from ricky.system_jobs import system_jobs
+from ricky.voice.recordings import RECORDINGS, FalseWake, Recording, RecordingStore
 
 _MAX_RECORDINGS_LISTED = 200
 _MAX_RUNS_LISTED = 200
@@ -136,7 +138,7 @@ async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
 async def session_detail(config: Config, session_id: str) -> dict[str, object] | None:
     store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
     try:
-        session = await store.get_session(SessionID(UUID(session_id)))
+        session = await store.session(SessionID(UUID(session_id)))
     except (OSError, ValueError):
         return None
     message_entries = session.message_entries
@@ -292,16 +294,16 @@ def settings(config: Config) -> list[dict[str, object]]:
 
 
 def _job(job: Job, timezone: ZoneInfo) -> dict[str, object]:
-    next_fire = job.next_fire(timezone)
+    upcoming = job.next_fire(timezone)
     return {
         **job.model_dump(mode="json"),
-        "next_fire": None if next_fire is None else next_fire.astimezone(timezone).isoformat(),
+        "next_fire": None if upcoming is None else upcoming.astimezone(timezone).isoformat(),
     }
 
 
 def _system_job(job: SystemJob, runs: list[JobRun], timezone: ZoneInfo) -> dict[str, object]:
     last = latest_run(runs, RunKind.SYSTEM, job.name)
-    upcoming = next_run(job, last, timezone)
+    upcoming = next_fire(job, last, timezone)
     return {
         "name": job.name,
         "description": job.description,

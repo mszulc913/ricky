@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from html import escape
 
-from ricky.config import Config
+from ricky.config.root import Config
 
 LEVEL_FILTERS = (("all", "all"), ("warn", "warn+"), ("error", "errors"))
 _LEVEL_BUTTONS = "".join(

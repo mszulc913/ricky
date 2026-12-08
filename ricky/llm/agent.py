@@ -1,12 +1,11 @@
 import asyncio
 import json
-from collections import Counter
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 
-from ricky.config import LlmConfig
+from ricky.config.sections import LlmConfig
 from ricky.config_types import ConfigView
 from ricky.llm.completion import Completion, Reasoning, Request
 from ricky.llm.context import Draft
@@ -26,26 +25,15 @@ tracer = trace.get_tracer(__name__)
 
 
 class Agent:
-    def __init__(
-        self,
-        completion: Completion,
-        tools: Sequence[Tool],
-        config: ConfigView[LlmConfig],
-    ) -> None:
+    def __init__(self, completion: Completion, config: ConfigView[LlmConfig]) -> None:
         self._completion = completion
-        self._tools = tuple(tools)
-        counts = Counter(tool.name for tool in tools)
-        duplicates = sorted(name for name, count in counts.items() if count > 1)
-        if duplicates:
-            raise ValueError(f"tool names are not unique: {', '.join(duplicates)}")
-        self._tools_by_name = {tool.name: tool for tool in tools}
         self._config = config
 
     async def turn(self, draft: Draft) -> AsyncGenerator[TurnEvent]:
         for remaining in reversed(range(self._config.read().max_iterations)):
             request = Request(
                 draft.messages(),
-                tools=self._tools,
+                tools=draft.tools,
                 tool_choice="auto" if remaining else "none",
                 reasoning=Reasoning(effort=self._config.read().reasoning_effort),
             )
@@ -59,7 +47,6 @@ class Agent:
                 return
 
             effects: list[Effect] = []
-            # TODO: parallelize
             for tool_call in tool_calls:
                 result = await self._run_tool(tool_call, draft)
                 effects.extend(result.effects)
@@ -73,7 +60,7 @@ class Agent:
                 return
 
     async def _run_tool(self, tool_call: ToolCall, draft: Draft) -> ToolResult:
-        tool = self._tools_by_name.get(tool_call.name)
+        tool = draft.tool(tool_call.name)
         attributes = _tool_attributes(tool_call, tool)
         with tracer.start_as_current_span(
             f"{EXECUTE_TOOL} {tool_call.name}", attributes=attributes

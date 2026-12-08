@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import Field, TypeAdapter
 
-from ricky.files import append_durable, read_records
+from ricky.durable import append_durable, read_records
 from ricky.llm.storage.base import (
     EntryID,
     MessageEntry,
@@ -61,7 +61,7 @@ class JsonlSessionStore(SessionStore):
     def is_open(self, session_id: SessionID) -> bool:
         return session_id in self._open
 
-    async def list_sessions(self) -> list[SessionMetadata]:
+    async def sessions(self) -> list[SessionMetadata]:
         if not self.root.is_dir():
             return []
 
@@ -73,7 +73,7 @@ class JsonlSessionStore(SessionStore):
         ]
         return sorted(sessions, key=lambda metadata: metadata.timestamp)
 
-    async def get_session(self, session_id: SessionID) -> Session:
+    async def session(self, session_id: SessionID) -> Session:
         path = self.session_path(session_id)
         if not path.is_file():
             raise ValueError(f"unknown session '{session_id}'")
@@ -84,13 +84,13 @@ class JsonlSessionStore(SessionStore):
         self, limit: int | None = None, *, include_background: bool = True
     ) -> AsyncIterator[Session]:
         read = 0
-        for metadata in reversed(await self.list_sessions()):
+        for metadata in reversed(await self.sessions()):
             if read == limit:
                 return
             if metadata.background and not include_background:
                 continue
             try:
-                session = await self.get_session(metadata.id)
+                session = await self.session(metadata.id)
             except (OSError, ValueError) as e:
                 logger.warning("could not read session", session_id=str(metadata.id), error=str(e))
                 continue

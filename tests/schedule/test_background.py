@@ -9,12 +9,13 @@ from structlog.testing import capture_logs
 
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
+from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError, Request
 from ricky.llm.context import AgentContext, SessionListener
-from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.system_prompt import StaticSystemPromptSection
 from ricky.llm.types import Event, IncomingMessage, Message, Text, TextDelta, ToolCall
+from ricky.prompts import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
 from ricky.schedule import (
     BackgroundJobRunner,
     DueJob,
@@ -110,9 +111,8 @@ def build_runner(
         )
 
     return BackgroundJobRunner(
-        completion,
+        Agent(completion, llm_config()),
         new_context=new_context,
-        llm=llm_config(),
         timezone=TIMEZONE,
         inbox=inbox,
         tasks=tasks,

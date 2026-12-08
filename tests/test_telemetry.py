@@ -27,7 +27,7 @@ from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.trace import Status, StatusCode
 from structlog.testing import capture_logs
 
-from ricky.config import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
+from ricky.config.sections import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
 from ricky.paths import telemetry_path
 from ricky.span_store import Span, SpanLink, open_span_reader
 from ricky.telemetry import (
@@ -117,6 +117,39 @@ class BarrierProvider:
     def shutdown(self) -> None:
         self._barrier.wait()
         self.shut_down = True
+
+
+async def export_one_of_each(config: TelemetryConfig) -> list[TelemetrySignal]:
+    exported: list[TelemetrySignal] = []
+
+    tracer = tracer_of(config)
+    if tracer is not None:
+        tracer.get_tracer(__name__).start_span("one").end()
+        await asyncio.to_thread(tracer.force_flush)
+        await asyncio.to_thread(tracer.shutdown)
+        exported.append("traces")
+
+    meter = meter_of(config)
+    if meter is not None:
+        meter.get_meter(__name__).create_counter("one").add(1)
+        await asyncio.to_thread(meter.force_flush)
+        await asyncio.to_thread(meter.shutdown)
+        exported.append("metrics")
+
+    logs = logger_of(config)
+    if logs is not None:
+        handler = otel_log_handler(logs)
+        root = logging.getLogger()
+        root.addHandler(handler)
+        try:
+            logging.getLogger(__name__).warning("one")
+        finally:
+            root.removeHandler(handler)
+        await asyncio.to_thread(logs.force_flush)
+        await asyncio.to_thread(logs.shutdown)
+        exported.append("logs")
+
+    return exported
 
 
 def test_providers_shut_down_in_parallel() -> None:
@@ -309,45 +342,12 @@ async def test_only_the_configured_signals_build_a_provider(
         local_storage=False, exporters=(endpoint_config(server, signals=signals),)
     )
 
-    built = await _export_one_of_each(config)
+    built = await export_one_of_each(config)
 
     assert set(built) == set(signals)
     assert sorted({exchange.path for exchange in received}) == sorted(
         f"/v1/{signal}" for signal in signals
     )
-
-
-async def _export_one_of_each(config: TelemetryConfig) -> list[TelemetrySignal]:
-    exported: list[TelemetrySignal] = []
-
-    tracer = tracer_of(config)
-    if tracer is not None:
-        tracer.get_tracer(__name__).start_span("one").end()
-        await asyncio.to_thread(tracer.force_flush)
-        await asyncio.to_thread(tracer.shutdown)
-        exported.append("traces")
-
-    meter = meter_of(config)
-    if meter is not None:
-        meter.get_meter(__name__).create_counter("one").add(1)
-        await asyncio.to_thread(meter.force_flush)
-        await asyncio.to_thread(meter.shutdown)
-        exported.append("metrics")
-
-    logs = logger_of(config)
-    if logs is not None:
-        handler = otel_log_handler(logs)
-        root = logging.getLogger()
-        root.addHandler(handler)
-        try:
-            logging.getLogger(__name__).warning("one")
-        finally:
-            root.removeHandler(handler)
-        await asyncio.to_thread(logs.force_flush)
-        await asyncio.to_thread(logs.shutdown)
-        exported.append("logs")
-
-    return exported
 
 
 async def test_the_aiohttp_client_is_instrumented_only_while_tracing(

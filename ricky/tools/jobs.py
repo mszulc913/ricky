@@ -2,7 +2,7 @@ from datetime import datetime
 
 from pydantic import Field
 
-from ricky.files import READ_ERRORS
+from ricky.durable import READ_ERRORS
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.schedule.jobs import JobKind, JobRefusedError, Jobs
 

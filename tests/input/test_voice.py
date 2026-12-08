@@ -11,12 +11,12 @@ import pytest
 from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 from structlog.testing import capture_logs
 
-from ricky.config import RecordingsConfig, SttConfig
+from ricky.config.sections import RecordingsConfig, SttConfig
 from ricky.conversation import ConversationState
 from ricky.failures import TranscriptionFailed
 from ricky.input import VoiceInput
-from ricky.recordings import Recorder, Recording, RecordingStore
 from ricky.robot import SAMPLE_RATE, AudioFrame, Doa
+from ricky.voice.recordings import Recorder, Recording, RecordingStore
 from ricky.voice.stt import TranscriptionError
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.vad import CHUNK_SAMPLES

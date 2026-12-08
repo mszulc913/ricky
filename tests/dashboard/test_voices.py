@@ -4,7 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.config import Config, StorageConfig
+from ricky.config.root import Config
+from ricky.config.sections import StorageConfig
 from ricky.dashboard import voices
 from ricky.dashboard.errors import DashboardError
 from ricky.speakers import (

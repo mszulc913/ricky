@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel
 
 from ricky.config_types import ConfigView
-from ricky.files import write_atomic
+from ricky.durable import write_atomic
 from ricky.sdk import EditRefusedError
 
 _MAX_LENGTH = 500

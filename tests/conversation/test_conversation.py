@@ -13,7 +13,8 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, SpanContext, SpanKind, StatusCode
 from structlog.testing import capture_logs
 
-from ricky.config import ConfigStore, ConversationConfig
+from ricky.config.sections import ConversationConfig
+from ricky.config.store import ConfigStore
 from ricky.conversation import Conversation, ConversationState
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import Renderer, TurnOutput
@@ -28,7 +29,6 @@ from ricky.fs import TempMount
 from ricky.llm.agent import Agent
 from ricky.llm.completion import CompletionError
 from ricky.llm.context import AgentContext, ClosedSession, Draft
-from ricky.llm.prompt import silence_limit, silence_tick, wait_over
 from ricky.llm.storage import JsonlSessionStore, SessionEntry, SessionID
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import (
@@ -40,6 +40,7 @@ from ricky.llm.types import (
     TextDelta,
     TurnEvent,
 )
+from ricky.prompts import silence_limit, silence_tick, wait_over
 from ricky.robot import Activity
 from ricky.speakers import Speakers
 from tests.fakes import FakeCompletion, FakeFailures, FakeMotionDevice
@@ -545,7 +546,7 @@ async def test_a_sleep_during_the_prompt_build_drops_the_inputs_and_stores_nothi
     assert harness.agent.texts == []
     assert harness.conversation.state is ConversationState.IDLE
     assert harness.inbox.take() is None
-    assert await store.list_sessions() == []
+    assert await store.sessions() == []
 
     await harness.conversation.aclose()
 
@@ -945,7 +946,7 @@ async def test_closing_mid_turn_saves_the_turn_before_the_session_closes(
     renderer = StallingRenderer(delivered=len("Let me ch"))
     summarizer = RecordingSummarizer()
     conversation = Conversation(
-        Agent(completion, (), llm_config(max_iterations=1)),
+        Agent(completion, llm_config(max_iterations=1)),
         context,
         renderer,
         FakeMotionDevice(),
@@ -960,8 +961,8 @@ async def test_closing_mid_turn_saves_the_turn_before_the_session_closes(
 
     await close(conversation)
 
-    [metadata] = await store.list_sessions()
-    session = await store.get_session(metadata.id)
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
     turn = (
         user_message("will it rain?"),
         Message(role="assistant", content=[Text(content="Let me")]),
@@ -1014,7 +1015,7 @@ async def test_a_session_ended_by_the_agent_is_summarized(tmp_path: Path) -> Non
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
     await until(lambda: len(harness.summarizer.sessions) == 1)
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert harness.summarizer.sessions == [
         ClosedSession(metadata.id, (user_message("go to sleep"),))
     ]
@@ -1030,7 +1031,7 @@ async def test_a_session_closed_by_silence_is_summarized(tmp_path: Path) -> None
     await until(lambda: harness.conversation.state is ConversationState.IDLE)
     await until(lambda: len(harness.summarizer.sessions) == 1)
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert harness.summarizer.sessions == [
         ClosedSession(metadata.id, (RECORDED_INPUT, user_message(notice(silence_limit(0)))))
     ]
@@ -1069,7 +1070,7 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
     completion = FakeCompletion([[TextDelta(content="Let me check"), TextDelta(content=".")]])
     summarizer = RecordingSummarizer()
     conversation = Conversation(
-        Agent(completion, (), llm_config(max_iterations=1)),
+        Agent(completion, llm_config(max_iterations=1)),
         context,
         StallingRenderer(delivered=len("Let me ch")),
         FakeMotionDevice(),
@@ -1091,7 +1092,7 @@ async def test_a_turn_cut_off_at_its_limit_is_summarized_with_what_it_said(
     await conversation.sleep()
     await until(lambda: len(summarizer.sessions) == 1)
 
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert summarizer.sessions == [
         ClosedSession(
             metadata.id,
@@ -1133,7 +1134,7 @@ async def test_an_interrupted_turn_keeps_what_the_user_heard(
     )
     renderer = StallingRenderer(delivered=delivered)
     conversation = Conversation(
-        Agent(completion, (), llm_config(max_iterations=1)),
+        Agent(completion, llm_config(max_iterations=1)),
         context,
         renderer,
         FakeMotionDevice(),
@@ -1164,7 +1165,7 @@ async def test_an_interrupted_answer_still_being_spoken_keeps_what_the_user_hear
     completion = FakeCompletion([[TextDelta(content="Sounds good")], [TextDelta(content="Ok")]])
     renderer = DrainedRenderer(delivered=len("Sounds"))
     conversation = Conversation(
-        Agent(completion, (), llm_config()),
+        Agent(completion, llm_config()),
         context,
         renderer,
         FakeMotionDevice(),
@@ -1522,7 +1523,7 @@ async def test_an_interrupted_turn_ends_its_chat_span_inside_the_turn(
 ) -> None:
     context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     completion = FakeCompletion([[TextDelta(content="hi"), TextDelta(content="bye")]])
-    agent = Agent(completion, (), llm_config(max_iterations=1))
+    agent = Agent(completion, llm_config(max_iterations=1))
     renderer = StallingRenderer(delivered=len("hi"))
     conversation = Conversation(
         agent,
@@ -1563,7 +1564,7 @@ async def test_a_turn_reports_the_session(otel: RecordedTelemetry, tmp_path: Pat
     await harness.conversation.wait_until_responded()
 
     [turn] = spans_named(otel, "turn")
-    [metadata] = await store.list_sessions()
+    [metadata] = await store.sessions()
     assert turn.attributes == {
         "ricky.turn.request": "hello there",
         "ricky.turn.ended_session": False,

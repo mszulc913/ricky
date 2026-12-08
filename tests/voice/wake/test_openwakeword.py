@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import soundfile
 
-from ricky.config import SttConfig
+from ricky.config.sections import SttConfig
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance

@@ -10,6 +10,7 @@ from getpass import getpass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ricky.app import RickyApp
 from ricky.backup import (
     LATEST,
     PARTIAL_BACKUP_EXIT_CODE,
@@ -20,20 +21,16 @@ from ricky.backup import (
     parse_identities,
     read_identity_file,
 )
-from ricky.config import (
-    ConfigError,
-    ConfigStore,
-    default_config_dump,
-    format_settings,
-    open_config_store,
-)
+from ricky.config.cli import format_settings
+from ricky.config.dump import default_config_dump
+from ricky.config.errors import ConfigError
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.dashboard.app import run_dashboard
 from ricky.dashboard.auth import ensure_token, rotate_token
 from ricky.dashboard.errors import DashboardError
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
-from ricky.reachy import RickyApp
 from ricky.remote import RemoteError, ShellHost
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
@@ -148,7 +145,7 @@ def _deploy(args: argparse.Namespace, directory: Path) -> None:
     urls = deploy(
         host,
         config=store.current if store else None,
-        overridden=store.overridden if store else frozenset(),
+        pinned_detected=store.pinned_detected if store else frozenset(),
         confirm=_confirm_overrides if store else None,
         project_root=args.project_root,
         back_up=not args.skip_backup,

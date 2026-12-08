@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 
-from ricky.config import Config, ConfigError
+from ricky.config.errors import ConfigError
+from ricky.config.root import Config
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.paths import settings_path
 from ricky.remote import RemoteError
@@ -333,7 +334,7 @@ def test_deploy_offers_the_persona_file_as_its_own_setting(
     deploy(
         host,
         config=deployable_config(persona={"path": persona_file}),
-        overridden=frozenset({"persona.path"}),
+        pinned_detected=frozenset({"persona.path"}),
         confirm=confirm,
         project_root=project_root,
     )
@@ -450,7 +451,7 @@ def test_deploy_ships_the_persona_without_the_local_path(
     deploy(
         host,
         config=deployable_config(persona={"path": persona_file}),
-        overridden=frozenset({"persona.path"}),
+        pinned_detected=frozenset({"persona.path"}),
         project_root=project_root,
     )
 
@@ -740,7 +741,7 @@ def test_deploy_ships_the_rclone_config_without_the_local_path(
     deploy(
         host,
         config=deployable_config(backup={"rclone_config": rclone_config}),
-        overridden=frozenset({"backup.rclone_config"}),
+        pinned_detected=frozenset({"backup.rclone_config"}),
         confirm=confirm,
         project_root=project_root,
     )

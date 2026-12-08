@@ -15,11 +15,12 @@ from ricky.backup.archive import (
     write_backup,
 )
 from ricky.backup.rclone import Rclone
-from ricky.config import Config, ConfigStore
+from ricky.config.root import Config
+from ricky.config.store import ConfigStore
 from ricky.logging import get_logger
-from ricky.recordings import RECORDINGS
 from ricky.speakers import SPEAKERS_DB, copy_profiles
 from ricky.storage import Storage
+from ricky.voice.recordings import RECORDINGS
 
 logger = get_logger()
 

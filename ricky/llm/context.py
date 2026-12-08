@@ -1,5 +1,6 @@
 import re
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
@@ -19,7 +20,6 @@ from ricky.llm.system_prompt import SystemPromptSection
 from ricky.llm.tool import Tool
 from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
 from ricky.logging import get_logger
-from ricky.tools.files import spill
 from ricky.tracing import current_trace_id
 
 logger = get_logger()
@@ -48,16 +48,22 @@ class AgentContext:
         tools: Sequence[Tool] = (),
         *,
         temp: TempMount,
+        spill: Callable[[str, str], str] = lambda _name, text: text,
         failures: Failures,
         listeners: Sequence[SessionListener] = (),
         storage: SessionStore | None = None,
         background: bool = False,
     ) -> None:
+        counts = Counter(tool.name for tool in tools)
+        duplicates = sorted(name for name, count in counts.items() if count > 1)
+        if duplicates:
+            raise ValueError(f"tool names are not unique: {', '.join(duplicates)}")
         self._sections = tuple(sections)
         self._tools = tuple(tools)
         self._store = storage
         self._background = background
         self._temp = temp
+        self._spill = spill
         self._failures = failures
         self._listeners = tuple(listeners)
         self._session: _Session | None = None
@@ -91,7 +97,7 @@ class AgentContext:
         for text in incoming.user_messages:
             for listener in self._listeners:
                 listener.user_message(text)
-        return Draft(self._session, incoming, self._temp)
+        return Draft(self._session, incoming, self._tools, self._spill)
 
     async def close_session(self) -> ClosedSession | None:
         session, self._session = self._session, None
@@ -105,9 +111,17 @@ class AgentContext:
 
 
 class Draft:
-    def __init__(self, session: "_Session", incoming: IncomingMessage, temp: TempMount) -> None:
+    def __init__(
+        self,
+        session: "_Session",
+        incoming: IncomingMessage,
+        tools: Sequence[Tool],
+        spill: Callable[[str, str], str],
+    ) -> None:
         self._session = session
-        self._temp = temp
+        self._tools = tuple(tools)
+        self._tools_by_name = {tool.name: tool for tool in tools}
+        self._spill = spill
         self._history = session.messages()
         self._session_name = (
             incoming.message.text if incoming.session_name is None else incoming.session_name
@@ -116,6 +130,13 @@ class Draft:
         self._steps: list[_Reply | MessageEntry] = []
         self._delivered: int | None = None
 
+    @property
+    def tools(self) -> tuple[Tool, ...]:
+        return self._tools
+
+    def tool(self, name: str) -> Tool | None:
+        return self._tools_by_name.get(name)
+
     def messages(self) -> Sequence[Message]:
         return (*self._history, self._inputs.message, *(step.message for step in self._steps))
 
@@ -123,7 +144,7 @@ class Draft:
         self._steps.append(_Reply(stream))
 
     def add_tool_result(self, call: ToolCall, result: str) -> str:
-        shown = spill(self._temp, call.name, result)
+        shown = self._spill(call.name, result)
         self._steps.append(
             MessageEntry(message=_tool_message(call, shown), trace_id=current_trace_id())
         )

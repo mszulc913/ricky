@@ -3,9 +3,11 @@ import sys
 from collections.abc import AsyncIterable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Protocol
 
-from ricky.config import ConfigStore, TtsConfig
+from ricky.config.sections import TtsConfig
+from ricky.config.store import ConfigStore
 from ricky.config_types import ConfigView
 from ricky.conversation import Conversation
 from ricky.conversation.inbox import Inbox
@@ -21,16 +23,8 @@ from ricky.input import TextInput, VoiceInput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
 from ricky.llm.context import AgentContext
-from ricky.llm.conversations import ConversationsMount
 from ricky.llm.history import SessionHistory
-from ricky.llm.prompt import (
-    CONVERSATION_PROMPT,
-    SYSTEM_PROMPT,
-    EmotionTagsSection,
-    LanguageSection,
-    PersonaSection,
-    StartTimeSection,
-)
+from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.system_prompt import StaticSystemPromptSection, SystemPromptSection
@@ -38,6 +32,14 @@ from ricky.llm.tool import Tool
 from ricky.log_reader import LogsMount
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
+from ricky.prompts import (
+    CONVERSATION_PROMPT,
+    SYSTEM_PROMPT,
+    EmotionTagsSection,
+    LanguageSection,
+    PersonaSection,
+    StartTimeSection,
+)
 from ricky.robot import AudioDevice, MotionDevice
 from ricky.schedule import (
     JOBS,
@@ -53,7 +55,7 @@ from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.tools.clock import CurrentTime
-from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile
+from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from ricky.tools.jobs import CancelJob, ScheduleJob
 from ricky.tools.session import Sleep, Wait
 from ricky.tools.settings import Settings
@@ -76,18 +78,18 @@ class VoiceIO:
     speaker_encoder: SpeakerEncoder | None
 
 
-class Service(Protocol):
+class Runnable(Protocol):
     async def run(self) -> None: ...
 
 
 class Assistant:
-    def __init__(self, conversation: Conversation, services: Sequence[Service]) -> None:
+    def __init__(self, conversation: Conversation, runnables: Sequence[Runnable]) -> None:
         self._conversation = conversation
-        self._services = services
+        self._runnables = runnables
 
     async def run(self) -> None:
         async with self._conversation:
-            running = [asyncio.create_task(service.run()) for service in self._services]
+            running = [asyncio.create_task(runnable.run()) for runnable in self._runnables]
             try:
                 done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -130,7 +132,7 @@ def build_assistant(
             lambda: history.text(config_store.timezone.read()),
             "The jobs that ran, newest first.",
         ),
-        "/conversations": ConversationsMount(store, config_store.timezone),
+        "/conversations": SessionsMount(store, config_store.timezone),
         "/logs": LogsMount(),
     }
     system_scheduler = SystemScheduler(
@@ -193,6 +195,7 @@ def build_assistant(
             sections,
             tools,
             temp=temp,
+            spill=partial(spill, temp),
             failures=failures,
             listeners=loaded_plugins,
             storage=store,
@@ -209,7 +212,7 @@ def build_assistant(
         [*([RecognizeSpeaker(speakers)] if speakers is not None else []), Sleep(), Wait()],
         background=False,
     )
-    agent = Agent(completion, context.tools, config_store.llm)
+    agent = Agent(completion, config_store.llm)
     summarizer = SessionSummarizer(completion, store, tasks, tools=context.tools)
     summarizer.schedule_sweep()
     conversation = Conversation(
@@ -225,9 +228,8 @@ def build_assistant(
     )
 
     background = BackgroundJobRunner(
-        completion,
+        agent,
         new_context=lambda: agent_context([], background=True),
-        llm=config_store.llm,
         timezone=config_store.timezone,
         inbox=inbox,
         tasks=tasks,
@@ -263,8 +265,8 @@ def _build_inputs(
     lines: AsyncIterable[str] | None,
     config_store: ConfigStore,
     failures: Failures,
-) -> Sequence[Service]:
-    inputs: list[Service] = []
+) -> Sequence[Runnable]:
+    inputs: list[Runnable] = []
     if voice_io is not None:
         inputs.append(
             VoiceInput(

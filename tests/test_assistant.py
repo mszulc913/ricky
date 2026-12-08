@@ -16,31 +16,15 @@ from structlog.testing import capture_logs
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.backup import BackupJob
-from ricky.config import (
-    AlertsConfig,
-    BackupConfig,
-    Config,
-    ConfigError,
-    ConfigStore,
-    SttConfig,
-    TtsConfig,
-    open_config_store,
-)
+from ricky.config.errors import ConfigError
+from ricky.config.root import Config
+from ricky.config.sections import AlertsConfig, BackupConfig, SttConfig, TtsConfig
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
 from ricky.llm.completion import Request
-from ricky.llm.conversations import ConversationsMount
-from ricky.llm.prompt import (
-    BACKGROUND_JOB_RULES,
-    CONVERSATION_PROMPT,
-    DEFAULT_PERSONA,
-    HISTORY_PREAMBLE,
-    REMINDER_RULES,
-    STRUCTURED_SUMMARY_PROMPT,
-    SUMMARY_PROMPT,
-    SYSTEM_PROMPT,
-    EmotionTagsSection,
-)
+from ricky.llm.prompt import HISTORY_PREAMBLE, STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
+from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.log_reader import LogsMount
@@ -52,6 +36,14 @@ from ricky.plugins.memory.notes import Note, Notes, NotesFile
 from ricky.plugins.memory.topics import Topics, TopicsMount
 from ricky.plugins.web.fetch import Page
 from ricky.plugins.web.search import SearchResult
+from ricky.prompts import (
+    BACKGROUND_JOB_RULES,
+    CONVERSATION_PROMPT,
+    DEFAULT_PERSONA,
+    REMINDER_RULES,
+    SYSTEM_PROMPT,
+    EmotionTagsSection,
+)
 from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
@@ -95,7 +87,7 @@ NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 FILES_SECTION = (
     "<files>\n"
     "/jobs/history.md: The jobs that ran, newest first.\n"
-    f"/conversations: {ConversationsMount.description}\n"
+    f"/conversations: {SessionsMount.description}\n"
     f"/logs: {LogsMount.description} A search of / leaves it out: give a path in /logs.\n"
     f"/memory/pinned.md: {PinnedMemoryMount.description}\n"
     f"/memory/topics: {TopicsMount.description}\n"
@@ -541,7 +533,7 @@ async def test_a_disabled_memory_leaves_its_guide_sections_files_and_tools_out()
     files = (
         "<files>\n"
         "/jobs/history.md: The jobs that ran, newest first.\n"
-        f"/conversations: {ConversationsMount.description}\n"
+        f"/conversations: {SessionsMount.description}\n"
         f"/logs: {LogsMount.description} A search of / leaves it out: give a path in /logs.\n"
         "</files>"
     )
@@ -1159,8 +1151,8 @@ async def test_a_finished_conversation_is_summarized_into_its_session() -> None:
         await run(harness.assistant)
 
     store = JsonlSessionStore(Config().storage.root / "conversations")
-    [metadata] = await store.list_sessions()
-    summary = (await store.get_session(metadata.id)).entries[-1]
+    [metadata] = await store.sessions()
+    summary = (await store.session(metadata.id)).entries[-1]
     agent_request, summary_request = harness.completion.requests
     assert summary == SummaryEntry(
         title="Saying goodbye",
@@ -1190,7 +1182,7 @@ async def test_a_session_left_without_a_summary_is_summarized_at_startup() -> No
     async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
         harness = build_typed([[TextDelta(content=reply)]], lines=[], tasks=tasks)
 
-    summary = (await store.get_session(metadata.id)).summary
+    summary = (await store.session(metadata.id)).summary
     assert summary is not None
     assert summary == SummaryEntry(
         title="Rain", points=("It will rain.",), id=summary.id, timestamp=summary.timestamp

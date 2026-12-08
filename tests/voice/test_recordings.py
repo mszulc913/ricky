@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import soundfile
 
-from ricky.recordings import FalseWake, Recording, RecordingStore
+from ricky.voice.recordings import FalseWake, Recording, RecordingStore
 from tests.fakes import silence_frame, speech_frame
 from tests.helpers import RECORDING_STARTED_AT, build_false_wake, build_recording
 

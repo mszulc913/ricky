@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
+from ricky import cron
 from ricky.config_types import ConfigView
-from ricky.cron import next_fire
 from ricky.failures import Failures, SystemJobFailed
 from ricky.logging import get_logger
 from ricky.schedule.history import JobHistory, JobRun, RunKind, latest_run
@@ -29,8 +29,8 @@ class SystemJob(Protocol):
     async def run(self) -> None: ...
 
 
-def next_run(job: SystemJob, last: JobRun | None, timezone: ZoneInfo) -> datetime | None:
-    return None if last is None else next_fire(job.schedule, last.started, timezone)
+def next_fire(job: SystemJob, last: JobRun | None, timezone: ZoneInfo) -> datetime | None:
+    return None if last is None else cron.next_fire(job.schedule, last.started, timezone)
 
 
 class SystemScheduler:
@@ -57,10 +57,10 @@ class SystemScheduler:
 
     async def tick(self) -> float:
         for job in self._jobs:
-            fire = self._next_run(job)
+            fire = self._next_fire(job)
             if fire is None or fire <= self._now():
                 await self._run_job(job)
-        fires = [self._next_run(job) for job in self._jobs]
+        fires = [self._next_fire(job) for job in self._jobs]
         upcoming = [fire for fire in fires if fire is not None]
         if not upcoming:
             return _MAX_SLEEP_SECONDS
@@ -89,8 +89,8 @@ class SystemScheduler:
         else:
             logger.info("system job finished", job=job.name)
 
-    def _next_run(self, job: SystemJob) -> datetime | None:
-        return next_run(job, self._last_run(job), self._timezone.read())
+    def _next_fire(self, job: SystemJob) -> datetime | None:
+        return next_fire(job, self._last_run(job), self._timezone.read())
 
     def _last_run(self, job: SystemJob) -> JobRun | None:
         return latest_run(self._history.runs(), RunKind.SYSTEM, job.name)
@@ -99,7 +99,7 @@ class SystemScheduler:
 def _entry(job: SystemJob, last: JobRun | None, timezone: ZoneInfo) -> str:
     if last is None:
         return f'[{job.name}] cron "{job.schedule}", runs now: {job.description}'
-    upcoming = next_fire(job.schedule, last.started, timezone)
+    upcoming = cron.next_fire(job.schedule, last.started, timezone)
     return (
         f'[{job.name}] cron "{job.schedule}", next {upcoming:{MINUTE_FORMAT}}, '
         f"last {last.started.astimezone(timezone):{MINUTE_FORMAT}} {last.status}: "

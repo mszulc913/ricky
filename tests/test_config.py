@@ -7,14 +7,15 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from ricky.config import (
+from ricky.config.cli import format_settings
+from ricky.config.dump import config_dump, pinned_detected_paths
+from ricky.config.errors import ConfigError
+from ricky.config.options import ConfigOption, check_config, config_options, walk
+from ricky.config.root import Config
+from ricky.config.sections import (
     LANGUAGE_NAMES,
     ApiConfig,
     BackupConfig,
-    Config,
-    ConfigError,
-    ConfigOption,
-    ConfigStore,
     Language,
     LlmConfig,
     OpenRouterTtsConfig,
@@ -25,14 +26,8 @@ from ricky.config import (
     TelemetryExporterConfig,
     TtsConfig,
     WakeConfig,
-    check_config,
-    config_dump,
-    config_options,
-    format_settings,
-    open_config_store,
-    overridden_paths,
-    walk,
 )
+from ricky.config.store import ConfigStore, open_config_store
 from ricky.config_types import EnvVar, ModelVisible, Required, Secret
 from ricky.paths import settings_path
 from ricky.plugins import web
@@ -981,7 +976,7 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
 ) -> None:
     monkeypatch.setenv("TZ", "Asia/Tokyo")
 
-    settings = config_dump(Config(), overridden=frozenset({"timezone"}))
+    settings = config_dump(Config(), pinned_detected=frozenset({"timezone"}))
 
     assert settings == {"timezone": "Asia/Tokyo"}
 
@@ -997,10 +992,10 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
         ({"storage": "not-a-section"}, frozenset()),
     ],
 )
-def test_overridden_paths_reports_the_detected_settings_written_in_a_settings_file(
+def test_pinned_detected_paths_reports_the_detected_settings_written_in_a_settings_file(
     document: dict[str, object], expected: frozenset[str]
 ) -> None:
-    assert overridden_paths(document) == expected
+    assert pinned_detected_paths(document) == expected
 
 
 def test_telemetry_header_keys_are_normalized_to_lowercase() -> None:

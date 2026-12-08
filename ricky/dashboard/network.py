@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from typing import NamedTuple
 
-from ricky.config import DashboardConfig
+from ricky.config.sections import DashboardConfig
 
 _ANY_ADDRESS = ("0.0.0.0", "::")
 
