@@ -10,6 +10,7 @@ from ricky.http import api_base, is_retryable_status
 from ricky.logging import get_logger
 from ricky.robot import AudioFrame
 from ricky.voice.stt import (
+    TRANSCRIPTION_DEADLINE,
     RetryableTranscriptionError,
     SpeechToTextProvider,
     TranscriptionError,
@@ -34,9 +35,14 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
         read_timeout: float = 60.0,
         max_retries: int = 2,
         backoff: float = 1.0,
+        deadline: float = TRANSCRIPTION_DEADLINE,
     ) -> None:
         super().__init__(
-            model=model, provider="openrouter", max_retries=max_retries, backoff=backoff
+            model=model,
+            provider="openrouter",
+            max_retries=max_retries,
+            backoff=backoff,
+            deadline=deadline,
         )
         self._language = language
         self._zero_data_retention = zero_data_retention
@@ -44,7 +50,7 @@ class OpenRouterSpeechToText(SpeechToTextProvider):
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
             timeout=aiohttp.ClientTimeout(
-                total=None,  # no overall deadline; sock_read bounds silence, not duration
+                total=None,  # SpeechToTextProvider owns the overall deadline
                 connect=connect_timeout,
                 sock_connect=connect_timeout,
                 sock_read=read_timeout,
