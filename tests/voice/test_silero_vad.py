@@ -3,6 +3,7 @@ import pytest
 
 from ricky.robot import PCM, AudioFrame
 from ricky.voice.vad import CHUNK_SAMPLES, SileroVAD
+from tests.helpers import SILERO_MODEL
 
 SAMPLE_RATE = 16000
 
@@ -38,7 +39,7 @@ def silence(chunk_count: int = 1) -> PCM:
 
 
 async def test_silence_is_not_speech() -> None:
-    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
+    vad = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.35)
 
     detections = [(await vad.detect(audio_frame(silence()))).is_speech for _ in range(10)]
 
@@ -46,7 +47,7 @@ async def test_silence_is_not_speech() -> None:
 
 
 async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
-    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
+    vad = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.35)
     pcm = np.concatenate([silence(4), speech_like(duration_s=0.2)[: CHUNK_SAMPLES * 4]])
 
     detected = (await vad.detect(audio_frame(pcm))).is_speech
@@ -55,7 +56,7 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
 
 
 async def test_the_activity_carries_the_probability_behind_the_decision() -> None:
-    vad = SileroVAD(threshold=0.4, release_threshold=0.4)
+    vad = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.4)
 
     activities = [await vad.detect(audio_frame(chunk)) for chunk in chunks(speech_like())]
 
@@ -66,7 +67,7 @@ async def test_the_activity_carries_the_probability_behind_the_decision() -> Non
 
 
 async def test_speech_ends_only_below_the_release_threshold() -> None:
-    vad = SileroVAD(threshold=0.0, release_threshold=1.1)
+    vad = SileroVAD(SILERO_MODEL, threshold=0.0, release_threshold=1.1)
 
     detections = [
         (await vad.detect(audio_frame(chunk))).is_speech for chunk in chunks(speech_like())[:4]
@@ -85,7 +86,7 @@ async def test_speech_ends_only_below_the_release_threshold() -> None:
     ],
 )
 async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_count: int) -> None:
-    vad = SileroVAD(threshold=0.4, release_threshold=0.35)
+    vad = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.35)
     pcm = np.zeros(sample_count, dtype=np.float32)
 
     with pytest.raises(ValueError, match=str(CHUNK_SAMPLES)):
@@ -94,8 +95,8 @@ async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_cou
 
 async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
     frames = [audio_frame(chunk) for chunk in chunks(speech_like())]
-    fresh = SileroVAD(threshold=0.4, release_threshold=0.35)
-    used = SileroVAD(threshold=0.4, release_threshold=0.35)
+    fresh = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.35)
+    used = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.35)
     expected = [(await fresh.detect(frame)).is_speech for frame in frames]
     for frame in frames:
         await used.detect(frame)
