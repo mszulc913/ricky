@@ -201,7 +201,7 @@ class ReachyMotionDevice(MotionDevice):
             set_status_on_exception=False,
         ) as span:
             try:
-                self._connection.call(lambda: self._handle_command(command))
+                self._handle_command(command)
             except Exception as error:
                 fail_span(span, error)
                 logger.exception("motion command failed", command=command)
@@ -212,16 +212,16 @@ class ReachyMotionDevice(MotionDevice):
             case _Wake():
                 logger.info("waking up")
                 self._awake = True
-                self._mini.wake_up()
-                self._mini.enable_wobbling()
+                self._connection.call(self._mini.wake_up)
+                self._connection.call(self._mini.enable_wobbling)
                 # wake_up and goto_sleep both bring the body back to zero yaw.
                 self._animation.reset_pose()
             case _Sleep() if self._awake:
                 logger.info("going to sleep")
-                self._animation.reset_pose()
-                self._mini.disable_wobbling()
-                self._mini.goto_sleep()
                 self._awake = False
+                self._animation.reset_pose()
+                self._connection.call(self._mini.disable_wobbling)
+                self._connection.call(self._mini.goto_sleep)
             case _Start(activity=activity):
                 logger.info("started activity", activity=activity.name)
                 self._animation.start(activity)
@@ -255,5 +255,9 @@ class ReachyMotionDevice(MotionDevice):
         pose = self._animation.pose
         recorded = library.get(move)
         logger.info("playing move", move=move)
-        self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
-        self._mini.goto_target(pose.head, pose.antennas, body_yaw=pose.body_yaw)
+        self._connection.call(
+            lambda: self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
+        )
+        self._connection.call(
+            lambda: self._mini.goto_target(pose.head, pose.antennas, body_yaw=pose.body_yaw)
+        )
