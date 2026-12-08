@@ -3,7 +3,9 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ricky.config import ConfigStore
+import pytest
+
+from ricky.config import ConfigError, ConfigStore
 from ricky.llm.tool import Tool, ToolResult
 from ricky.plugins import weather
 from ricky.plugins.weather.meteo_gate import MeteoGate, Reading, StationObservations, WeatherError
@@ -22,6 +24,19 @@ class FakeMeteoGate(MeteoGate):
         if isinstance(self.observations, WeatherError):
             raise self.observations
         return self.observations
+
+
+WIGOS_ID_PATTERN = r"^\d{1,2}-\d{1,5}-\d{1,5}-[A-Za-z0-9]{1,16}$"
+
+BAD_STATION_IDS = [
+    pytest.param("https://attacker.example/steal", id="absolute-url"),
+    pytest.param("http://localhost:8000/admin", id="localhost-url"),
+    pytest.param("..", id="parent"),
+    pytest.param("../../admin", id="parent-path"),
+    pytest.param("0-20000-0/12375", id="slash"),
+    pytest.param("0-20000-0-12375?x=1", id="query"),
+    pytest.param("", id="empty"),
+]
 
 
 def weather_tool(store: ConfigStore, gate: MeteoGate) -> Tool:
@@ -142,3 +157,30 @@ def test_weather_reports_backend_errors() -> None:
     assert result == ToolResult(
         json.dumps({"error": "Weather request failed: unavailable"}), is_error=True
     )
+
+
+@pytest.mark.parametrize("station_id", BAD_STATION_IDS)
+def test_weather_refuses_a_station_id_that_is_not_a_wigos_id(station_id: str) -> None:
+    gate = FakeMeteoGate(StationObservations(wigos_id="0-0-0-115"))
+    tool = weather_tool(build_config_store(timezone="UTC"), gate)
+
+    result = asyncio.run(tool.run({"station_id": station_id}))
+
+    assert result.is_error
+    assert f"String should match pattern '{WIGOS_ID_PATTERN}'" in json.loads(result.result)["error"]
+    assert gate.station_ids == []
+
+
+@pytest.mark.parametrize("station_id", BAD_STATION_IDS)
+def test_station_setting_refuses_a_value_that_is_not_a_wigos_id(station_id: str) -> None:
+    store = build_config_store(timezone="UTC")
+    before = store.current
+
+    with pytest.raises(ConfigError) as error:
+        store.apply({"plugins.weather.station_id": station_id})
+
+    assert str(error.value) == (
+        "invalid edit: plugins.weather.station_id: "
+        f"String should match pattern '{WIGOS_ID_PATTERN}'"
+    )
+    assert store.current == before

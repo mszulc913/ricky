@@ -4,16 +4,15 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
-from ricky.plugins.weather.meteo_gate import MeteoGate, StationObservations, WeatherError
+from ricky.plugins.weather.meteo_gate import MeteoGate, StationObservations, WeatherError, WigosId
 from ricky.sdk import ModelVisible, Plugin, PluginSettings, Ricky, ToolError
 
 WARSAW_WIGOS_ID = "0-20000-0-12375"
 
 
 class Settings(PluginSettings):
-    station_id: Annotated[str, ModelVisible(editable=True)] = Field(
+    station_id: Annotated[WigosId, ModelVisible(editable=True)] = Field(
         default=WARSAW_WIGOS_ID,
-        min_length=1,
         description="WIGOS id of the station near home. The weather tool reads it by default.",
     )
 
@@ -24,7 +23,7 @@ def setup(ricky: Ricky[Settings], gate: MeteoGate | None = None) -> None:
     @ricky.tool
     async def weather(
         station_id: Annotated[
-            str | None,
+            WigosId | None,
             Field(description="WIGOS station id. Leave it out for the station near home."),
         ] = None,
     ) -> str:

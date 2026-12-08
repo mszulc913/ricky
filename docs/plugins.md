@@ -11,14 +11,13 @@ from typing import Annotated
 
 from pydantic import Field
 
-from ricky.plugins.weather.meteo_gate import MeteoGate, WeatherError
+from ricky.plugins.weather.meteo_gate import MeteoGate, WeatherError, WigosId
 from ricky.sdk import ModelVisible, Plugin, PluginSettings, Ricky, ToolError
 
 
 class Settings(PluginSettings):
-    station_id: Annotated[str, ModelVisible(editable=True)] = Field(
+    station_id: Annotated[WigosId, ModelVisible(editable=True)] = Field(
         default="0-20000-0-12375",
-        min_length=1,
         description="WIGOS id of the station near home. The weather tool reads it by default.",
     )
 
@@ -29,7 +28,7 @@ def setup(ricky: Ricky[Settings], gate: MeteoGate | None = None) -> None:
     @ricky.tool
     async def weather(
         station_id: Annotated[
-            str | None,
+            WigosId | None,
             Field(description="WIGOS station id. Leave it out for the station near home."),
         ] = None,
     ) -> str:
@@ -123,7 +122,7 @@ The settings of a plugin go in `plugins.<name>` in `settings.json`:
 }
 ```
 
-ricky reads `enabled` only at start. Put the other settings in the `Settings` class. `Secret` hides a value, such as an API key. `ModelVisible` lets the model read it, and `ModelVisible(editable=True)` lets the model change it. Read a setting with `ricky.settings.read()` in the tool, so that a change applies at once.
+ricky reads `enabled` only at start. Put the other settings in the `Settings` class. `Secret` hides a value, such as an API key. `ModelVisible` lets the model read it, and `ModelVisible(editable=True)` lets the model change it. A pydantic constraint, such as the pattern in `WigosId`, refuses a bad value from the model, in a setting or in a tool argument. Read a setting with `ricky.settings.read()` in the tool, so that a change applies at once.
 
 ## Imports
 
