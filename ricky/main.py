@@ -38,8 +38,9 @@ from ricky.remote import RemoteError, ShellHost
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.runtime import serve
 from ricky.service import DASHBOARD_SERVICE, RICKY_LOCAL_SERVICE
+from ricky.voice.onnx import download_model
 from ricky.voice.tts import TextToSpeechError
-from ricky.voice.vad import SileroVAD
+from ricky.voice.vad import SILERO_MODEL_URL, SileroVAD
 from ricky.voice.wake.openwakeword import WakeModelError
 from ricky.wake_record.robot import record_wake_clips_on_robot
 from ricky.wake_record.session import (
@@ -115,8 +116,8 @@ def main() -> None:
                     asyncio.run(
                         record_wake_clips(
                             open_robot_microphone(config_store.current.audio.processor),
-                            partial(
-                                SileroVAD,
+                            lambda: SileroVAD(
+                                download_model(SILERO_MODEL_URL),
                                 threshold=stt.vad_threshold,
                                 release_threshold=stt.vad_release_threshold,
                             ),

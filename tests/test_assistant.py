@@ -75,7 +75,9 @@ from tests.fakes import (
 from tests.helpers import (
     TIMEZONE,
     build_config_store,
+    build_offline_config_store,
     build_speakers,
+    offline_models,
     stream,
     until,
     write_session_header,
@@ -272,9 +274,10 @@ async def test_serve_closes_owned_devices() -> None:
     motion = FakeMotionDevice()
 
     await serve(
-        config_store=build_config_store(),
+        config_store=build_offline_config_store(),
         audio=lambda: audio,
         motion=lambda _failures: motion,
+        models=offline_models,
         stopped=stopped,
     )
 
@@ -286,9 +289,10 @@ async def test_serve_sounds_the_start_and_the_stop() -> None:
     audio = FakeAudioDevice()
 
     await serve(
-        config_store=build_config_store(),
+        config_store=build_offline_config_store(),
         audio=lambda: audio,
         motion=lambda _failures: FakeMotionDevice(),
+        models=offline_models,
         stopped=stopped,
     )
 
@@ -309,9 +313,10 @@ async def test_serve_sounds_a_failure_reported_by_the_motion_device() -> None:
 
     with capture_logs() as logs:
         await serve(
-            config_store=build_config_store(),
+            config_store=build_offline_config_store(),
             audio=FakeAudioDevice,
             motion=motion,
+            models=offline_models,
             stopped=failed_then_stopped,
         )
 
@@ -326,9 +331,10 @@ async def test_serve_stays_silent_when_the_sounds_are_disabled() -> None:
     audio = FakeAudioDevice()
 
     await serve(
-        config_store=build_config_store(alerts=AlertsConfig(enabled=False)),
+        config_store=build_offline_config_store(alerts=AlertsConfig(enabled=False)),
         audio=lambda: audio,
         motion=lambda _failures: FakeMotionDevice(),
+        models=offline_models,
         stopped=stopped,
     )
 
@@ -340,9 +346,10 @@ async def test_serve_does_not_say_goodbye_when_the_assistant_fails() -> None:
 
     with pytest.raises(RuntimeError, match="stdin exploded"):
         await serve(
-            config_store=build_config_store(),
+            config_store=build_offline_config_store(),
             audio=lambda: audio,
             motion=lambda _failures: FakeMotionDevice(),
+            models=offline_models,
             lines=exploding_lines,
         )
 
@@ -355,9 +362,10 @@ async def test_serve_closes_devices_and_reraises_when_the_assistant_fails() -> N
 
     with pytest.raises(RuntimeError, match="stdin exploded"):
         await serve(
-            config_store=build_config_store(),
+            config_store=build_offline_config_store(),
             audio=lambda: audio,
             motion=lambda _failures: motion,
+            models=offline_models,
             lines=exploding_lines,
         )
 

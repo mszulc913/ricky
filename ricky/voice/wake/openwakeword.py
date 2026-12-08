@@ -1,5 +1,6 @@
 import asyncio
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -9,7 +10,7 @@ import onnxruntime
 
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.tracing import WakeOutcome, trace_wake
-from ricky.voice.onnx import ModelDownloadError, download_model, load_session
+from ricky.voice.onnx import ModelDownloadError, load_session
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.wake.detector import Wake, WakeDetector
 
@@ -43,11 +44,11 @@ class FeatureModels:
     embedding: Path
 
     @classmethod
-    def download(cls) -> Self:
+    def download(cls, models: Callable[[str], Path]) -> Self:
         try:
             return cls(
-                melspectrogram=download_model(f"{_RELEASE_URL}/melspectrogram.onnx"),
-                embedding=download_model(f"{_RELEASE_URL}/embedding_model.onnx"),
+                melspectrogram=models(f"{_RELEASE_URL}/melspectrogram.onnx"),
+                embedding=models(f"{_RELEASE_URL}/embedding_model.onnx"),
             )
         except ModelDownloadError as e:
             raise WakeModelError(f"could not fetch the openWakeWord feature models: {e}") from None

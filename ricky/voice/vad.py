@@ -2,15 +2,19 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.logging import get_logger
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
-from ricky.voice.onnx import download_model, load_session
+from ricky.voice.onnx import load_session
 
 CHUNK_SAMPLES = 512  # Silero at 16 kHz only accepts 512-sample windows
+SILERO_MODEL_URL = (
+    "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx"
+)
 
 logger = get_logger()
 
@@ -18,9 +22,6 @@ _SAMPLE_RATE = np.array(SAMPLE_RATE, dtype=np.int64)
 _CONTEXT_SAMPLES = 64
 # Silero's LSTM state is (batch, hidden, cell)
 _STATE_SHAPE = (2, 1, 128)
-_SILERO_MODEL_URL = (
-    "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx"
-)
 _LEVEL_REPORT_EVERY = 2.0
 
 
@@ -66,10 +67,10 @@ class PublishedVAD(VAD):
 
 
 class SileroVAD(VAD):
-    def __init__(self, *, threshold: float, release_threshold: float) -> None:
+    def __init__(self, model: Path, *, threshold: float, release_threshold: float) -> None:
         self._threshold = threshold
         self._release_threshold = release_threshold
-        self._session = load_session(download_model(_SILERO_MODEL_URL))
+        self._session = load_session(model)
         self._peak_probability = 0.0
         self._peak_rms = 0.0
         self._since_report = 0.0

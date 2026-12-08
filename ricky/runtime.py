@@ -2,6 +2,8 @@ import asyncio
 import signal
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, contextmanager, suppress
+from functools import partial
+from pathlib import Path
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config import ConfigError, ConfigStore, check_config
@@ -22,14 +24,14 @@ from ricky.speakers import Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
-from ricky.voice.onnx import ModelDownloadError
+from ricky.voice.onnx import ModelDownloadError, download_model
 from ricky.voice.stt import SpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
-from ricky.voice.vad import VAD, PublishedVAD, SileroVAD
-from ricky.voice.voiceprint import SpeakerEncoder, TitaNetEncoder
+from ricky.voice.vad import SILERO_MODEL_URL, VAD, PublishedVAD, SileroVAD
+from ricky.voice.voiceprint import TITANET_SMALL, SpeakerEncoder, TitaNetEncoder
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels
 
@@ -46,6 +48,7 @@ async def serve(
     lines: Callable[[], AsyncIterable[str]] | None = None,
     stopped: Callable[[], Awaitable[None]] | None = None,
     system_jobs: Sequence[SystemJob] = (),
+    models: Callable[[str], Path] = download_model,
 ) -> None:
     check_config(config_store.current, voice=audio is not None)
     async with AsyncExitStack() as stack:
@@ -58,7 +61,7 @@ async def serve(
         completion = await stack.enter_async_context(_build_completion(config_store))
         tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
-        voice_io = await _build_voice_io(stack, config_store, audio_device, failures)
+        voice_io = await _build_voice_io(stack, config_store, audio_device, failures, models)
         assistant = build_assistant(
             config_store=config_store,
             completion=completion,
@@ -150,6 +153,7 @@ async def _build_voice_io(
     config_store: ConfigStore,
     audio: AudioDevice | None,
     failures: Failures,
+    models: Callable[[str], Path],
 ) -> VoiceIO | None:
     if audio is None:
         return None
@@ -161,17 +165,17 @@ async def _build_voice_io(
         stt=RecordingSpeechToText(stt, recorder),
         tts=await stack.enter_async_context(_build_tts(config_store, audio)),
         vad=PublishedVAD(
-            _build_vad(config_store),
+            _build_vad(config_store, models),
             stack.enter_context(ListeningPublisher(listening_socket_path())),
         ),
         wake_detector=build_wake_detector(
             config_store.current.wake,
             stt,
-            features=FeatureModels.download,
+            features=partial(FeatureModels.download, models),
             recorder=recorder,
             failures=failures,
         ),
-        speaker_encoder=_build_speaker_encoder(config_store),
+        speaker_encoder=_build_speaker_encoder(config_store, models),
     )
 
 
@@ -231,18 +235,21 @@ def _build_speakers(stack: AsyncExitStack, voice_io: VoiceIO | None) -> Speakers
     return Speakers(store, model)
 
 
-def _build_speaker_encoder(config_store: ConfigStore) -> SpeakerEncoder | None:
+def _build_speaker_encoder(
+    config_store: ConfigStore, models: Callable[[str], Path]
+) -> SpeakerEncoder | None:
     if not config_store.current.speakers.enabled:
         return None
     try:
-        return TitaNetEncoder()
+        return TitaNetEncoder(TITANET_SMALL, models(TITANET_SMALL.url))
     except ModelDownloadError:
         logger.exception("speaker recognition is off: its model could not be downloaded")
         return None
 
 
-def _build_vad(config_store: ConfigStore) -> VAD:
+def _build_vad(config_store: ConfigStore, models: Callable[[str], Path]) -> VAD:
     return SileroVAD(
+        models(SILERO_MODEL_URL),
         threshold=config_store.current.stt.vad_threshold,
         release_threshold=config_store.current.stt.vad_release_threshold,
     )

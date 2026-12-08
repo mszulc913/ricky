@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
@@ -12,7 +13,7 @@ from opentelemetry import trace
 from ricky.logging import get_logger
 from ricky.robot import PCM, SAMPLE_RATE
 from ricky.tracing import REQUEST_MODEL, SPEAKER_EMBEDDING, SPEAKER_SPEECH_DURATION, fail_span
-from ricky.voice.onnx import download_model, load_session
+from ricky.voice.onnx import load_session
 from ricky.voice.segmenter import HeardFrame
 
 MAX_SPEECH_SECONDS = 4.0
@@ -88,9 +89,9 @@ class SpeakerEncoder(ABC):
 
 
 class TitaNetEncoder(SpeakerEncoder):
-    def __init__(self, model: SpeakerModel = TITANET_SMALL) -> None:
+    def __init__(self, model: SpeakerModel, path: Path) -> None:
         self._model = model
-        self._session = load_session(download_model(model.url))
+        self._session = load_session(path)
 
     @property
     def model(self) -> SpeakerModel:

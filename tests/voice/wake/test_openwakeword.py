@@ -8,7 +8,6 @@ from ricky.config import SttConfig
 from ricky.robot import PCM, SAMPLE_RATE, AudioFrame
 from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
-from ricky.voice.wake import openwakeword
 from ricky.voice.wake.detector import Wake
 from ricky.voice.wake.engines import HEY_RICKY_MODEL
 from ricky.voice.wake.openwakeword import (
@@ -392,17 +391,12 @@ async def test_every_frame_is_scored_without_a_reset(feature_models: FeatureMode
     assert scorer.resets == 0
 
 
-# The real feature models are fetched from GitHub.
-def test_a_failed_feature_model_download_is_a_wake_model_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_failed_feature_model_download_is_a_wake_model_error() -> None:
     def fail(url: str) -> Path:
         raise ModelDownloadError(f"could not download {url}: connection lost")
 
-    monkeypatch.setattr(openwakeword, "download_model", fail)
-
     with pytest.raises(WakeModelError) as error:
-        FeatureModels.download()
+        FeatureModels.download(fail)
 
     assert str(error.value) == (
         "could not fetch the openWakeWord feature models: could not download "

@@ -36,8 +36,10 @@ from ricky.config import (
     ConfigStore,
     LlmConfig,
     OpenRouterTtsConfig,
+    SpeakersConfig,
     SttConfig,
     TtsConfig,
+    WakeConfig,
     config_dump,
 )
 from ricky.config_types import ConfigView
@@ -47,7 +49,9 @@ from ricky.paths import speakers_path
 from ricky.recordings import FalseWake, Recording
 from ricky.robot import SAMPLE_RATE, AudioFrame
 from ricky.speakers import GROUP_SIZE, Outcome, Speakers, VoiceStore
+from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
+from ricky.voice.vad import SILERO_MODEL_URL
 from ricky.voice.voiceprint import Voiceprint
 from tests.fakes import SPEAKER_MODEL
 
@@ -240,6 +244,18 @@ def segmented(stream: list[HeardFrame], config: ConfigView[SttConfig]) -> Segmen
 
 MELSPECTROGRAM_MODEL = WAKE_DATA / "melspectrogram.onnx"
 EMBEDDING_MODEL = WAKE_DATA / "embedding_model.onnx"
+SILERO_MODEL = Path(__file__).parent / "voice" / "data" / "silero_vad.onnx"
+
+
+def offline_models(url: str) -> Path:
+    if url == SILERO_MODEL_URL:
+        return SILERO_MODEL
+    raise ModelDownloadError(f"could not download {url}: the tests run offline")
+
+
+def build_offline_config_store(**overrides: Any) -> ConfigStore:
+    offline = {"speakers": SpeakersConfig(enabled=False), "wake": WakeConfig(engine="transcript")}
+    return build_config_store(**{**offline, **overrides})
 
 
 RECORDING_STARTED_AT = datetime(2026, 10, 31, 15, 30, 12, 345678, tzinfo=UTC)
