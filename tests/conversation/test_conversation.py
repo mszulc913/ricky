@@ -785,6 +785,7 @@ async def test_speech_moves_the_silence_limit() -> None:
     await until(lambda: len(harness.agent.texts) == 1)
     harness.conversation.keep_alive()
     await until(lambda: len(harness.agent.texts) == 2)
+    await harness.conversation.wait_until_responded()
 
     assert harness.agent.texts == [notice(silence_tick(0)), notice(silence_tick(0))]
     assert harness.conversation.state is ConversationState.LISTENING
