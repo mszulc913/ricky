@@ -46,7 +46,9 @@ def sounded(logs: list[EventDict]) -> list[str]:
 def noticed(failure: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> TakenInputs:
     content = f'<system-notice at="2026-11-05 14:02">{failure}\n{FAILURE_RULES}</system-notice>'
     return TakenInputs(
-        IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
+        IncomingMessage(
+            Message(role="user", content=[Text(content=content)]), session_name=None, user_text=""
+        ),
         [InputSource(span_context, InputKind.NOTICE)],
     )
 
@@ -162,6 +164,7 @@ async def test_a_second_failure_within_the_cooldown_leaves_its_notice_without_a_
                 ],
             ),
             session_name=None,
+            user_text="",
         ),
         [
             InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE),

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,7 +10,7 @@ from structlog.testing import capture_logs
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
 from ricky.llm.completion import CompletionError, Request
-from ricky.llm.context import AgentContext
+from ricky.llm.context import AgentContext, SessionListener
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.system_prompt import StaticSystemPromptSection
@@ -56,7 +56,9 @@ def noticed(result: str) -> TakenInputs:
         f'<system-notice at="2026-11-04 07:30">{result}\n{BACKGROUND_RESULT_RULES}</system-notice>'
     )
     return TakenInputs(
-        IncomingMessage(Message(role="user", content=[Text(content=content)]), session_name=None),
+        IncomingMessage(
+            Message(role="user", content=[Text(content=content)]), session_name=None, user_text=""
+        ),
         [InputSource(INVALID_SPAN_CONTEXT, InputKind.NOTICE)],
     )
 
@@ -77,8 +79,24 @@ def history_path(root: Path) -> Path:
     return root / "state" / "job-history.jsonl"
 
 
+class TurnStarts:
+    def __init__(self) -> None:
+        self.user_texts: list[str] = []
+
+    def turn_started(self, user_text: str) -> None:
+        self.user_texts.append(user_text)
+
+    def session_closed(self) -> None:
+        pass
+
+
 def build_runner(
-    root: Path, inbox: Inbox, tasks: BackgroundTasks, completion: FakeCompletion
+    root: Path,
+    inbox: Inbox,
+    tasks: BackgroundTasks,
+    completion: FakeCompletion,
+    *,
+    listeners: Sequence[SessionListener] = (),
 ) -> BackgroundJobRunner:
     store = JsonlSessionStore(root)
 
@@ -88,6 +106,7 @@ def build_runner(
             [CurrentTime(TIMEZONE)],
             temp=TempMount(),
             failures=FakeFailures(),
+            listeners=listeners,
             storage=store,
             background=True,
         )
@@ -154,6 +173,21 @@ async def test_a_background_job_runs_a_headless_turn_stored_as_a_background_sess
         finished=NOW,
         session_id=session.metadata.id,
     )
+
+
+async def test_a_background_job_gives_no_user_text_to_the_turn_listeners(tmp_path: Path) -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    completion = FakeCompletion([[TextDelta(content="Done.")]])
+    turn_starts = TurnStarts()
+    job = Job(
+        id=5, text="Read https://example.com/news.", kind=JobKind.BACKGROUND, created=NOW, cron=None
+    )
+    async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
+        runner = build_runner(tmp_path, inbox, tasks, completion, listeners=[turn_starts])
+
+        await runner.run(DueJob(job, NOW))
+
+    assert turn_starts.user_texts == [""]
 
 
 async def test_a_background_job_stores_its_tool_calls_and_their_results(tmp_path: Path) -> None:

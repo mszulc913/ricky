@@ -59,7 +59,7 @@ def setup(ricky: Ricky[Settings]) -> None:
     ricky.on_session_close(urls.clear)
 ```
 
-`on_turn_start` gets the text that starts each turn: what the human said with its notices, or the text of the background job. The `web` plugin uses it to fetch only the URLs that came up in the session.
+`on_turn_start` gets what the human said in each turn. It does not get the system notices, such as a due reminder, because the model can write their text. A turn without human words, such as a background job, gives an empty text. The `web` plugin uses it to fetch only the URLs that the human or a search gave in the session.
 
 ## Tools
 

@@ -105,9 +105,9 @@ class LoadedPlugin:
     turn_start_hooks: tuple[TurnStartHook, ...] = ()
     session_close_hooks: tuple[SessionCloseHook, ...] = ()
 
-    def turn_started(self, text: str) -> None:
+    def turn_started(self, user_text: str) -> None:
         for hook in self.turn_start_hooks:
-            hook(text)
+            hook(user_text)
 
     def session_closed(self) -> None:
         for hook in self.session_close_hooks:

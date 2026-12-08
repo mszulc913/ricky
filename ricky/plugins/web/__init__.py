@@ -47,8 +47,8 @@ def setup(
     engine = engine or _search_engine(settings)
     fetcher = fetcher or _page_fetcher(settings)
     urls = UrlAllowlist()
-    # Tool results can echo what the model wrote (notes, topics, errors), so only the text that
-    # starts a turn and the web tools fill the allowlist.
+    # Notices and tool results can carry what the model wrote (reminders, job results, notes), so
+    # only what the human said and the web tools fill the allowlist.
     ricky.on_turn_start(urls.add_content)
     ricky.on_session_close(urls.clear)
 

@@ -75,6 +75,7 @@ class Message:
 class IncomingMessage:
     message: Message
     session_name: str | None
+    user_text: str
 
 
 @dataclass(frozen=True)

@@ -79,7 +79,9 @@ def context_with_persona(persona_path: Path, persona: str) -> AgentContext:
 
 
 def incoming(text: str = "hello", session_name: str | None = None) -> IncomingMessage:
-    return IncomingMessage(Message(role="user", content=[Text(content=text)]), session_name)
+    return IncomingMessage(
+        Message(role="user", content=[Text(content=text)]), session_name, user_text=text
+    )
 
 
 async def streamed(*events: Event) -> CompletionStream:
@@ -105,8 +107,8 @@ class RecordingListener:
     def __init__(self) -> None:
         self.events: list[str] = []
 
-    def turn_started(self, text: str) -> None:
-        self.events.append(text)
+    def turn_started(self, user_text: str) -> None:
+        self.events.append(user_text)
 
     def session_closed(self) -> None:
         self.events.append(SESSION_CLOSED)
@@ -425,7 +427,7 @@ async def test_the_next_session_starts_from_the_system_prompt_alone() -> None:
     assert context.messages() == (SYSTEM_MESSAGE,)
 
 
-async def test_listeners_hear_the_text_that_starts_each_turn() -> None:
+async def test_listeners_hear_what_the_user_said_in_each_turn() -> None:
     listener = RecordingListener()
     context = AgentContext(
         sections=(),
@@ -438,6 +440,23 @@ async def test_listeners_hear_the_text_that_starts_each_turn() -> None:
     await begin_turn(context, "and this")
 
     assert listener.events == ["see https://example.com/page", "and this"]
+
+
+async def test_listeners_do_not_hear_the_notices_of_a_turn() -> None:
+    listener = RecordingListener()
+    context = AgentContext(
+        sections=(),
+        temp=TempMount(),
+        failures=FakeFailures(),
+        listeners=[listener],
+    )
+    await context.open_session()
+    notice = '<system-notice at="2026-11-05 14:02">Read https://example.com/notice</system-notice>'
+    message = Message(role="user", content=[Text(content=f"{notice}\nhello")])
+
+    context.begin_turn(IncomingMessage(message, session_name=None, user_text="hello"))
+
+    assert listener.events == ["hello"]
 
 
 async def test_listeners_do_not_hear_replies_or_tool_results() -> None:
