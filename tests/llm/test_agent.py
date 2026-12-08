@@ -151,7 +151,8 @@ def build(
 
 async def begin_turn(context: AgentContext) -> Draft:
     await context.open_session()
-    return context.begin_turn(IncomingMessage(USER_MESSAGE, session_name="hello"))
+    incoming = IncomingMessage(USER_MESSAGE, session_name="hello", user_messages=("hello",))
+    return context.begin_turn(incoming)
 
 
 async def run_turn(harness: Harness) -> list[TurnEvent]:

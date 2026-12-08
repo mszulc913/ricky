@@ -108,7 +108,11 @@ class Inbox:
         ]
         session_name = "\n".join(triggers) or None
         return TakenInputs(
-            IncomingMessage(_message([*notices, *user_inputs]), session_name=session_name),
+            IncomingMessage(
+                _message([*notices, *user_inputs]),
+                session_name=session_name,
+                user_messages=tuple(user_input.text for user_input in user_inputs),
+            ),
             [_source(item) for item in (*notices, *user_inputs)],
         )
 

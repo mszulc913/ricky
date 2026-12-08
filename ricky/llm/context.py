@@ -36,7 +36,7 @@ class ClosedSession:
 
 
 class SessionListener(Protocol):
-    def turn_started(self, text: str) -> None: ...
+    def user_message(self, text: str) -> None: ...
 
     def session_closed(self) -> None: ...
 
@@ -88,8 +88,9 @@ class AgentContext:
     def begin_turn(self, incoming: IncomingMessage) -> "Draft":
         if self._session is None:
             raise RuntimeError("a turn needs an open session")
-        for listener in self._listeners:
-            listener.turn_started(incoming.message.text)
+        for text in incoming.user_messages:
+            for listener in self._listeners:
+                listener.user_message(text)
         return Draft(self._session, incoming, self._temp)
 
     async def close_session(self) -> ClosedSession | None:

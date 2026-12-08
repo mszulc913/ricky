@@ -53,12 +53,12 @@ The conversation agent lives through many sessions, from wake to sleep. Use the 
 
 ```python
 def setup(ricky: Ricky[Settings]) -> None:
-    urls = UrlAllowlist()
-    ricky.on_turn_start(urls.add_content)
-    ricky.on_session_close(urls.clear)
+    said: list[str] = []
+    ricky.on_user_message(said.append)
+    ricky.on_session_close(said.clear)
 ```
 
-`on_turn_start` gets the text that starts each turn: what the human said with its notices, or the text of the background job. The `web` plugin uses it to fetch only the URLs that came up in the session.
+`on_user_message` gets each message that the human says or types. It does not get system notices, tool results or model replies. A background job has no human messages, so ricky does not call it there. `on_session_close` runs when the session ends.
 
 ## Tools
 

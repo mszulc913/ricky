@@ -39,6 +39,7 @@ def test_a_take_joins_notices_and_user_inputs_into_one_message_named_after_the_u
                 "\nturn off\nthe lights"
             ),
             session_name="turn off\nthe lights",
+            user_messages=("turn off", "the lights"),
         ),
         [
             InputSource(FAILURE, InputKind.NOTICE),
@@ -189,6 +190,7 @@ def test_a_take_names_the_session_after_the_user_input_and_then_the_waking_notic
                 f'<system-notice at="2026-11-05 14:02">{WAKE_UP}</system-notice>\ngood morning'
             ),
             session_name=f"good morning\n{WAKE_UP}",
+            user_messages=("good morning",),
         ),
         [InputSource(REMINDER, InputKind.NOTICE), InputSource(TURN_OFF, InputKind.USER)],
     )
@@ -253,6 +255,7 @@ def test_a_spoken_input_is_tagged_with_its_utterance_and_speaker() -> None:
                 '<utterance id="u2" speaker="unknown-1">all of them</utterance>'
             ),
             session_name="turn off\nthe lights\nall of them",
+            user_messages=("turn off", "the lights", "all of them"),
         ),
         [
             InputSource(TURN_OFF, InputKind.USER),
@@ -279,6 +282,7 @@ def test_an_unknown_voice_is_tagged_with_the_closest_known_speaker(speaker: str)
                 f'<utterance id="u1" speaker="{speaker}" closest="marcin 0.35">turn off</utterance>'
             ),
             session_name="turn off",
+            user_messages=("turn off",),
         ),
         [InputSource(TURN_OFF, InputKind.USER)],
     )

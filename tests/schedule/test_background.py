@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,7 +10,7 @@ from structlog.testing import capture_logs
 from ricky.conversation.inbox import Inbox, InputSource, TakenInputs
 from ricky.fs import TempMount
 from ricky.llm.completion import CompletionError, Request
-from ricky.llm.context import AgentContext
+from ricky.llm.context import AgentContext, SessionListener
 from ricky.llm.prompt import BACKGROUND_JOB_RULES, BACKGROUND_RESULT_RULES
 from ricky.llm.storage import JsonlSessionStore, Session
 from ricky.llm.system_prompt import StaticSystemPromptSection
@@ -77,8 +77,24 @@ def history_path(root: Path) -> Path:
     return root / "state" / "job-history.jsonl"
 
 
+class UserMessages:
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    def user_message(self, text: str) -> None:
+        self.texts.append(text)
+
+    def session_closed(self) -> None:
+        pass
+
+
 def build_runner(
-    root: Path, inbox: Inbox, tasks: BackgroundTasks, completion: FakeCompletion
+    root: Path,
+    inbox: Inbox,
+    tasks: BackgroundTasks,
+    completion: FakeCompletion,
+    *,
+    listeners: Sequence[SessionListener] = (),
 ) -> BackgroundJobRunner:
     store = JsonlSessionStore(root)
 
@@ -88,6 +104,7 @@ def build_runner(
             [CurrentTime(TIMEZONE)],
             temp=TempMount(),
             failures=FakeFailures(),
+            listeners=listeners,
             storage=store,
             background=True,
         )
@@ -154,6 +171,21 @@ async def test_a_background_job_runs_a_headless_turn_stored_as_a_background_sess
         finished=NOW,
         session_id=session.metadata.id,
     )
+
+
+async def test_a_background_job_gives_the_listeners_no_user_message(tmp_path: Path) -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    completion = FakeCompletion([[TextDelta(content="Done.")]])
+    user_messages = UserMessages()
+    job = Job(
+        id=5, text="Read https://example.com/news.", kind=JobKind.BACKGROUND, created=NOW, cron=None
+    )
+    async with BackgroundTasks(drain_timeout=DRAIN_TIMEOUT) as tasks:
+        runner = build_runner(tmp_path, inbox, tasks, completion, listeners=[user_messages])
+
+        await runner.run(DueJob(job, NOW))
+
+    assert user_messages.texts == []
 
 
 async def test_a_background_job_stores_its_tool_calls_and_their_results(tmp_path: Path) -> None:
