@@ -16,6 +16,7 @@ from ricky.config.sections import (
     Language,
     LlmConfig,
     PersonaConfig,
+    PhotosConfig,
     SpeakersConfig,
     StorageConfig,
     SttConfig,
@@ -105,7 +106,10 @@ class Config(SettingsModel):
     )
     storage: StorageConfig = Field(
         default_factory=StorageConfig,
-        description="Directory for the conversations, memory, jobs and recordings.",
+        description="Directory for the conversations, memory, jobs, recordings and photos.",
+    )
+    photos: PhotosConfig = Field(
+        default_factory=PhotosConfig, description="Photos from the camera."
     )
     persona: PersonaConfig = Field(
         default_factory=PersonaConfig, description="Persona text added to the system prompt."

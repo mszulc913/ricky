@@ -10,6 +10,7 @@ from pyrage import x25519
 
 from ricky.config.root import Config
 from ricky.paths import settings_path
+from ricky.photos import PHOTOS
 from ricky.storage import Storage
 from ricky.voice.recordings import RECORDINGS
 
@@ -36,6 +37,7 @@ def data_directories(config: Config) -> list[Path]:
             for destination in destinations
         )
         and (config.backup.recordings or directory.name != RECORDINGS)
+        and (config.backup.photos or directory.name != PHOTOS)
     ]
 
 

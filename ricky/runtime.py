@@ -17,7 +17,8 @@ from ricky.llm.completion import Completion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.paths import listening_socket_path
-from ricky.robot import AudioDevice, MotionDevice
+from ricky.photos import PHOTOS, PhotoStore
+from ricky.robot import AudioDevice, Camera, MotionDevice
 from ricky.schedule import SystemJob
 from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
@@ -25,6 +26,7 @@ from ricky.speakers import SPEAKER_MODEL, SPEAKERS_DB, Speakers, VoiceStore
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.telemetry import telemetry
+from ricky.tools.camera import TakePhoto
 from ricky.voice.onnx import ModelDownloadError, download_model
 from ricky.voice.recordings import RECORDINGS, Recorder
 from ricky.voice.stt import SpeechToText
@@ -47,6 +49,7 @@ async def serve(
     config_store: ConfigStore,
     audio: Callable[[], AudioDevice] | None,
     motion: Callable[[Failures], MotionDevice],
+    camera: Camera | None = None,
     lines: Callable[[], AsyncIterable[str]] | None = None,
     stopped: Callable[[], Awaitable[None]] | None = None,
     system_jobs: Sequence[SystemJob] = (),
@@ -60,7 +63,11 @@ async def serve(
         sounds = Sounds(audio_device, config_store.alerts)
         failures = FailureReporter(sounds, inbox)
         motion_device = stack.enter_context(motion(failures))
-        completion = await stack.enter_async_context(_build_completion(config_store))
+        photos = PhotoStore(
+            Storage(config_store.current.storage.root).directory(PHOTOS),
+            max_bytes=config_store.current.photos.max_bytes,
+        )
+        completion = await stack.enter_async_context(_build_completion(config_store, photos))
         tasks = await stack.enter_async_context(BackgroundTasks(drain_timeout=_TASK_DRAIN_TIMEOUT))
 
         storage = Storage(config_store.current.storage.root)
@@ -72,6 +79,7 @@ async def serve(
             storage=storage,
             completion=completion,
             motion=motion_device,
+            photo_tool=None if camera is None else TakePhoto(camera, photos),
             voice_io=voice_io,
             lines=None if lines is None else lines(),
             tasks=tasks,
@@ -187,11 +195,12 @@ async def _build_voice_io(
     )
 
 
-def _build_completion(config_store: ConfigStore) -> Completion:
+def _build_completion(config_store: ConfigStore, photos: PhotoStore) -> Completion:
     config = config_store.current
     return OpenRouterCompletion(
         config.api.key,
         config.llm.model,
+        photos=photos,
         zero_data_retention=config.api.zero_data_retention,
         base_url=config.api.url,
     )

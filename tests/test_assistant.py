@@ -29,6 +29,7 @@ from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.log_reader import LogsMount
 from ricky.paths import job_history_path, log_path
+from ricky.photos import PhotoStore
 from ricky.plugins import memory, weather
 from ricky.plugins.memory import MEMORY_GUIDE
 from ricky.plugins.memory.memory import PinnedMemory, PinnedMemoryMount
@@ -50,10 +51,12 @@ from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunSta
 from ricky.service import RICKY_SERVICE
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
+from ricky.tools.camera import TakePhoto
 from ricky.voice.voiceprint import SpeakerEncoder
 from ricky.voice.wake.transcript import TranscriptWakeDetector, WakePhrases
 from tests.fakes import (
     FakeAudioDevice,
+    FakeCamera,
     FakeCompletion,
     FakeFailures,
     FakeMotionDevice,
@@ -156,6 +159,7 @@ def build(
     lines: Sequence[str] | None = None,
     tts: TtsConfig | None = None,
     speaker_encoder: SpeakerEncoder | None = None,
+    photo_tool: TakePhoto | None = None,
 ) -> SpokenHarness:
     audio = FakeAudioDevice(frames)
     completion = FakeCompletion(turns)
@@ -185,6 +189,7 @@ def build(
             speaker_encoder=speaker_encoder,
         ),
         lines=None if lines is None else stream(lines),
+        photo_tool=photo_tool,
         inbox=Inbox(TIMEZONE),
         speakers=speakers,
         failures=FakeFailures(),
@@ -491,6 +496,38 @@ async def test_without_an_encoder_the_model_gets_no_speaker_tool() -> None:
 
     [request] = agent_requests(harness.completion)
     assert "recognize_speaker" not in {tool.name for tool in request.tools}
+
+
+async def test_a_robot_with_a_camera_offers_the_photo_tool(tmp_path: Path) -> None:
+    harness = build(
+        [[TextDelta(content="hi there.")]],
+        frames=[speech_frame()] * SPEECH_FRAMES,
+        transcripts=["hey ricky how are you"],
+        photo_tool=TakePhoto(FakeCamera(b"JPEG"), PhotoStore(tmp_path, max_bytes=1_000_000)),
+    )
+
+    await run_until(harness.assistant, lambda: bool(harness.audio.played))
+
+    [request] = agent_requests(harness.completion)
+    assert [tool.name for tool in request.tools] == [
+        "current_time",
+        "settings",
+        "list_files",
+        "read_file",
+        "grep_files",
+        "edit_file",
+        "delete_file",
+        "schedule_job",
+        "cancel_job",
+        "add_note",
+        "complete_note",
+        "weather",
+        "web_search",
+        "web_fetch",
+        "take_photo",
+        "sleep",
+        "wait",
+    ]
 
 
 async def test_a_typed_line_reaches_the_model() -> None:
@@ -1200,7 +1237,10 @@ async def silent_lines() -> AsyncIterator[str]:
 
 
 def build_scheduled(
-    completion: FakeCompletion, tasks: BackgroundTasks, backup: BackupConfig | None = None
+    completion: FakeCompletion,
+    tasks: BackgroundTasks,
+    backup: BackupConfig | None = None,
+    photo_tool: TakePhoto | None = None,
 ) -> Assistant:
     config_store = build_config_store(
         tts=TtsConfig(emotion_tags=()),
@@ -1216,6 +1256,7 @@ def build_scheduled(
         tasks=tasks,
         voice_io=None,
         lines=silent_lines(),
+        photo_tool=photo_tool,
         inbox=Inbox(TIMEZONE, now=lambda: NOW),
         speakers=None,
         failures=FakeFailures(),
@@ -1260,8 +1301,9 @@ async def test_a_due_reminder_wakes_the_assistant_and_reaches_the_model(tmp_path
 async def test_a_due_background_job_runs_without_waking_the_assistant(tmp_path: Path) -> None:
     write_due_job(tmp_path, JobKind.BACKGROUND)
     completion = FakeCompletion([[TextDelta(content="The oven is off.")]])
+    photo_tool = TakePhoto(FakeCamera(b"JPEG"), PhotoStore(tmp_path, max_bytes=1_000_000))
     async with BackgroundTasks(drain_timeout=GUARD_TIMEOUT) as tasks:
-        assistant = build_scheduled(completion, tasks)
+        assistant = build_scheduled(completion, tasks, photo_tool=photo_tool)
 
         await run_until(assistant, lambda: bool(job_runs(job_history_path())))
 

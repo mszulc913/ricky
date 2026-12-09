@@ -25,6 +25,7 @@ from ricky.llm.storage import (
     SummaryEntry,
 )
 from ricky.paths import job_history_path
+from ricky.photos import PHOTOS, PhotoStore
 from ricky.plugins.memory import MEMORY, NotesFile
 from ricky.schedule import (
     JOBS,
@@ -217,6 +218,11 @@ def recording(config: Config, kind: RecordingKind, recording_id: str) -> dict[st
 
 def recording_file(config: Config, kind: RecordingKind, recording_id: str) -> Path | None:
     return _recording_store(config, kind).audio_file(recording_id)
+
+
+def photo_file(config: Config, photo_id: str) -> Path | None:
+    root = Storage(config.storage.root).directory(PHOTOS)
+    return PhotoStore(root, max_bytes=config.photos.max_bytes).photo_file(photo_id)
 
 
 def memory(config: Config) -> dict[str, object]:

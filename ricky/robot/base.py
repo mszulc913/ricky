@@ -86,6 +86,11 @@ class AudioDevice(ABC):
     def _play(self, audio: Audio) -> int: ...
 
 
+class Camera(ABC):
+    @abstractmethod
+    async def capture_jpeg(self) -> bytes | None: ...
+
+
 class Activity(Enum):
     ACKNOWLEDGING = auto()
     THINKING = auto()

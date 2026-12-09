@@ -144,6 +144,22 @@ class RecordingsConfig(SettingsModel):
         return round(self.max_megabytes * 1_000_000)
 
 
+class PhotosConfig(SettingsModel):
+    max_megabytes: float = Field(
+        default=100.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Megabytes of disk space the camera photos may use. "
+            "When they use more, ricky deletes the oldest."
+        ),
+    )
+
+    @property
+    def max_bytes(self) -> int:
+        return round(self.max_megabytes * 1_000_000)
+
+
 class SttConfig(SettingsModel):
     model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
         default="",
@@ -409,8 +425,8 @@ class StorageConfig(SettingsModel):
     root: Annotated[Path, Detected()] = Field(
         default_factory=storage_root,
         description=(
-            "Directory where ricky keeps its conversations, memory, jobs and recordings, each "
-            "in its own subdirectory, and the voices it knows in speakers.db. Defaults to "
+            "Directory where ricky keeps its conversations, memory, jobs, recordings and photos, "
+            "each in its own subdirectory, and the voices it knows in speakers.db. Defaults to "
             "$XDG_DATA_HOME/ricky, or ~/.local/share/ricky when unset."
         ),
     )
@@ -520,6 +536,10 @@ class BackupConfig(SettingsModel):
     recordings: Annotated[bool, ModelVisible()] = Field(
         default=False,
         description="Put the recordings in the backup. They can make it about 100 MB larger.",
+    )
+    photos: Annotated[bool, ModelVisible()] = Field(
+        default=False,
+        description="Put the camera photos in the backup. They can make it about 100 MB larger.",
     )
     speakers: Annotated[bool, ModelVisible()] = Field(
         default=True,

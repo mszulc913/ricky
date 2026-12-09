@@ -16,7 +16,7 @@ A voice activity model on the robot finds the end of each sentence. A speech-to-
 >
 > **ricky:** OK Anna, I will tell you at 18:40.
 
-ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
+ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. Ask ricky to look, and it takes a photo with the robot camera. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
 
 ## Setup
 
@@ -26,7 +26,7 @@ Install the dependencies:
 uv sync
 ```
 
-Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`):
+Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`). Choose an `llm.model` that accepts images, because ricky sends it the camera photos:
 
 ```json
 {
@@ -87,6 +87,7 @@ ricky keeps your data in the `storage.root` directory (default `~/.local/share/r
 | `memory` | What ricky remembers | Until ricky or you delete it |
 | `jobs` | Scheduled jobs | Until a one-time job runs, or until ricky cancels the job |
 | `recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
+| `photos` | The photos that ricky took with the robot camera | Up to `photos.max_megabytes` |
 | `speakers.db` | [Voiceprints](docs/speakers.md) of the people that ricky knows and of the voices that it heard. A voiceprint is a vector of 192 numbers, not audio | Unknown voices: the 1000 newest. The rest: until a new speaker model |
 
 ricky keeps its own state in `$XDG_STATE_HOME/ricky` (default `~/.local/state/ricky`):
@@ -104,7 +105,7 @@ ricky also keeps these files:
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
 | `~/.cache/ricky` | Voice activity, wake word, speaker and Piper models, downloaded at first start | Always |
 
-ricky sends to OpenRouter what you say in a conversation, the conversation with your persona and its memory, and each answer to speak. OpenRouter sends these requests only to [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr), and a model without such a provider fails. To allow all providers, set `api.zero_data_retention` to false. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
+ricky sends to OpenRouter what you say in a conversation, the conversation with your persona, its memory and its photos, and each answer to speak. OpenRouter sends these requests only to [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr), and a model without such a provider fails. To allow all providers, set `api.zero_data_retention` to false. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
 
 ## Development
 

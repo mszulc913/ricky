@@ -104,6 +104,7 @@ def create_app(config_store: ConfigStore, machine: system.Machine) -> web.Applic
         app.router.add_get(f"/api/{kind}", _recordings(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}", _recording(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}/audio", _recording_audio(kind))
+    app.router.add_get("/api/photos/{photo_id}", _photo)
     app.router.add_get("/api/voices", _voices)
     app.router.add_get("/api/voices/map", _voice_map)
     app.router.add_post("/api/voices/check", _voice_action(_check_voice))
@@ -352,6 +353,14 @@ def _recording_audio(kind: data.RecordingKind) -> Handler:
         return web.FileResponse(path, headers={"Content-Type": "audio/wav"})
 
     return handler
+
+
+async def _photo(request: web.Request) -> web.StreamResponse:
+    config = request.app[_CONFIG_STORE].current
+    path = data.photo_file(config, request.match_info["photo_id"])
+    if path is None:
+        return web.json_response({"error": "photo not found"}, status=404)
+    return web.FileResponse(path, headers={"Content-Type": "image/jpeg"})
 
 
 async def _voices(request: web.Request) -> web.Response:

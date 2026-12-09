@@ -18,7 +18,7 @@ from ricky.llm.storage import (
 )
 from ricky.llm.system_prompt import SystemPromptSection
 from ricky.llm.tool import Tool
-from ricky.llm.types import Block, IncomingMessage, Message, Text, ToolCall
+from ricky.llm.types import Block, Image, IncomingMessage, Message, Text, ToolCall
 from ricky.logging import get_logger
 from ricky.tracing import current_trace_id
 
@@ -143,10 +143,10 @@ class Draft:
     def add_reply(self, stream: CompletionStream) -> None:
         self._steps.append(_Reply(stream))
 
-    def add_tool_result(self, call: ToolCall, result: str) -> str:
+    def add_tool_result(self, call: ToolCall, result: str, images: Sequence[Image] = ()) -> str:
         shown = self._spill(call.name, result)
         self._steps.append(
-            MessageEntry(message=_tool_message(call, shown), trace_id=current_trace_id())
+            MessageEntry(message=_tool_message(call, shown, images), trace_id=current_trace_id())
         )
         return shown
 
@@ -265,8 +265,8 @@ def _words_before(text: str, end: int) -> str:
     return kept.rstrip()
 
 
-def _tool_message(call: ToolCall, result: str) -> Message:
-    return Message(role="tool", content=[Text(content=result)], tool_call_id=call.id)
+def _tool_message(call: ToolCall, result: str, images: Sequence[Image] = ()) -> Message:
+    return Message(role="tool", content=[Text(content=result), *images], tool_call_id=call.id)
 
 
 def _shortened(name: str) -> str:

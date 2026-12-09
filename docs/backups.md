@@ -6,7 +6,7 @@ ricky can back up what it keeps on the robot: your conversations, its memory and
 
 ricky on the robot makes a backup each day at 12:00, local time. If the robot was off at that time, ricky makes the backup when it starts. ricky also makes a backup at its first start. If the robot has no conversations, memory or jobs yet, ricky does not make a backup, so that an empty robot does not replace your good backups.
 
-ricky encrypts each backup to your public key. Only your private key can decrypt it, and the private key stays on your computer. To add the recordings, set `backup.recordings` to true. They can add about 100 MB. The voices are the voiceprints of the people that ricky knows. The voiceprints of other utterances, and the names that people gave for voices that ricky does not know yet, stay on the robot. To keep the voices off the backup, set `backup.speakers` to false.
+ricky encrypts each backup to your public key. Only your private key can decrypt it, and the private key stays on your computer. To add the recordings, set `backup.recordings` to true. To add the camera photos, set `backup.photos` to true. Each can add about 100 MB. The voices are the voiceprints of the people that ricky knows. The voiceprints of other utterances, and the names that people gave for voices that ricky does not know yet, stay on the robot. To keep the voices off the backup, set `backup.speakers` to false.
 
 ricky keeps the backups in `~/.local/share/ricky/backups` on the robot. A backup on the robot is lost when its SD card fails, so add a destination off the robot. ricky keeps the 3 newest backups at each destination and deletes the older ones. ricky does not touch other files at a destination.
 

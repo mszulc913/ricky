@@ -1,6 +1,6 @@
 # Dashboard
 
-On the dashboard, you can see the wait to first sound, conversations, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings.
+On the dashboard, you can see the wait to first sound, conversations with the photos that ricky took, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings.
 
 ## Opening it
 

@@ -1,3 +1,5 @@
+import asyncio
+import base64
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from dataclasses import asdict
 
@@ -25,11 +27,14 @@ from ricky.llm.types import (
     UsageEvent,
 )
 from ricky.logging import get_logger
+from ricky.photos import PhotoStore
 
 logger = get_logger()
 
 _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _SSE_DATA_PREFIX = "data:"
+_MISSING_PHOTO = "[photo no longer kept]"
+_TOOL_PHOTOS = "The photos from the tool results above:"
 
 
 class OpenRouterCompletion(Completion):
@@ -38,6 +43,7 @@ class OpenRouterCompletion(Completion):
         api_key: str,
         model: str,
         *,
+        photos: PhotoStore,
         zero_data_retention: bool,
         base_url: str | None = None,
         connect_timeout: float = 10.0,
@@ -51,6 +57,7 @@ class OpenRouterCompletion(Completion):
             max_retries=max_retries,
             backoff=backoff,
         )
+        self._photos = photos
         self._zero_data_retention = zero_data_retention
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
@@ -64,7 +71,9 @@ class OpenRouterCompletion(Completion):
         )
 
     async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
-        payload = _build_payload(self._model, request, self._zero_data_retention)
+        payload = await asyncio.to_thread(
+            _build_payload, self._model, request, self._photos, self._zero_data_retention
+        )
         try:
             async with self._session.post("chat/completions", json=payload) as response:
                 if response.status != 200:
@@ -183,10 +192,12 @@ class _ToolCallAccumulator:
         return tool_call
 
 
-def _build_payload(model: str, request: Request, zero_data_retention: bool) -> dict[str, JsonValue]:
+def _build_payload(
+    model: str, request: Request, photos: PhotoStore, zero_data_retention: bool
+) -> dict[str, JsonValue]:
     payload: dict[str, JsonValue] = {
         "model": model,
-        "messages": _convert_messages(request.messages),
+        "messages": _convert_messages(request.messages, photos),
         "stream": True,
         "provider": {"zdr": zero_data_retention},
     }
@@ -218,22 +229,30 @@ def _reasoning_params(reasoning: Reasoning) -> dict[str, JsonValue]:
     return params
 
 
-def _convert_messages(messages: Sequence[Message]) -> list[JsonValue]:
+# Chat completions reject images in tool messages.
+def _convert_messages(messages: Sequence[Message], photos: PhotoStore) -> list[JsonValue]:
     converted: list[JsonValue] = []
+    tool_images: list[Image] = []
     for message in messages:
+        if message.role != "tool" and tool_images:
+            converted.append(_images_message(tool_images, photos))
+            tool_images = []
         match message.role:
             case "assistant":
                 wire_message = _convert_assistant(message)
             case "tool":
                 wire_message = _convert_tool_message(message)
+                tool_images += [block for block in message.content if isinstance(block, Image)]
             case _:
-                wire_message = _convert_plain_message(message)
+                wire_message = _convert_plain_message(message, photos)
         if wire_message is not None:
             converted.append(wire_message)
+    if tool_images:
+        converted.append(_images_message(tool_images, photos))
     return converted
 
 
-def _convert_plain_message(message: Message) -> dict[str, JsonValue]:
+def _convert_plain_message(message: Message, photos: PhotoStore) -> dict[str, JsonValue]:
     text = message.text
     images = [block for block in message.content if isinstance(block, Image)]
     if message.role != "user" or not images:
@@ -241,11 +260,22 @@ def _convert_plain_message(message: Message) -> dict[str, JsonValue]:
     parts: list[JsonValue] = []
     if text:
         parts.append({"type": "text", "text": text})
-    parts += [
-        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image.content_b64}"}}
-        for image in images
-    ]
+    parts += [_image_part(image, photos) for image in images]
     return {"role": message.role, "content": parts}
+
+
+def _images_message(images: Sequence[Image], photos: PhotoStore) -> dict[str, JsonValue]:
+    parts: list[JsonValue] = [{"type": "text", "text": _TOOL_PHOTOS}]
+    parts += [_image_part(image, photos) for image in images]
+    return {"role": "user", "content": parts}
+
+
+def _image_part(image: Image, photos: PhotoStore) -> dict[str, JsonValue]:
+    jpeg = photos.photo(image.id)
+    if jpeg is None:
+        return {"type": "text", "text": _MISSING_PHOTO}
+    url = f"data:image/jpeg;base64,{base64.b64encode(jpeg).decode()}"
+    return {"type": "image_url", "image_url": {"url": url}}
 
 
 def _convert_assistant(message: Message) -> dict[str, JsonValue] | None:
@@ -278,8 +308,6 @@ def _convert_assistant(message: Message) -> dict[str, JsonValue] | None:
 def _convert_tool_message(message: Message) -> dict[str, JsonValue]:
     if message.tool_call_id is None:
         raise ValueError(f"tool message is missing tool_call_id: {message.text!r}")
-    if any(isinstance(block, Image) for block in message.content):
-        logger.warning("dropping image blocks in tool result message")
     return {
         "role": "tool",
         "tool_call_id": message.tool_call_id,
