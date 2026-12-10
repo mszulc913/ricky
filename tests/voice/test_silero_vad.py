@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import pytest
 
@@ -6,6 +8,8 @@ from ricky.voice.vad import CHUNK_SAMPLES, SileroVAD
 from tests.helpers import SILERO_MODEL
 
 SAMPLE_RATE = 16000
+CHUNKS_TO_RESTART = math.ceil(10 * SAMPLE_RATE / CHUNK_SAMPLES)
+WARMUP_CHUNKS = 16
 
 
 # a glottal pulse train shaped by three formants: close enough to a vowel for Silero to accept it
@@ -38,6 +42,16 @@ def silence(chunk_count: int = 1) -> PCM:
     return np.zeros(CHUNK_SAMPLES * chunk_count, dtype=np.float32)
 
 
+def white_noise(chunk_count: int, rms: float = 0.05) -> PCM:
+    return np.random.default_rng(0).normal(0, rms, CHUNK_SAMPLES * chunk_count).astype(np.float32)
+
+
+# a cleared Silero v6.3 can score this hum above 0.5
+def hum(chunk_count: int) -> PCM:
+    t = np.arange(CHUNK_SAMPLES * chunk_count) / SAMPLE_RATE
+    return (0.2 * np.sin(2 * np.pi * 110 * t)).astype(np.float32)
+
+
 async def test_silence_is_not_speech() -> None:
     vad = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.35)
 
@@ -57,8 +71,9 @@ async def test_speech_is_detected_in_a_multi_chunk_frame() -> None:
 
 async def test_the_activity_carries_the_probability_behind_the_decision() -> None:
     vad = SileroVAD(SILERO_MODEL, threshold=0.4, release_threshold=0.4)
+    pcm = np.concatenate([silence(4), speech_like()])
 
-    activities = [await vad.detect(audio_frame(chunk)) for chunk in chunks(speech_like())]
+    activities = [await vad.detect(audio_frame(chunk)) for chunk in chunks(pcm)]
 
     assert [activity.is_speech for activity in activities] == [
         activity.probability >= 0.4 for activity in activities
@@ -91,6 +106,31 @@ async def test_frame_that_is_not_a_whole_number_of_chunks_is_rejected(sample_cou
 
     with pytest.raises(ValueError, match=str(CHUNK_SAMPLES)):
         await vad.detect(audio_frame(pcm))
+
+
+async def test_speech_after_long_noise_is_heard_as_after_half_a_second_of_it() -> None:
+    noise = white_noise(chunk_count=CHUNKS_TO_RESTART * 2)
+    speech = [audio_frame(chunk) for chunk in chunks(speech_like())]
+    long_wait = SileroVAD(SILERO_MODEL, threshold=0.5, release_threshold=0.35)
+    short_wait = SileroVAD(SILERO_MODEL, threshold=0.5, release_threshold=0.35)
+    for chunk in chunks(noise):
+        await long_wait.detect(audio_frame(chunk))
+    for chunk in chunks(noise[-WARMUP_CHUNKS * CHUNK_SAMPLES :]):
+        await short_wait.detect(audio_frame(chunk))
+    expected = [(await short_wait.detect(frame)).probability for frame in speech]
+
+    heard = [(await long_wait.detect(frame)).probability for frame in speech]
+
+    assert heard == pytest.approx(expected)
+
+
+async def test_steady_hum_stays_far_below_the_threshold_through_a_restart() -> None:
+    vad = SileroVAD(SILERO_MODEL, threshold=0.5, release_threshold=0.35)
+    pcm = hum(CHUNKS_TO_RESTART + WARMUP_CHUNKS)
+
+    probabilities = [(await vad.detect(audio_frame(chunk))).probability for chunk in chunks(pcm)]
+
+    assert max(probabilities[WARMUP_CHUNKS:]) < 0.1
 
 
 async def test_reset_makes_the_detector_behave_like_a_fresh_one() -> None:
