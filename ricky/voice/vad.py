@@ -1,6 +1,7 @@
 import asyncio
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from ricky.voice.onnx import load_session
 
 CHUNK_SAMPLES = 512  # Silero at 16 kHz only accepts 512-sample windows
 SILERO_MODEL_URL = (
-    "https://github.com/snakers4/silero-vad/raw/v6.2.3/src/silero_vad/data/silero_vad.onnx"
+    "https://github.com/snakers4/silero-vad/raw/v6.3/src/silero_vad/data/silero_vad.onnx"
 )
 
 logger = get_logger()
@@ -23,6 +24,10 @@ _CONTEXT_SAMPLES = 64
 # Silero's LSTM state is (batch, hidden, cell)
 _STATE_SHAPE = (2, 1, 128)
 _LEVEL_REPORT_EVERY = 2.0
+# Silero's state drifts in long non-speech until it misses quiet speech: snakers4/silero-vad#726
+_RESTART_AFTER_QUIET = 10.0
+# a cleared model overreacts to sound until it has heard this much of the room
+_WARMUP_CHUNKS = round(0.5 * SAMPLE_RATE / CHUNK_SAMPLES)
 
 
 @dataclass(frozen=True)
@@ -88,6 +93,10 @@ class SileroVAD(VAD):
             logger.debug(event, probability=round(probability, 3), rms=round(rms, 4))
             self._was_speech = is_speech
 
+        self._quiet = 0.0 if is_speech else self._quiet + frame.duration
+        if self._quiet >= _RESTART_AFTER_QUIET:
+            await asyncio.to_thread(self._restart_model)
+
         return VoiceActivity(
             probability=probability,
             is_speech=is_speech,
@@ -96,12 +105,22 @@ class SileroVAD(VAD):
         )
 
     def reset(self) -> None:
-        self._state = np.zeros(_STATE_SHAPE, dtype=np.float32)
-        self._context = np.zeros((1, _CONTEXT_SAMPLES), dtype=np.float32)
+        self._clear_model()
+        self._recent: deque[PCM] = deque(maxlen=_WARMUP_CHUNKS)
         self._was_speech = False
         self._peak_probability = 0.0
         self._peak_rms = 0.0
         self._since_report = 0.0
+
+    def _clear_model(self) -> None:
+        self._state = np.zeros(_STATE_SHAPE, dtype=np.float32)
+        self._context = np.zeros((1, _CONTEXT_SAMPLES), dtype=np.float32)
+        self._quiet = 0.0
+
+    def _restart_model(self) -> None:
+        self._clear_model()
+        for chunk in self._recent:
+            self._score_chunk(chunk)
 
     def _report_level(self, probability: float, rms: float, duration: float) -> None:
         self._peak_probability = max(self._peak_probability, probability)
@@ -122,8 +141,10 @@ class SileroVAD(VAD):
         if len(pcm) == 0 or len(pcm) % CHUNK_SAMPLES:
             raise ValueError(f"frame must be a multiple of {CHUNK_SAMPLES} samples, got {len(pcm)}")
 
+        chunks = pcm.reshape(-1, CHUNK_SAMPLES)
+        self._recent.extend(chunks)
         # every chunk advances the recurrent state, so they all have to be fed in order
-        return max(self._score_chunk(chunk) for chunk in pcm.reshape(-1, CHUNK_SAMPLES))
+        return max(self._score_chunk(chunk) for chunk in chunks)
 
     def _score_chunk(self, chunk: PCM) -> float:
         window = np.concatenate([self._context, chunk[np.newaxis, :]], axis=1)
