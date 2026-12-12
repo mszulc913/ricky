@@ -141,6 +141,7 @@ class VoiceInput:
                 except TranscriptionError:
                     logger.exception("transcription failed")
                     self._failures.report(TranscriptionFailed())
+                    self._conversation.submit_unheard()
                     return
                 if not transcript:
                     return

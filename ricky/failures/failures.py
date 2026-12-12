@@ -92,8 +92,6 @@ def notice_for(failure: Failure) -> str | None:
             return "Your idle motion animation failed."
         case RendererFailed(surface=surface):
             return f"Your last response was not fully delivered, your {surface} failed."
-        case TranscriptionFailed():
-            return "Speech recognition failed; you did not hear what the user said."
         case ResponseFailed(reason=None):
             return "Your last response failed."
         case ResponseFailed(reason=reason):
@@ -103,7 +101,8 @@ def notice_for(failure: Failure) -> str | None:
         case SystemJobFailed(job=job, reason=reason):
             return f"Your {job} system job failed: {reason}"
         case (
-            WakeVerificationFailed()
+            TranscriptionFailed()
+            | WakeVerificationFailed()
             | ResponseTeardownFailed()
             | TurnSaveFailed()
             | SessionCloseFailed()

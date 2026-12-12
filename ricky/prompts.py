@@ -78,6 +78,11 @@ BACKGROUND_RESULT_RULES = "Pass it on when it matters to the human."
 
 FAILURE_RULES = "Mention it only when it matters to the conversation."
 
+UNHEARD_SPEECH = (
+    "Speech recognition failed; you did not hear what the user said. The human is waiting for "
+    "your answer: say that you did not catch it and ask them to say it again."
+)
+
 
 _EMOTION_TAGS_SECTION = """\
 <emotion>

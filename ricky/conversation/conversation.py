@@ -28,6 +28,7 @@ from ricky.llm.context import AgentContext, Draft
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.types import EndSession, StayQuiet, TurnEvent
 from ricky.logging import get_logger
+from ricky.prompts import UNHEARD_SPEECH
 from ricky.robot import Activity, MotionDevice
 from ricky.speakers import SpeakerRecognition, Speakers
 from ricky.tracing import (
@@ -168,6 +169,10 @@ class Conversation:
             )
         self.wake()
         self._start_turn()
+
+    def submit_unheard(self) -> None:
+        self.wake()
+        self._notify(UNHEARD_SPEECH, delivery=Delivery.NOW)
 
     def notify(self, text: str) -> None:
         self._notify(text, delivery=Delivery.WAKE)

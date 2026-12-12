@@ -67,10 +67,6 @@ def noticed(failure: str, span_context: SpanContext = INVALID_SPAN_CONTEXT) -> T
             "Your last response was not fully delivered, your speech failed.",
         ),
         (
-            TranscriptionFailed(),
-            "Speech recognition failed; you did not hear what the user said.",
-        ),
-        (
             ResponseFailed(None),
             "Your last response failed.",
         ),
@@ -108,6 +104,7 @@ async def test_a_reported_failure_sounds_the_error_and_leaves_its_notice(
 @pytest.mark.parametrize(
     "failure",
     [
+        TranscriptionFailed(),
         WakeVerificationFailed(),
         ResponseTeardownFailed(),
         TurnSaveFailed(),
@@ -143,7 +140,7 @@ async def test_a_second_failure_within_the_cooldown_leaves_its_notice_without_a_
 
     with capture_logs() as logs:
         failures.report(MotionAnimationFailed())
-        failures.report(TranscriptionFailed())
+        failures.report(RendererFailed("speech"))
         await asyncio.sleep(0)
 
     assert sounded(logs) == ["error"]
@@ -156,7 +153,7 @@ async def test_a_second_failure_within_the_cooldown_leaves_its_notice_without_a_
                         content='<system-notice at="2026-11-05 14:02">'
                         f"Your idle motion animation failed.\n{FAILURE_RULES}</system-notice>\n"
                         '<system-notice at="2026-11-05 14:02">'
-                        "Speech recognition failed; you did not hear what the user said.\n"
+                        "Your last response was not fully delivered, your speech failed.\n"
                         f"{FAILURE_RULES}</system-notice>"
                     )
                 ],
@@ -173,14 +170,11 @@ async def test_a_second_failure_within_the_cooldown_leaves_its_notice_without_a_
 async def test_a_notice_keeps_the_span_of_the_failure_that_left_it() -> None:
     failures, inbox = build()
 
-    with trace.get_tracer(__name__).start_as_current_span("speech_to_text") as span:
-        failures.report(TranscriptionFailed())
+    with trace.get_tracer(__name__).start_as_current_span("motion") as span:
+        failures.report(MotionAnimationFailed())
     await asyncio.sleep(0)
 
-    assert inbox.take() == noticed(
-        "Speech recognition failed; you did not hear what the user said.",
-        span.get_span_context(),
-    )
+    assert inbox.take() == noticed("Your idle motion animation failed.", span.get_span_context())
 
 
 async def test_the_cooldown_lets_a_later_failure_sound(monkeypatch: pytest.MonkeyPatch) -> None:
