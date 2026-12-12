@@ -96,6 +96,7 @@ async def test_the_first_poll_reports_a_stored_session() -> None:
                 "background": False,
                 "turns": 1,
                 "tokens": 120,
+                "fallbacks": 0,
                 "duration": 3.0,
                 "live": True,
             }
@@ -142,6 +143,7 @@ async def test_system_messages_are_not_streamed() -> None:
             "background": False,
             "turns": 1,
             "tokens": 0,
+            "fallbacks": 0,
             "duration": None,
             "live": True,
         }
@@ -173,6 +175,7 @@ async def test_an_appended_entry_is_reported_with_its_updated_row() -> None:
                 "background": False,
                 "turns": 1,
                 "tokens": 120,
+                "fallbacks": 0,
                 "duration": 3.0,
                 "live": True,
             }
@@ -231,6 +234,7 @@ async def test_a_summary_updates_the_row_without_a_new_entry() -> None:
             "background": False,
             "turns": 1,
             "tokens": 0,
+            "fallbacks": 0,
             "duration": None,
             "live": True,
         }
@@ -273,6 +277,7 @@ async def test_the_watcher_reports_changes_without_an_explicit_poll() -> None:
                 "background": False,
                 "turns": 1,
                 "tokens": 0,
+                "fallbacks": 0,
                 "duration": 0.0,
                 "live": True,
             }

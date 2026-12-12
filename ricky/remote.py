@@ -128,7 +128,7 @@ def _rsync_options(owner: str) -> list[str]:
         "--no-owner",
         "--no-group",
         f"--chown={owner}:{owner}",
-        "--exclude=__pycache__",
+        "--filter=-p __pycache__/",
     ]
 
 

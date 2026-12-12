@@ -326,6 +326,7 @@ async def test_the_vitals_report_missing_telemetry_with_the_wake_thresholds(
             "speed": empty,
             "audio": empty,
             "wakes": [],
+            "errors": [],
             "wake_thresholds": {"threshold": 0.4, "trusted_threshold": 0.9},
         },
     )
@@ -566,6 +567,7 @@ async def test_the_conversation_stream_sends_new_entries(
             "background": False,
             "turns": 1,
             "tokens": 0,
+            "fallbacks": 0,
             "duration": None,
             "live": True,
         }
@@ -585,6 +587,7 @@ async def test_the_conversation_stream_sends_new_entries(
             "background": False,
             "turns": 1,
             "tokens": 0,
+            "fallbacks": 0,
             "duration": 0.0,
             "live": True,
         }

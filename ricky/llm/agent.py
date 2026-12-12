@@ -19,7 +19,7 @@ from ricky.llm.types import (
     TurnEvent,
 )
 from ricky.logging import get_logger
-from ricky.tracing import EXECUTE_TOOL
+from ricky.tracing import EXECUTE_TOOL, TOOL_NAME
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -103,7 +103,7 @@ class Agent:
 def _tool_attributes(tool_call: ToolCall, tool: Tool | None) -> dict[str, str]:
     attributes = {
         "gen_ai.operation.name": EXECUTE_TOOL,
-        "gen_ai.tool.name": tool_call.name,
+        TOOL_NAME: tool_call.name,
         "gen_ai.tool.type": "function",
         "gen_ai.tool.call.id": tool_call.id,
         "gen_ai.tool.call.arguments": tool_call.arguments,

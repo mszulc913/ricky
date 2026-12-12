@@ -98,7 +98,9 @@ class SessionStats:
             if isinstance(entry, MessageEntry | SummaryEntry) and entry.usage is not None:
                 add_usage(self.usage, entry.usage)
 
-    def row(self, metadata: SessionMetadata, *, now: datetime | None = None) -> dict[str, object]:
+    def row(
+        self, metadata: SessionMetadata, *, fallbacks: int, now: datetime | None = None
+    ) -> dict[str, object]:
         last = self.last_at or metadata.timestamp
         duration = (
             (self.last_at - self.first_at).total_seconds()
@@ -114,6 +116,7 @@ class SessionStats:
             "background": metadata.background,
             "turns": len(self.turns),
             "tokens": self.usage["input"] + self.usage["output"],
+            "fallbacks": fallbacks,
             "duration": duration,
             "live": ((now or datetime.now(UTC)) - last).total_seconds() < _LIVE_SECONDS,
         }
@@ -121,7 +124,7 @@ class SessionStats:
 
 async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
     store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
-    rows: list[dict[str, object]] = []
+    found: list[tuple[SessionMetadata, SessionStats]] = []
     needle = search.casefold().strip()
     now = datetime.now(UTC)
     async for session in store.recent_sessions():
@@ -134,8 +137,13 @@ async def sessions(config: Config, search: str = "") -> list[dict[str, object]]:
         ]
         if needle and needle not in "\n".join(searchable).casefold():
             continue
-        rows.append(SessionStats.from_session(session).row(session.metadata, now=now))
-    return rows
+        found.append((session.metadata, SessionStats.from_session(session)))
+    turns = [turn for _metadata, stats in found for turn in stats.turns]
+    fallen = await asyncio.to_thread(queries.fallback_turns, turns)
+    return [
+        stats.row(metadata, fallbacks=len(stats.turns & fallen), now=now)
+        for metadata, stats in found
+    ]
 
 
 async def session_detail(config: Config, session_id: str) -> dict[str, object] | None:

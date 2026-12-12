@@ -383,6 +383,8 @@ async function vitals() {
     text_to_speech: { label: "Text-to-speech", color: colors.tts, p50: "Synthesis", speed: "Real-time factor" },
     execute_tool: { label: "Tools", color: colors.tools, p50: "Duration", speed: "Calls" },
   };
+  const fallbackTurns = (stage) => turns.filter((turn) => (turn.failures || []).some((failure) => failure.stage === stage && failure.fallback_to)).length;
+  const errors = data.errors || [];
   const turnSeries = (read) => turns.map((turn) => ({ at: turn.started / 1e6, value: read(turn) }));
   const trendSeries = (read) =>
     trendSessions.map((item) => ({ at: item.started / 1e6, value: read(item) }));
@@ -517,8 +519,9 @@ async function vitals() {
             const sub = isChat
               ? data.speed?.p95 ? `p50 / p95 ${data.speed.p95} tok/s` : ""
               : rtf ? `${(1 / rtf).toFixed(1).replace(/\.0$/, "")}× faster than real time` : "";
+            const fallbacks = fallbackTurns(stage);
             return `<article class="stage-chart">
-              <div class="stage-chart-head"><i style="background:${meta.color}"></i><h3>${esc(meta.label)}</h3><span>${summary?.model ? `[${esc(summary.model)}]` : ""}</span></div>
+              <div class="stage-chart-head"><i style="background:${meta.color}"></i><h3>${esc(meta.label)}</h3><span>${summary?.model ? `[${esc(summary.model)}]` : ""}</span>${fallbacks ? `<span class="fallback-count">${num(fallbacks)} ${fallbacks === 1 ? "turn" : "turns"} fell back</span>` : ""}</div>
               <div class="stage-stats">
                 <div><span>${esc(meta.p50)} / p50</span><span class="stage-value">${figure(ms(summary?.p50))}</span></div>
                 <div><span>p95</span><span class="stage-value red">${figure(ms(summary?.p95))}</span></div>
@@ -571,6 +574,13 @@ async function vitals() {
         <span><i style="background:${colors.threshold}"></i>threshold <b>${num(thresholds.threshold, 2)}</b> / trusted <b>${num(thresholds.trusted_threshold, 2)}</b></span>
       </div>
       <div class="wake-chart">${wakeChart}</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title"><h2>errors</h2><span>${num(errors.length)} failed ${errors.length === 1 ? "step" : "steps"} / 14 d</span></div>
+      <table><thead><tr><th>at</th><th>step</th><th>model</th><th>error</th><th></th></tr></thead>
+        <tbody>${errors.map(errorRow).join("") || '<tr><td colspan="5" class="empty">No errors in the last 14 days.</td></tr>'}</tbody>
+      </table>
     </section>
 
     <section class="panel">
@@ -889,6 +899,41 @@ const timelineLabels = {
   text_to_speech: "Text-to-speech",
 };
 
+const INPUT_STAGES = new Set(["speech_to_text", "speaker_embedding"]);
+
+function failureTarget(failure) {
+  return failure.fallback_to ? `${failure.model} → ${failure.fallback_to}` : failure.model || "";
+}
+
+function failureReason(failure) {
+  return failure.message || failure.error_type || "";
+}
+
+function failuresMarkup(failures) {
+  if (!failures.length) return "";
+  return `<div class="failures">${failures
+    .map((failure) => {
+      const kind = failure.fallback_to ? "fallback" : "error";
+      return `<div class="failure ${kind}"><span class="failure-kind">${kind}</span><span>${esc(timelineLabels[failure.stage] || failure.stage)}</span><span class="mono">${esc(failureTarget(failure))}</span><span class="failure-reason">${esc(failureReason(failure))}</span></div>`;
+    })
+    .join("")}</div>`;
+}
+
+function placedFailures(turn, onInput) {
+  return (turn?.failures || []).filter((failure) => INPUT_STAGES.has(failure.stage) === onInput);
+}
+
+function errorRow(failure) {
+  const session = failure.session_id ? `<a href="/conversations#${encodeURIComponent(failure.session_id)}">session</a>` : "";
+  return `<tr>
+    <td class="mono">${esc(moment(failure.at / 1e6))}</td>
+    <td>${esc(timelineLabels[failure.stage] || failure.stage)}${failure.fallback_to ? ' <span class="failure-kind fallback">fallback</span>' : ""}</td>
+    <td class="mono">${esc(failureTarget(failure))}</td>
+    <td><span class="error">${esc(failureReason(failure))}</span></td>
+    <td>${session}</td>
+  </tr>`;
+}
+
 const timelineColors = {
   speech_to_text: "#83a598",
   speaker_embedding: "#fe8019",
@@ -1105,7 +1150,7 @@ function renderSessionList() {
 
 function sessionItem(session) {
   return `<button class="session-item" data-id="${esc(session.id)}" data-timestamp="${new Date(session.timestamp).getTime()}" aria-selected="${state.session === session.id}">
-    <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.background ? '<span class="job">job</span>' : ""}${session.live ? '<span class="live">live</span>' : ""}</span>
+    <span class="session-title"><span class="session-mark"></span><strong>${esc(session.summary?.title || session.name)}</strong>${session.background ? '<span class="job">job</span>' : ""}${session.fallbacks ? `<span class="fallback">${num(session.fallbacks)} fallback</span>` : ""}${session.live ? '<span class="live">live</span>' : ""}</span>
     <small>${esc(date(session.timestamp))} / ${num(session.turns)} turns / ${Math.round(session.duration || 0)}s / ${num(session.tokens)} tok</small>
   </button>`;
 }
@@ -1335,9 +1380,14 @@ function transcriptContext(session, rendered = new Set()) {
     used,
     measured,
     turns: new Map((session.turns || []).map((item) => [item.trace_id, item])),
+    lastAnswers: lastAnswers(session.entries),
     recordingIds: session.recording_ids || {},
     cacheStatuses: cacheStatuses(session.entries),
   };
+}
+
+function lastAnswers(entries) {
+  return new Map(entries.filter((entry) => entry.role === "assistant" && entry.text).map((entry) => [entry.trace_id, entry.id]));
 }
 
 function cacheStatuses(entries) {
@@ -1365,7 +1415,7 @@ function renderTranscriptEntry(entry, context) {
   if (entry.role === "user") {
     const first = !context.measured.has(entry.trace_id);
     if (first) context.measured.add(entry.trace_id);
-    return renderUserMessage(entry, first ? turn : null, first ? context.recordingIds[entry.trace_id] || [] : []);
+    return renderUserMessage(entry, first ? turn : null, first ? context.recordingIds[entry.trace_id] || [] : [], context.lastAnswers.has(entry.trace_id));
   }
   if (entry.role === "assistant") {
     const calls = entry.blocks.filter((block) => block.type === "tool_call");
@@ -1385,7 +1435,7 @@ function renderTranscriptEntry(entry, context) {
           .map((block, index) => renderContext("thinking", `thinking-${entry.id}-${index}`, "R", "Reasoning", block.content))
           .join("")
       : "";
-    const answer = entry.text ? renderAssistantMessage(entry, turn, cache) : "";
+    const answer = entry.text ? renderAssistantMessage(entry, turn, cache, context.lastAnswers.get(entry.trace_id) === entry.id) : "";
     return thinking + answer + rows;
   }
   if (entry.role === "tool") {
@@ -1454,18 +1504,19 @@ function refreshMetadata(detail) {
   const recordings = new Map([...document.querySelectorAll("#session-detail [data-recording-entry]")].map((node) => [node.dataset.recordingEntry, node]));
   const turns = new Map((detail.turns || []).map((item) => [item.trace_id, item]));
   const recordingIds = detail.recording_ids || {};
+  const answers = lastAnswers(detail.entries);
   const measured = new Set();
   for (const entry of detail.entries) {
     if (entry.role === "user") {
       const first = !measured.has(entry.trace_id);
       if (first) measured.add(entry.trace_id);
       const slot = slots.get(entry.id);
-      if (slot && first) slot.innerHTML = turns.has(entry.trace_id) ? userMeta(turns.get(entry.trace_id)) : "";
+      if (slot && first) slot.innerHTML = turns.has(entry.trace_id) ? userMeta(turns.get(entry.trace_id), answers.has(entry.trace_id)) : "";
       const controls = recordings.get(entry.id);
       if (controls && first) controls.innerHTML = (recordingIds[entry.trace_id] || []).map(recordingControls).join("");
     } else if (entry.role === "assistant") {
       const slot = slots.get(entry.id);
-      if (slot) slot.innerHTML = assistantMetaMarkup(entry, turns.get(entry.trace_id));
+      if (slot) slot.innerHTML = assistantMetaMarkup(entry, turns.get(entry.trace_id), answers.get(entry.trace_id) === entry.id);
     }
   }
 }
@@ -1527,9 +1578,9 @@ function messageShell(entry, body, roleClass, letter, label, meta = "") {
   </article>`;
 }
 
-function renderUserMessage(entry, turn, recordingIds) {
+function renderUserMessage(entry, turn, recordingIds, answered) {
   const controls = `<span class="meta-slot" data-recording-entry="${esc(entry.id)}">${recordingIds.map(recordingControls).join("")}</span>`;
-  const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${turn ? userMeta(turn) : ""}</span>`;
+  const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${turn ? userMeta(turn, answered) : ""}</span>`;
   return messageShell(entry, body, "user", "U", "You", controls);
 }
 
@@ -1538,7 +1589,7 @@ function recordingControls(recordingId) {
   return `<button type="button" class="chip play" data-recording-id="${esc(recordingId)}" aria-pressed="${active}">${active ? "stop" : "play"}</button><a class="chip" href="/recordings#${encodeURIComponent(recordingId)}">open</a>`;
 }
 
-function userMeta(turn) {
+function userMeta(turn, answered) {
   const stt = turn.stages.find((stage) => stage.stage === "speech_to_text");
   const parts = [
     stt ? ["stt", ms(stt.ms)] : null,
@@ -1546,18 +1597,20 @@ function userMeta(turn) {
     turn.wait_ms !== null ? ["wait", ms(turn.wait_ms)] : null,
     turn.speech_seconds ? ["audio", `${turn.speech_seconds.toFixed(1)} s`] : null,
   ].filter(Boolean);
-  return `<div class="chips">${parts.map(([key, value]) => `<span class="chip">${esc(key)} <b>${esc(value)}</b></span>`).join("")}</div>`;
+  const failures = answered ? placedFailures(turn, true) : turn.failures || [];
+  return `<div class="chips">${parts.map(([key, value]) => `<span class="chip">${esc(key)} <b>${esc(value)}</b></span>`).join("")}</div>${failuresMarkup(failures)}`;
 }
 
-function renderAssistantMessage(entry, turn, cache) {
-  const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${assistantMetaMarkup(entry, turn)}</span>`;
+function renderAssistantMessage(entry, turn, cache, last) {
+  const body = `<p>${esc(entry.text)}</p><span class="meta-slot" data-meta-entry="${esc(entry.id)}">${assistantMetaMarkup(entry, turn, last)}</span>`;
   const model = entry.model || turn?.model;
   const meta = `${cache}${model ? `<span class="model">${esc(model)}</span>` : ""}`;
   return messageShell(entry, body, "assistant", "R", "Me", meta);
 }
 
-function assistantMetaMarkup(entry, turn) {
-  return entry.text && turn && state.showTimings ? latencyBar(turn) : "";
+function assistantMetaMarkup(entry, turn, last) {
+  const timings = entry.text && turn && state.showTimings ? latencyBar(turn) : "";
+  return timings + (last ? failuresMarkup(placedFailures(turn, false)) : "");
 }
 
 function latencyBar(turn) {
