@@ -14,7 +14,29 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
 from ricky.voice.wake.openwakeword import FeatureModels
-from tests.helpers import EMBEDDING_MODEL, MELSPECTROGRAM_MODEL, RecordedTelemetry
+from tests.helpers import (
+    EMBEDDING_MODEL,
+    MELSPECTROGRAM_MODEL,
+    RECORDING_COMMAND,
+    RecordedCommands,
+    RecordedTelemetry,
+)
+
+
+# The real ssh and rsync reach a robot; these stand-ins record how they were called.
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RecordedCommands:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("ssh", "rsync"):
+        command = bin_dir / name
+        command.write_text(RECORDING_COMMAND, encoding="utf-8")
+        command.chmod(0o755)
+    recorded = RecordedCommands(calls=tmp_path / "calls", stdin=tmp_path / "stdin")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("CALLS", str(recorded.calls))
+    monkeypatch.setenv("OUTPUT", "")
+    return recorded
 
 
 @pytest.fixture(scope="session")

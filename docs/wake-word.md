@@ -26,4 +26,4 @@ To use another phrase, train an [openWakeWord](https://github.com/dscripka/openW
 
 `ricky deploy --copy-settings` copies the model to the robot.
 
-To record training clips through the robot's microphone, run `ricky wake-record <dir>`. ricky stops on the robot while you record. To record through the microphone of this computer, run `ricky wake-record-here <dir>`.
+To record training clips through the robot's microphone, run `ricky wake-record <dir>`. ricky stops on the robot while you record. To record through the microphone of this computer, run `ricky wake-record --local <dir>`.

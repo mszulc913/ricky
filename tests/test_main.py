@@ -15,6 +15,8 @@ from ricky.log_reader import log_tail
 from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
 from ricky.paths import settings_path
 from ricky.remote import ShellHost
+from ricky.service import RICKY_BINARY
+from tests.helpers import SSH, RecordedCommands
 
 DEPLOYABLE_SETTINGS = {
     "api": {"url": "https://api.example/v1", "key": "sekret"},
@@ -85,6 +87,161 @@ def test_parse_args(
     assert args.command == command
     assert args.text is text
     assert args.debug is debug
+
+
+@pytest.mark.parametrize(
+    ("argv", "environment", "target"),
+    [
+        (["deploy"], {}, "pollen@reachy-mini.local"),
+        (["deploy"], {"RICKY_TARGET": "pollen@desk"}, "pollen@desk"),
+        (["deploy", "--target", "pollen@shelf"], {"RICKY_TARGET": "pollen@desk"}, "pollen@shelf"),
+        (["restore"], {"RICKY_TARGET": "pollen@desk"}, "pollen@desk"),
+        (["wake-record", "clips"], {"RICKY_TARGET": "pollen@desk"}, "pollen@desk"),
+        (["remote", "config"], {"RICKY_TARGET": "pollen@desk"}, "pollen@desk"),
+    ],
+)
+def test_a_robot_command_takes_its_target_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], environment: dict[str, str], target: str
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, "argv", ["ricky", *argv])
+
+    args = _parse_args()
+
+    assert args.target == target
+
+
+@pytest.mark.parametrize(
+    ("argv", "local"),
+    [
+        (["wake-record", "clips"], False),
+        (["wake-record", "clips", "--local"], True),
+    ],
+)
+def test_the_wake_record_command_records_here_only_with_local(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], local: bool
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", *argv])
+
+    args = _parse_args()
+
+    assert (args.command, args.out, args.local) == ("wake-record", Path("clips"), local)
+
+
+def test_the_wake_record_command_takes_a_target_or_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        sys, "argv", ["ricky", "wake-record", "clips", "--local", "--target", "pollen@desk"]
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        _parse_args()
+
+    assert excinfo.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("argv", "probe", "remote_command"),
+    [
+        (
+            ["remote", "--target", "pollen@robot", "dashboard", "--show-token"],
+            "dashboard --help",
+            "dashboard --show-token",
+        ),
+        (["remote", "--target", "pollen@robot", "config"], "config --help", "config"),
+        (
+            ["--debug", "remote", "--target", "pollen@robot", "backup"],
+            "backup --help",
+            "--debug backup",
+        ),
+        (
+            ["remote", "--target", "pollen@robot", "setup", "llm", "tts"],
+            "setup --help",
+            "setup llm tts",
+        ),
+    ],
+)
+def test_the_remote_command_checks_the_robot_and_runs_the_command_there(
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: RecordedCommands,
+    argv: list[str],
+    probe: str,
+    remote_command: str,
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", *argv])
+
+    main()
+
+    assert recorded.argvs() == [
+        [*SSH, "pollen@robot", f"{RICKY_BINARY} {probe}"],
+        [*SSH, "-t", "pollen@robot", f"{RICKY_BINARY} {remote_command}"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        (2, "ricky on pollen@robot cannot run `setup`; run `ricky deploy` to update it"),
+        (127, "ricky on pollen@robot cannot run `setup`; run `ricky deploy` to update it"),
+        (
+            255,
+            (
+                "command failed (255): ssh -o ControlMaster=auto -o 'ControlPath=~/.ssh/ricky-%C' "
+                f"-o ControlPersist=60 pollen@robot '{RICKY_BINARY} setup --help'"
+            ),
+        ),
+    ],
+)
+def test_the_remote_command_refuses_a_robot_that_cannot_run_it(
+    monkeypatch: pytest.MonkeyPatch, recorded: RecordedCommands, code: int, message: str
+) -> None:
+    monkeypatch.setenv("FAILING", "--help")
+    monkeypatch.setenv("FAILING_CODE", str(code))
+    monkeypatch.setattr(sys, "argv", ["ricky", "remote", "--target", "pollen@robot", "setup"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        main()
+
+    assert excinfo.value.code == message
+    assert recorded.argvs() == [[*SSH, "pollen@robot", f"{RICKY_BINARY} setup --help"]]
+
+
+@pytest.mark.parametrize(
+    ("argv", "sections"),
+    [
+        (["setup"], []),
+        (["setup", "llm", "tts"], ["llm", "tts"]),
+    ],
+)
+def test_the_setup_command_takes_the_sections_to_set_up(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], sections: list[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", *argv])
+
+    args = _parse_args()
+
+    assert (args.command, args.sections) == ("setup", sections)
+
+
+def test_the_setup_command_refuses_an_unknown_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", "setup", "camera"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        _parse_args()
+
+    assert excinfo.value.code == 2
+
+
+@pytest.mark.parametrize("command", ["reachy", "local", "deploy", "restore", "wake-record"])
+def test_the_remote_command_refuses_a_command_that_does_not_run_on_the_robot(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["ricky", "remote", command])
+
+    with pytest.raises(SystemExit) as excinfo:
+        _parse_args()
+
+    assert excinfo.value.code == 2
 
 
 @pytest.mark.parametrize(

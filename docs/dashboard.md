@@ -6,7 +6,7 @@ On the dashboard, you can see the wait to first sound, conversations with the ph
 
 `ricky deploy` installs the dashboard on the robot. If you do not want it, set `dashboard.enabled` to false. To start it by hand, run `uv run ricky dashboard`.
 
-Get the token with `ricky dashboard --show-token`. Open `https://<robot-ip>:8080` from the same network, accept the self-signed certificate, and enter the token. To sign out all devices, run `ricky dashboard --rotate-token`.
+Get the token with `uv run ricky remote dashboard --show-token`. Open `https://<robot-ip>:8080` from the same network, accept the self-signed certificate, and enter the token. To sign out all devices, run `uv run ricky remote dashboard --rotate-token`.
 
 ## Recordings
 

@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Protocol
 
 from ricky.logging import get_logger
+from ricky.service import RICKY_BINARY
 
 logger = get_logger()
 
 ROOT_USER = "root"
 
+_SSH_CONNECTION_FAILED = 255
 _SSH = (
     "ssh",
     "-o", "ControlMaster=auto",
@@ -20,6 +22,12 @@ _SSH = (
 
 
 class RemoteError(Exception): ...
+
+
+class CommandFailedError(RemoteError):
+    def __init__(self, message: str, *, returncode: int) -> None:
+        super().__init__(message)
+        self.returncode = returncode
 
 
 class Host(Protocol):
@@ -121,6 +129,18 @@ class ShellHost:
         return [*_SSH, *(["-t"] if terminal else []), self.target, shlex.join(parts)]
 
 
+def require_ricky_command(host: Host, command: Sequence[str]) -> None:
+    try:
+        host.capture([str(RICKY_BINARY), *command, "--help"])
+    except CommandFailedError as e:
+        if e.returncode == _SSH_CONNECTION_FAILED:
+            raise
+        raise RemoteError(
+            f"ricky on {host.name} cannot run `{shlex.join(command)}`; "
+            "run `ricky deploy` to update it"
+        ) from e
+
+
 def _rsync_options(owner: str) -> list[str]:
     return [
         "-a",
@@ -154,9 +174,10 @@ def _run_process(
         raise RemoteError(f"{argv[0]} not found") from e
     except subprocess.CalledProcessError as e:
         detail = (e.stderr or b"").decode(errors="replace").strip()
-        raise RemoteError(
+        raise CommandFailedError(
             f"command failed ({e.returncode}): {shlex.join(argv)}"
-            + (f": {detail}" if detail else "")
+            + (f": {detail}" if detail else ""),
+            returncode=e.returncode,
         ) from e
     except OSError as e:
         raise RemoteError(f"could not run {shlex.join(argv)}: {e}") from e

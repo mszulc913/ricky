@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
@@ -31,10 +32,13 @@ from ricky.dashboard.errors import DashboardError
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
-from ricky.remote import RemoteError, ShellHost
+from ricky.remote import RemoteError, ShellHost, require_ricky_command
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
+from ricky.robot.reachy import open_reachy_audio
 from ricky.runtime import serve
-from ricky.service import DASHBOARD_SERVICE, RICKY_LOCAL_SERVICE
+from ricky.service import DASHBOARD_SERVICE, RICKY_BINARY, RICKY_LOCAL_SERVICE
+from ricky.setup.command import set_up
+from ricky.setup.wizard import SECTIONS
 from ricky.voice.onnx import download_model
 from ricky.voice.tts import TextToSpeechError
 from ricky.voice.vad import SILERO_MODEL_URL, SileroVAD
@@ -43,11 +47,16 @@ from ricky.wake_record.robot import record_wake_clips_on_robot
 from ricky.wake_record.session import (
     DEFAULT_MAX_TAKE_SECONDS,
     WakeRecordingError,
-    open_robot_microphone,
     record_wake_clips,
 )
 
 logger = get_logger()
+
+_REMOTE_COMMANDS = ("setup", "config", "dashboard", "backup")
+_TARGET_HELP = (
+    "SSH destination of the robot, for example pollen@reachy.local; "
+    "defaults to RICKY_TARGET, then pollen@reachy-mini.local"
+)
 
 
 def main() -> None:
@@ -90,6 +99,10 @@ def main() -> None:
                 sys.stdout.write(format_settings(config))
             case "default-config":
                 _print_default_config()
+            case "setup":
+                setup_logging(level="debug" if args.debug else "error")
+                with suppress(KeyboardInterrupt):
+                    asyncio.run(set_up(open_config_store(), args.sections or SECTIONS))
             case "dashboard":
                 setup_logging(level="debug" if args.debug else "info", service=DASHBOARD_SERVICE)
                 store = _build_config_store(debug=args.debug)
@@ -99,20 +112,20 @@ def main() -> None:
                     sys.stdout.write(ensure_token(store) + "\n")
                 else:
                     run_dashboard(store)
-            case "wake-record":
+            case "wake-record" if not args.local:
                 setup_logging(level="info")
                 with suppress(KeyboardInterrupt):
                     record_wake_clips_on_robot(
                         ShellHost(args.target), args.out, max_take_seconds=args.max_take_seconds
                     )
-            case "wake-record-here":
+            case "wake-record":
                 setup_logging(level="warning")
                 config_store = open_config_store()
                 stt = config_store.current.stt
                 with suppress(KeyboardInterrupt):
                     asyncio.run(
                         record_wake_clips(
-                            open_robot_microphone(config_store.current.audio.processor),
+                            open_reachy_audio(config_store.current.audio.processor),
                             lambda: SileroVAD(
                                 download_model(SILERO_MODEL_URL),
                                 threshold=stt.vad_threshold,
@@ -123,6 +136,14 @@ def main() -> None:
                             max_take_seconds=args.max_take_seconds,
                         )
                     )
+            case "remote":
+                setup_logging(level="debug" if args.debug else "info")
+                robot = ShellHost(args.target)
+                require_ricky_command(robot, [args.remote_command])
+                debug = ["--debug"] if args.debug else []
+                robot.run_interactive(
+                    [str(RICKY_BINARY), *debug, args.remote_command, *args.arguments]
+                )
     except (
         BackupError,
         ConfigError,
@@ -249,20 +270,21 @@ def _parse_args() -> argparse.Namespace:
         help="read stdin instead of the microphone, and print instead of speaking",
     )
 
+    setup_parser = subparsers.add_parser(
+        "setup", help="choose the API, language, chat models, speech-to-text models and voices"
+    )
+    setup_parser.add_argument(
+        "sections",
+        nargs="*",
+        choices=SECTIONS,
+        metavar="section",
+        help=f"parts to set up, all when none is given: {', '.join(SECTIONS)}",
+    )
+
     subparsers.add_parser("config", help="list the available settings with descriptions")
 
     deploy_parser = subparsers.add_parser("deploy", help="install and restart ricky on the robot")
-    host = deploy_parser.add_mutually_exclusive_group()
-    host.add_argument(
-        "--target",
-        default="pollen@reachy-mini.local",
-        help="SSH destination of the robot, for example pollen@reachy.local",
-    )
-    host.add_argument(
-        "--local",
-        action="store_true",
-        help="deploy on this host instead of over SSH",
-    )
+    _add_target_arguments(deploy_parser, local_help="deploy on this host instead of over SSH")
     deploy_parser.add_argument(
         "--project-root",
         type=Path,
@@ -301,17 +323,7 @@ def _parse_args() -> argparse.Namespace:
         default=LATEST,
         help=f"name of the backup, defaults to {LATEST}",
     )
-    restore_host = restore_parser.add_mutually_exclusive_group()
-    restore_host.add_argument(
-        "--target",
-        default="pollen@reachy-mini.local",
-        help="SSH destination of the robot",
-    )
-    restore_host.add_argument(
-        "--local",
-        action="store_true",
-        help="restore on this host instead of over SSH",
-    )
+    _add_target_arguments(restore_parser, local_help="restore on this host instead of over SSH")
     _add_backup_fetch_arguments(restore_parser)
 
     subparsers.add_parser("default-config", help="print a default settings file to stdout")
@@ -339,10 +351,8 @@ def _parse_args() -> argparse.Namespace:
         type=Path,
         help="directory to add the clips to, as positive|negative|ambient",
     )
-    wake_record_parser.add_argument(
-        "--target",
-        default="pollen@reachy-mini.local",
-        help="SSH destination of the robot to record on",
+    _add_target_arguments(
+        wake_record_parser, local_help="record through the microphone of this host"
     )
     wake_record_parser.add_argument(
         "--max-take-seconds",
@@ -351,25 +361,33 @@ def _parse_args() -> argparse.Namespace:
         help="longest free take in seconds",
     )
 
-    wake_record_here_parser = subparsers.add_parser(
-        "wake-record-here",
-        help="record wake word clips in this process, guided in the terminal",
+    remote_parser = subparsers.add_parser(
+        "remote", help="run a ricky command on the robot over SSH"
     )
-    wake_record_here_parser.add_argument(
-        "out",
-        type=Path,
-        help="directory to add the clips to, as positive|negative|ambient",
+    remote_parser.add_argument("--target", default=_default_target(), help=_TARGET_HELP)
+    remote_parser.add_argument(
+        "remote_command",
+        choices=_REMOTE_COMMANDS,
+        metavar="command",
+        help=f"one of: {', '.join(_REMOTE_COMMANDS)}",
     )
-    wake_record_here_parser.add_argument(
-        "--max-take-seconds",
-        type=float,
-        default=DEFAULT_MAX_TAKE_SECONDS,
-        help="longest free take in seconds",
+    remote_parser.add_argument(
+        "arguments", nargs=argparse.REMAINDER, help="arguments of the command"
     )
 
     args = parser.parse_args()
     args.command = args.command or "reachy"
     return args
+
+
+def _add_target_arguments(parser: argparse.ArgumentParser, *, local_help: str) -> None:
+    host = parser.add_mutually_exclusive_group()
+    host.add_argument("--target", default=_default_target(), help=_TARGET_HELP)
+    host.add_argument("--local", action="store_true", help=local_help)
+
+
+def _default_target() -> str:
+    return os.environ.get("RICKY_TARGET", "pollen@reachy-mini.local")
 
 
 def _add_backup_fetch_arguments(parser: argparse.ArgumentParser) -> None:

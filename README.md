@@ -28,7 +28,15 @@ Install the dependencies:
 uv sync
 ```
 
-Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`). Choose chat models that accept images, because ricky sends them the camera photos:
+Choose the API, the language, the chat models, the speech-to-text models and the voices:
+
+```bash
+uv run ricky setup
+```
+
+The setup lists the OpenRouter models, and you can listen to a voice before you choose it. Before it saves, it sends a short request to each new model and shows the changes. It writes them to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`). When settings exist, a menu shows them, and you change only the parts that you select. Choose chat models that accept images, because ricky sends them the camera photos.
+
+You can also write the settings yourself:
 
 ```json
 {
@@ -63,7 +71,15 @@ Install ricky on the robot and start it:
 uv run ricky deploy --copy-settings
 ```
 
-The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `--target`. ricky then starts with the robot. With `--copy-settings`, you choose which of your settings and files to copy. Without it, a deploy keeps the robot's settings.
+The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `--target` or set `RICKY_TARGET`. ricky then starts with the robot. With `--copy-settings`, you choose which of your settings and files to copy. Without it, a deploy keeps the robot's settings.
+
+To change the settings on the robot, run the setup there:
+
+```bash
+uv run ricky remote setup
+```
+
+`ricky remote` runs `setup`, `config`, `dashboard` or `backup` on the robot over SSH. When you listen to a voice, ricky stops on the robot. After the save, the setup starts ricky again, or asks to restart it.
 
 ## Dashboard
 
