@@ -8,10 +8,11 @@ from opentelemetry.trace import Span, SpanKind
 
 from ricky.config.sections import SttConfig
 from ricky.config_types import ConfigView
-from ricky.conversation import Conversation, ConversationState
+from ricky.conversation import Conversation, ConversationState, UtteranceDirection
 from ricky.failures import Failures, TranscriptionFailed
 from ricky.logging import get_logger
-from ricky.robot import AudioDevice, Doa, MotionDevice
+from ricky.robot import AudioDevice, MotionDevice
+from ricky.robot.direction import voice_direction
 from ricky.tracing import UTTERANCE, UTTERANCE_DURATION, UTTERANCE_END_NS, fail_span
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.stt import SpeechToText, TranscriptionError
@@ -22,6 +23,8 @@ from ricky.voice.wake.transcript import WakePhrases
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
+
+FOLLOW_AFTER_SPEECH_SECONDS = 0.5
 
 
 class VoiceInput:
@@ -52,17 +55,12 @@ class VoiceInput:
         self._segmenter = Segmenter(config)
         self._recording: _Recording | None = None
         self._was_listening_for_wake = False
-        self._last_doa: Doa | None = None
 
     async def run(self) -> None:
         try:
             while True:
                 frame = await self._audio.read_frame()
                 is_speech = (await self._vad.detect(frame)).is_speech
-
-                if is_speech and frame.doa is not None and frame.doa != self._last_doa:
-                    self._motion.track_speaker(frame.doa)
-                    self._last_doa = frame.doa
 
                 is_listening_for_wake = (
                     self._recording is None and self._conversation.state is ConversationState.IDLE
@@ -92,13 +90,21 @@ class VoiceInput:
                 return
             self._conversation.wake()
             logger.info("woken", content=wake.sentence, score=wake.score)
+            heard_so_far = self._segmenter.heard if utterance is None else utterance.heard
+            direction = self._utterance_direction(heard_so_far)
+            if direction.voice is not None:
+                self._motion.follow_voice(direction.voice)
             if wake.sentence:
                 voiceprint = (
                     None
                     if self._speaker_encoder is None or utterance is None
                     else await self._speaker_encoder.encode(utterance.heard)
                 )
-                self._conversation.submit(wake.sentence, voiceprint=voiceprint)
+                self._conversation.submit(
+                    wake.sentence,
+                    voiceprint=voiceprint,
+                    direction=direction,
+                )
         if self._segmenter.is_mid_utterance:
             logger.debug("recording continues after the wake word")
             self._recording = _Recording(after_wake=True)
@@ -115,6 +121,8 @@ class VoiceInput:
                     and not recording.has_voiceprint
                 ):
                     self._start_voiceprint(recording, self._segmenter.heard)
+                if self._segmenter.speech_duration >= FOLLOW_AFTER_SPEECH_SECONDS:
+                    self._follow_voice()
             if utterance is None:
                 return
             self._recording = None
@@ -145,7 +153,21 @@ class VoiceInput:
                         "transcript has no sentence after the wake word", content=transcript
                     )
                     return
-                self._conversation.submit(sentence, voiceprint=await recording.voiceprint())
+                self._conversation.submit(
+                    sentence,
+                    voiceprint=await recording.voiceprint(),
+                    direction=self._utterance_direction(utterance.heard),
+                )
+
+    def _utterance_direction(self, heard: Sequence[HeardFrame]) -> UtteranceDirection:
+        return UtteranceDirection(
+            facing=self._motion.facing, voice=voice_direction(_voice_yaws(heard))
+        )
+
+    def _follow_voice(self) -> None:
+        direction = voice_direction(_voice_yaws(self._segmenter.heard))
+        if direction is not None:
+            self._motion.follow_voice(direction)
 
     def _start_voiceprint(self, recording: "_Recording", heard: Sequence[HeardFrame]) -> None:
         if self._speaker_encoder is not None:
@@ -207,6 +229,12 @@ class _Recording:
         if isinstance(error, Exception):
             fail_span(self._span, error)
         self._span.end()
+
+
+def _voice_yaws(heard: Sequence[HeardFrame]) -> list[float]:
+    return [
+        frame.doa.yaw_from_base for frame, is_speech in heard if is_speech and frame.doa is not None
+    ]
 
 
 @contextmanager

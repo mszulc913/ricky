@@ -1,4 +1,5 @@
 import asyncio
+import math
 import time
 from collections.abc import Callable, Sequence
 from contextlib import suppress
@@ -12,9 +13,10 @@ from opentelemetry.trace import SpanKind, StatusCode, format_trace_id
 from structlog.testing import capture_logs
 
 from ricky.config.sections import RecordingsConfig, SttConfig
-from ricky.conversation import ConversationState
+from ricky.conversation import ConversationState, UtteranceDirection
 from ricky.failures import TranscriptionFailed
 from ricky.input import VoiceInput
+from ricky.input.voice import FOLLOW_AFTER_SPEECH_SECONDS
 from ricky.robot import SAMPLE_RATE, AudioFrame, Doa
 from ricky.voice.recordings import Recorder, Recording, RecordingStore
 from ricky.voice.stt import TranscriptionError
@@ -66,6 +68,7 @@ SILENCE = (SILENCE_FRAMES - 0.5) * FRAME_SECONDS
 BARGE_IN = (BARGE_IN_FRAMES - 0.5) * FRAME_SECONDS
 MAX_UTTERANCE = (MAX_UTTERANCE_FRAMES - 0.5) * FRAME_SECONDS
 PHRASES = ["hey ricky"]
+FOLLOW_FRAMES = math.ceil(FOLLOW_AFTER_SPEECH_SECONDS / FRAME_SECONDS)
 
 
 @dataclass
@@ -159,7 +162,7 @@ class YieldingSpeechToText(FakeSpeechToText):
 
 
 class StuckMotionDevice(FakeMotionDevice):
-    def track_speaker(self, doa: Doa) -> None:  # noqa: ARG002
+    def follow_voice(self, direction: int) -> None:  # noqa: ARG002
         raise RuntimeError("motion stuck")
 
 
@@ -169,8 +172,19 @@ class ExpiredConversation(FakeConversation):
 
 
 class RejectingConversation(FakeConversation):
-    def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:  # noqa: ARG002
+    def submit(
+        self,
+        text: str,  # noqa: ARG002
+        *,
+        voiceprint: Voiceprint | None = None,  # noqa: ARG002
+        direction: UtteranceDirection | None = None,  # noqa: ARG002
+    ) -> None:
         raise RuntimeError("submission rejected")
+
+
+def voice_from(degrees: float, *, head_degrees: float = 0.0) -> Doa:
+    head_yaw = np.deg2rad(head_degrees)
+    return Doa(angle=np.pi / 2 - np.deg2rad(degrees) + head_yaw, head_yaw=head_yaw, measured_at=0.0)
 
 
 async def run_until(voice: VoiceInput, predicate: Callable[[], bool]) -> None:
@@ -309,21 +323,36 @@ async def test_speech_keeps_the_session_alive() -> None:
     )
 
 
-async def test_each_direction_heard_in_speech_is_tracked_once() -> None:
-    first = Doa(angle=1.5, head_yaw=0.0, measured_at=0.1)
-    second = Doa(angle=1.6, head_yaw=0.0, measured_at=0.2)
-    frames = [
-        silence_frame(doa=Doa(angle=0.7, head_yaw=0.0, measured_at=0.0)),
-        speech_frame(doa=first),
-        speech_frame(doa=first),
-        speech_frame(),
-        speech_frame(doa=second),
-    ]
-    harness = build(frames=frames, transcripts=["hey ricky go"])
+async def test_half_a_second_of_speech_turns_ricky_towards_the_voice() -> None:
+    harness = build(
+        frames=[speech_frame(doa=voice_from(90))] * (FOLLOW_FRAMES + 1),
+        transcripts=["over here"],
+        state=ConversationState.LISTENING,
+    )
 
-    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
 
-    assert harness.motion.doas == [first, second]
+    assert harness.motion.followed_voices == [90, 90]
+
+
+async def test_shorter_speech_leaves_ricky_facing_where_it_faces() -> None:
+    harness = build(
+        frames=[speech_frame(doa=voice_from(90))] * (FOLLOW_FRAMES - 1),
+        transcripts=["hi"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.motion.followed_voices == []
+
+
+async def test_a_wake_word_turns_ricky_towards_the_voice() -> None:
+    harness = build(frames=[speech_frame(doa=voice_from(-45))] * 3, transcripts=["Hey Ricky"])
+
+    await run_until(harness.voice, lambda: harness.conversation.wakes == 1)
+
+    assert harness.motion.followed_voices == [-45]
 
 
 async def test_sustained_speech_interrupts_a_response() -> None:
@@ -882,7 +911,7 @@ async def test_a_transcription_open_at_shutdown_ends_its_span(
     ("frames", "motion", "conversation", "message", "attributes"),
     [
         pytest.param(
-            [speech_frame(), speech_frame(doa=Doa(angle=1.5, head_yaw=0.0, measured_at=0.0))],
+            [speech_frame(doa=Doa(angle=1.5, head_yaw=0.0, measured_at=0.0))] * FOLLOW_FRAMES,
             StuckMotionDevice(),
             FakeConversation(ConversationState.LISTENING),
             "motion stuck",
@@ -1092,3 +1121,47 @@ async def test_a_command_after_a_wake_heard_mid_utterance_carries_its_voiceprint
     [voiceprint] = harness.conversation.voiceprints
     assert voiceprint is not None
     assert np.array_equal(voiceprint, fake_voiceprint(3))
+
+
+async def test_a_submitted_utterance_carries_its_facing_and_its_voice_direction() -> None:
+    motion = FakeMotionDevice()
+    motion.facing_direction = 45
+    frames = [
+        speech_frame(doa=voice_from(10)),
+        speech_frame(doa=voice_from(60, head_degrees=45)),
+        silence_frame(doa=voice_from(-90)),
+        speech_frame(doa=voice_from(20)),
+    ]
+    harness = build(
+        frames=frames,
+        transcripts=["look at this"],
+        state=ConversationState.LISTENING,
+        motion=motion,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.directions == [UtteranceDirection(facing=45, voice=0)]
+
+
+async def test_an_utterance_heard_without_directions_carries_only_the_facing() -> None:
+    harness = build(
+        frames=[speech_frame()] * 3,
+        transcripts=["and the weather?"],
+        state=ConversationState.LISTENING,
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.directions == [UtteranceDirection(facing=0, voice=None)]
+
+
+async def test_a_command_in_the_wake_utterance_carries_where_the_voice_came_from() -> None:
+    harness = build(
+        frames=[speech_frame(doa=voice_from(-45))] * 3,
+        transcripts=["Hey Ricky what time is it?"],
+    )
+
+    await run_until(harness.voice, lambda: len(harness.conversation.submissions) == 1)
+
+    assert harness.conversation.directions == [UtteranceDirection(facing=0, voice=-45)]

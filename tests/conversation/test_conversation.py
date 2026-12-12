@@ -15,7 +15,7 @@ from structlog.testing import capture_logs
 
 from ricky.config.sections import ConversationConfig
 from ricky.config.store import ConfigStore
-from ricky.conversation import Conversation, ConversationState
+from ricky.conversation import Conversation, ConversationState, UtteranceDirection
 from ricky.conversation.inbox import Inbox
 from ricky.conversation.render import Renderer, TurnOutput
 from ricky.failures import (
@@ -368,6 +368,33 @@ async def test_acknowledging_lasts_until_the_turn_ends() -> None:
     await harness.conversation.aclose()
 
 
+async def test_a_rotation_hold_lasts_until_the_turn_ends() -> None:
+    release = asyncio.Event()
+    harness = build(blockers=[release])
+
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    releases_while_rendering = harness.motion.facing_releases
+    release.set()
+    await harness.conversation.wait_until_responded()
+
+    assert releases_while_rendering == 0
+    assert harness.motion.facing_releases == 1
+
+    await harness.conversation.aclose()
+
+
+async def test_a_heard_direction_reaches_the_agent() -> None:
+    harness = build()
+
+    harness.conversation.submit("look there", direction=UtteranceDirection(facing=0, voice=90))
+    await harness.conversation.wait_until_responded()
+
+    assert harness.agent.texts == ['<utterance you_face="0" from="90">look there</utterance>']
+
+    await harness.conversation.aclose()
+
+
 async def test_interrupt_cancels_the_render_and_stops_acknowledging() -> None:
     harness = build(blockers=[asyncio.Event()])
 
@@ -379,6 +406,7 @@ async def test_interrupt_cancels_the_render_and_stops_acknowledging() -> None:
 
     assert state_after_interrupt is ConversationState.LISTENING
     assert harness.renderer.calls == ["start", "cancelled"]
+    assert harness.motion.facing_releases == 1
 
     await harness.conversation.aclose()
 

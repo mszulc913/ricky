@@ -1,4 +1,6 @@
 from ricky.robot.base import (
+    BODY_YAW_MAX,
+    BODY_YAW_MAX_DEGREES,
     PCM,
     SAMPLE_RATE,
     Activity,
@@ -9,9 +11,14 @@ from ricky.robot.base import (
     Camera,
     Doa,
     MotionDevice,
+    RobotAsleepError,
+    Rotation,
+    RotationInterruptedError,
 )
 
 __all__ = [
+    "BODY_YAW_MAX",
+    "BODY_YAW_MAX_DEGREES",
     "PCM",
     "SAMPLE_RATE",
     "Activity",
@@ -22,4 +29,7 @@ __all__ = [
     "Camera",
     "Doa",
     "MotionDevice",
+    "RobotAsleepError",
+    "Rotation",
+    "RotationInterruptedError",
 ]

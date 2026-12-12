@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 from opentelemetry.trace import SpanContext
 
-from ricky.conversation.inbox import Delivery, Inbox, InputSource, TakenInputs
+from ricky.conversation.inbox import Delivery, Inbox, InputSource, TakenInputs, UtteranceDirection
 from ricky.llm.types import IncomingMessage, Message, Text
 from ricky.speakers import ProfileMatch, SpeakerRecognition
 from ricky.tracing import InputKind
@@ -285,4 +285,30 @@ def test_an_unknown_voice_is_tagged_with_the_closest_known_speaker(speaker: str)
             user_messages=("turn off",),
         ),
         [InputSource(TURN_OFF, InputKind.USER)],
+    )
+
+
+def test_a_heard_input_is_tagged_with_where_ricky_faces_and_where_the_voice_came_from() -> None:
+    inbox = Inbox(TIMEZONE, now=lambda: NOW)
+    inbox.add_user_input(
+        "look there",
+        TURN_OFF,
+        speaker_recognition=SpeakerRecognition("u1", "marcin", None),
+        direction=UtteranceDirection(facing=45, voice=-90),
+    )
+    inbox.add_user_input("and there", LIGHTS, direction=UtteranceDirection(facing=45, voice=None))
+
+    taken = inbox.take()
+
+    assert taken == TakenInputs(
+        IncomingMessage(
+            user_message(
+                '<utterance id="u1" speaker="marcin" you_face="45" from="-90">'
+                "look there</utterance>\n"
+                '<utterance you_face="45">and there</utterance>'
+            ),
+            session_name="look there\nand there",
+            user_messages=("look there", "and there"),
+        ),
+        [InputSource(TURN_OFF, InputKind.USER), InputSource(LIGHTS, InputKind.USER)],
     )

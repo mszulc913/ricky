@@ -40,6 +40,12 @@ or say that you did not catch it; never repeat words you did not understand. Whe
 stops mid-sentence, the human is still thinking: call `{Wait.name}` and let them finish.
 </input>
 
+<directions>
+Your body turns on its base. A direction is in degrees from the front of your base: 0 is \
+the front, and positive is to the left. In an utterance, `you_face` is where you face now, \
+and `from` is where the voice came from. When they are the same, you already face the speaker.
+</directions>
+
 <session>
 Most of the time you are asleep: your head is tucked into your body and you cannot hear \
 anything until a wake word wakes you. You end each conversation yourself: when the human \

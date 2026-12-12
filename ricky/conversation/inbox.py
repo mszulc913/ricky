@@ -15,10 +15,17 @@ from ricky.tracing import InputKind
 
 
 @dataclass(frozen=True)
+class UtteranceDirection:
+    facing: int
+    voice: int | None
+
+
+@dataclass(frozen=True)
 class UserInput:
     text: str
     span_context: SpanContext
     speaker_recognition: SpeakerRecognition | None = None
+    direction: UtteranceDirection | None = None
 
 
 class Delivery(Enum):
@@ -86,8 +93,9 @@ class Inbox:
         span_context: SpanContext,
         *,
         speaker_recognition: SpeakerRecognition | None = None,
+        direction: UtteranceDirection | None = None,
     ) -> None:
-        self._user_inputs.append(UserInput(text, span_context, speaker_recognition))
+        self._user_inputs.append(UserInput(text, span_context, speaker_recognition, direction))
 
     def add_notice(
         self, text: str, span_context: SpanContext, *, delivery: Delivery = Delivery.IN_SESSION
@@ -140,14 +148,16 @@ def _source(item: PendingInput) -> InputSource:
 
 def _render(item: PendingInput) -> str:
     match item:
-        case UserInput(text=text, speaker_recognition=speaker_recognition):
-            if speaker_recognition is None:
-                return text
+        case UserInput(text=text, speaker_recognition=None, direction=None):
+            return text
+        case UserInput(text=text, speaker_recognition=recognition, direction=direction):
             return utterance(
                 text,
-                speaker_recognition.utterance_id,
-                speaker_recognition.speaker,
-                speaker_recognition.closest,
+                utterance_id=None if recognition is None else recognition.utterance_id,
+                speaker=None if recognition is None else recognition.speaker,
+                closest=None if recognition is None else recognition.closest,
+                facing=None if direction is None else direction.facing,
+                voice=None if direction is None else direction.voice,
             )
         case SystemNotice(text=text, at=at):
             return system_notice(text, at)

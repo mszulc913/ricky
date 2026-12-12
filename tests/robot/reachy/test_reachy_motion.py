@@ -1,10 +1,12 @@
-import time
-from collections.abc import Iterator
+import asyncio
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
+import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.trace import SpanContext, StatusCode
@@ -12,12 +14,11 @@ from opentelemetry.util.types import AttributeValue
 from structlog.testing import capture_logs
 
 from ricky.failures import MotionAnimationFailed, MotionCommandFailed
-from ricky.robot import Activity, Doa
+from ricky.robot import Activity, RobotAsleepError, Rotation, RotationInterruptedError
 from ricky.robot.reachy import ReachyMotionDevice
-from ricky.robot.reachy.animation import BODY_YAW_STEP
 from ricky.robot.reachy.connection import RobotConnection
-from ricky.robot.reachy.speaker_tracking import MIN_VOTES
-from tests.fakes import FakeDaemon, FakeFailures, FakeRobotClient
+from ricky.robot.reachy.moves import BLEND_IN_SECONDS
+from tests.fakes import MOVE_ANTENNAS, FakeDaemon, FakeFailures, FakeMove, FakeRobotClient
 from tests.helpers import RecordedTelemetry, spans_named, until
 
 if TYPE_CHECKING:
@@ -25,7 +26,8 @@ if TYPE_CHECKING:
     from reachy_mini.motion.recorded_move import RecordedMoves
 
 MOVES = ("nod", "shake")
-HARD_LEFT = 0.0
+MOVE_SOUND = Path("nod.wav")
+ROTATION_TIMEOUT = 5.0
 
 
 @dataclass(frozen=True)
@@ -35,23 +37,29 @@ class SetTargetCall:
     body_yaw: float | None
 
 
+class FakeMedia:
+    def __init__(self) -> None:
+        self.sounds: list[str] = []
+
+    def play_sound(self, path: str) -> None:
+        self.sounds.append(path)
+
+
 class FakeMini:
     def __init__(
         self,
-        failure: Exception | None = None,
         *,
         failed_targets: int = 0,
         drops_on: str | None = None,
         fails_on: str | None = None,
     ) -> None:
-        self._failure = failure
         self._failed_targets = failed_targets
         self._drops_on = drops_on
         self._fails_on = fails_on
         self.client = FakeRobotClient()
+        self.media = FakeMedia()
         self.sent: list[str] = []
         self.targets: list[SetTargetCall] = []
-        self.goto_body_yaws: list[float | None] = []
 
     def enable_motors(self) -> None:
         self._send("enable_motors")
@@ -83,13 +91,6 @@ class FakeMini:
             raise RuntimeError("daemon unreachable")
         self.targets.append(SetTargetCall(head, antennas, body_yaw))
 
-    def play_move(self, _move: object) -> None:
-        if self._failure is not None:
-            raise self._failure
-
-    def goto_target(self, _head: object, _antennas: object, body_yaw: float | None) -> None:
-        self.goto_body_yaws.append(body_yaw)
-
     def _send(self, command: str) -> None:
         if command == self._drops_on:
             self._drops_on = None
@@ -106,8 +107,8 @@ class FakeMoves:
     def list_moves(self) -> list[str]:
         return list(MOVES)
 
-    def get(self, move: str) -> str:
-        return move
+    def get(self, move: str) -> FakeMove:  # noqa: ARG002
+        return FakeMove(duration=2 * BLEND_IN_SECONDS, sound_path=MOVE_SOUND)
 
 
 # ReachyMini connects to a running robot daemon, RecordedMoves downloads a dataset.
@@ -176,31 +177,28 @@ async def test_commands_are_traced_in_the_context_that_sent_them(
 
 
 async def test_a_failed_command_is_an_error_span(otel: RecordedTelemetry) -> None:
-    with reachy_motion(FakeMini(failure=RuntimeError("motor stalled"))) as motion:
+    with reachy_motion(FakeMini(fails_on="wake_up")) as motion:
         motion.wake()
-        motion.play("nod")
-        await wait_for_commands(otel, 2)
+        await wait_for_commands(otel, 1)
 
-    [play] = spans_named(otel, "motion play")
+    [wake] = spans_named(otel, "motion wake")
     assert motion_span_summaries(otel) == [
-        ("motion wake", {}, None),
-        ("motion play", {"error.type": "RuntimeError"}, None),
+        ("motion wake", {"error.type": "RuntimeError"}, None),
         ("motion sleep", {}, None),
     ]
-    assert play.status.status_code is StatusCode.ERROR
-    assert play.status.description == "motor stalled"
-    assert [event.name for event in play.events] == ["exception"]
+    assert wake.status.status_code is StatusCode.ERROR
+    assert wake.status.description == "Task failed with error: time value is out of range [0,1]"
+    assert [event.name for event in wake.events] == ["exception"]
 
 
 async def test_a_failed_command_is_reported_with_its_action(otel: RecordedTelemetry) -> None:
     failures = FakeFailures()
 
-    with reachy_motion(FakeMini(failure=RuntimeError("motor stalled")), failures) as motion:
+    with reachy_motion(FakeMini(fails_on="wake_up"), failures) as motion:
         motion.wake()
-        motion.play("nod")
-        await wait_for_commands(otel, 2)
+        await wait_for_commands(otel, 1)
 
-    assert failures.reported == [MotionCommandFailed("playing the nod move")]
+    assert failures.reported == [MotionCommandFailed("waking up")]
 
 
 async def test_an_animation_failing_tick_after_tick_reports_once_until_it_recovers() -> None:
@@ -264,7 +262,6 @@ async def test_a_failed_sleep_leaves_the_robot_asleep(otel: RecordedTelemetry) -
         "disable_wobbling",
         "disable_motors",
     ]
-    assert mini.goto_body_yaws == []
     assert failures.reported == [MotionCommandFailed("going to sleep")]
 
 
@@ -322,16 +319,118 @@ async def test_speaking_outlasts_sleep(otel: RecordedTelemetry) -> None:
     assert [(target.head, target.body_yaw) for target in after] == [(None, None)] * 3
 
 
-async def test_the_body_turns_back_after_a_move(otel: RecordedTelemetry) -> None:
+async def test_a_move_plays_through_the_animation_with_its_sound(
+    otel: RecordedTelemetry,
+) -> None:
     mini = FakeMini()
     with reachy_motion(mini) as motion:
         motion.wake()
-        await wait_for_commands(otel, 1)
-        for _ in range(MIN_VOTES):
-            motion.track_speaker(Doa(angle=HARD_LEFT, head_yaw=0.0, measured_at=time.monotonic()))
-        await until(lambda: bool(mini.targets) and mini.targets[-1].body_yaw == BODY_YAW_STEP)
-
         motion.play("nod")
         await wait_for_commands(otel, 2)
+        await until(lambda: any(target.antennas == list(MOVE_ANTENNAS) for target in mini.targets))
 
-    assert mini.goto_body_yaws == [BODY_YAW_STEP]
+    assert mini.media.sounds == [str(MOVE_SOUND)]
+
+
+async def test_an_unknown_move_plays_nothing(otel: RecordedTelemetry) -> None:
+    mini = FakeMini()
+    with capture_logs() as logs, reachy_motion(mini) as motion:
+        motion.wake()
+        motion.play("moonwalk")
+        await wait_for_commands(otel, 2)
+
+    assert {"event": "unknown move", "move": "moonwalk", "log_level": "warning"} in logs
+    assert mini.media.sounds == []
+
+
+async def test_a_rotation_resolves_once_the_body_stands_at_the_direction() -> None:
+    mini = FakeMini()
+    with reachy_motion(mini) as motion:
+        motion.wake()
+
+        async with asyncio.timeout(ROTATION_TIMEOUT):
+            rotation = await motion.rotate(45)
+
+        assert rotation == Rotation(start=0, end=45)
+        assert motion.facing == 45
+        assert mini.targets[-1].body_yaw == np.deg2rad(45)
+
+
+async def test_a_rotation_while_asleep_fails() -> None:
+    with reachy_motion(FakeMini()) as motion, pytest.raises(RobotAsleepError):
+        async with asyncio.timeout(ROTATION_TIMEOUT):
+            await motion.rotate(45)
+
+
+async def test_a_rotation_after_close_is_interrupted() -> None:
+    with reachy_motion(FakeMini()) as motion:
+        motion.wake()
+        motion.close()
+
+        with pytest.raises(RotationInterruptedError):
+            async with asyncio.timeout(ROTATION_TIMEOUT):
+                await motion.rotate(45)
+
+
+@pytest.mark.parametrize("stop", [ReachyMotionDevice.sleep, ReachyMotionDevice.close])
+async def test_a_rotation_in_progress_is_interrupted_when_the_robot_stops(
+    otel: RecordedTelemetry, stop: Callable[[ReachyMotionDevice], None]
+) -> None:
+    with reachy_motion(FakeMini()) as motion:
+        motion.wake()
+        rotation = asyncio.ensure_future(motion.rotate(90))
+        await wait_for_commands(otel, 2)
+
+        stop(motion)
+
+        with pytest.raises(RotationInterruptedError):
+            async with asyncio.timeout(ROTATION_TIMEOUT):
+                await rotation
+
+
+async def test_a_new_rotation_interrupts_the_one_in_progress(otel: RecordedTelemetry) -> None:
+    with reachy_motion(FakeMini()) as motion:
+        motion.wake()
+        first = asyncio.ensure_future(motion.rotate(90))
+        await wait_for_commands(otel, 2)
+
+        async with asyncio.timeout(ROTATION_TIMEOUT):
+            second = await motion.rotate(-45)
+
+        with pytest.raises(RotationInterruptedError):
+            await first
+        assert second == Rotation(start=90, end=-45)
+
+
+async def test_a_voice_turns_the_body_towards_it() -> None:
+    mini = FakeMini()
+    with reachy_motion(mini) as motion:
+        motion.wake()
+
+        motion.follow_voice(-45)
+
+        await until(lambda: bool(mini.targets) and mini.targets[-1].body_yaw == np.deg2rad(-45))
+        assert motion.facing == -45
+
+
+async def test_a_held_facing_ignores_voices_until_the_hold_ends(otel: RecordedTelemetry) -> None:
+    mini = FakeMini()
+    with reachy_motion(mini) as motion:
+        motion.wake()
+        with motion.facing_hold():
+            async with asyncio.timeout(ROTATION_TIMEOUT):
+                await motion.rotate(45)
+            motion.follow_voice(-45)
+            await collect_targets(mini, 3)
+            held = motion.facing
+        await wait_for_commands(otel, 3)
+        motion.follow_voice(-45)
+        await until(lambda: motion.facing == -45)
+
+    assert held == 45
+    assert [name for name, _, _ in motion_span_summaries(otel)] == [
+        "motion wake",
+        "motion rotate",
+        "motion release facing",
+        "motion sleep",
+    ]

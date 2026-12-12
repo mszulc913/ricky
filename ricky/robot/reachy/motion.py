@@ -1,6 +1,8 @@
+import asyncio
 import threading
 import time
 from collections.abc import Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from queue import Empty, Queue
 from typing import ClassVar, Self
@@ -8,14 +10,21 @@ from typing import ClassVar, Self
 from opentelemetry import trace
 from opentelemetry.context import Context, get_current
 from reachy_mini import ReachyMini
+from reachy_mini.motion.move import Move
 from reachy_mini.motion.recorded_move import RecordedMoves
 
 from ricky.failures import Failures, MotionAnimationFailed, MotionCommandFailed
 from ricky.logging import get_logger
-from ricky.robot import Activity, Doa, MotionDevice
+from ricky.robot import (
+    Activity,
+    MotionDevice,
+    RobotAsleepError,
+    Rotation,
+    RotationInterruptedError,
+)
+from ricky.robot.direction import body_yaw
 from ricky.robot.reachy.animation import Animation
 from ricky.robot.reachy.connection import RobotConnection
-from ricky.robot.reachy.speaker_tracking import SpeakerDirection
 from ricky.tracing import fail_span
 
 logger = get_logger()
@@ -28,7 +37,7 @@ _JOIN_TIMEOUT = 5.0
 _TICK_SECONDS = 1 / 30
 
 
-type _Command = _Wake | _Sleep | _Start | _Stop | _Play
+type _Command = _Wake | _Sleep | _Start | _Stop | _Play | _Rotate | _ReleaseFacing
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,26 @@ class _Play:
 
 
 @dataclass(frozen=True)
+class _Rotate:
+    span_name: ClassVar[str] = "motion rotate"
+    action: ClassVar[str] = "rotating"
+    direction: int
+    done: Future[Rotation]
+
+
+@dataclass(frozen=True)
+class _ReleaseFacing:
+    span_name: ClassVar[str] = "motion release facing"
+    action: ClassVar[str] = "releasing the facing"
+
+
+@dataclass(frozen=True)
+class _PendingRotation:
+    rotation: Rotation
+    done: Future[Rotation]
+
+
+@dataclass(frozen=True)
 class _QueuedCommand:
     command: _Command
     context: Context = field(default_factory=get_current)
@@ -102,11 +131,13 @@ class ReachyMotionDevice(MotionDevice):
         logger.info("registered moves", moves=len(self._libraries))
 
         self._commands_queue: Queue[_QueuedCommand] = Queue()
-        self._speaker_directions: Queue[SpeakerDirection] = Queue()
         self._stopped = threading.Event()
         self._awake = False
-        self._animation = Animation()
+        self._animation = Animation(on_move_start=self._play_move_sound)
         self._animation_failing = False
+        self._rotation: _PendingRotation | None = None
+        self._facing = 0
+        self._voice: int | None = None
 
         mini.enable_motors()
         self._worker = threading.Thread(target=self._run, daemon=True)
@@ -125,17 +156,26 @@ class ReachyMotionDevice(MotionDevice):
     def moves(self) -> Sequence[str]:
         return tuple(self._libraries)
 
+    @property
+    def facing(self) -> int:
+        return self._facing
+
     def wake(self) -> None:
         self._enqueue(_Wake())
 
     def sleep(self) -> None:
         self._enqueue(_Sleep())
 
-    def track_speaker(self, doa: Doa) -> None:
-        self._speaker_directions.put(SpeakerDirection.from_doa(doa))
-
     def play(self, move: str) -> None:
         self._enqueue(_Play(move=move))
+
+    async def rotate(self, direction: int) -> Rotation:
+        done = Future[Rotation]()
+        self._enqueue(_Rotate(direction=direction, done=done))
+        return await asyncio.wrap_future(done)
+
+    def follow_voice(self, direction: int) -> None:
+        self._voice = direction
 
     def close(self) -> None:
         self._stopped.set()
@@ -144,6 +184,9 @@ class ReachyMotionDevice(MotionDevice):
             logger.warning("motion worker outlived its join", timeout=_JOIN_TIMEOUT)
         # The worker sleeps before exiting; disabling here is the fallback for a hang past the join.
         self._connection.call(self._mini.disable_motors)
+
+    def _release_facing(self) -> None:
+        self._enqueue(_ReleaseFacing())
 
     def _start(self, activity: Activity) -> None:
         self._enqueue(_Start(activity=activity))
@@ -161,10 +204,11 @@ class ReachyMotionDevice(MotionDevice):
                 if self._stopped.is_set():
                     break
                 now = time.monotonic()
-                self._animate(now, elapsed=now - ticked_at)
+                self._animate(elapsed=now - ticked_at)
                 ticked_at = now
                 continue
             if self._stopped.is_set():
+                _abandon(queued.command)
                 continue
             started = time.monotonic()
             self._execute(queued)
@@ -172,9 +216,9 @@ class ReachyMotionDevice(MotionDevice):
             ticked_at += time.monotonic() - started
         self._execute(_QueuedCommand(_Sleep()))
 
-    def _animate(self, now: float, *, elapsed: float) -> None:
+    def _animate(self, *, elapsed: float) -> None:
         try:
-            self._tick(now, elapsed=elapsed)
+            self._tick(elapsed)
         except Exception:
             if not self._animation_failing:
                 self._animation_failing = True
@@ -188,6 +232,7 @@ class ReachyMotionDevice(MotionDevice):
     def _enqueue(self, command: _Command) -> None:
         if self._stopped.is_set():
             logger.debug("motion command dropped after close", command=command)
+            _abandon(command)
             return
         self._commands_queue.put(_QueuedCommand(command))
 
@@ -215,11 +260,12 @@ class ReachyMotionDevice(MotionDevice):
                 self._connection.call(self._mini.wake_up)
                 self._connection.call(self._mini.enable_wobbling)
                 # wake_up and goto_sleep both bring the body back to zero yaw.
-                self._animation.reset_pose()
+                self._reset_pose()
             case _Sleep() if self._awake:
                 logger.info("going to sleep")
                 self._awake = False
-                self._animation.reset_pose()
+                self._voice = None
+                self._reset_pose()
                 self._connection.call(self._mini.disable_wobbling)
                 self._connection.call(self._mini.goto_sleep)
             case _Start(activity=activity):
@@ -230,34 +276,65 @@ class ReachyMotionDevice(MotionDevice):
                 self._animation.stop(activity)
             case _Play(move=move) if self._awake:
                 self._play(move)
+            case _Rotate(direction=direction, done=done):
+                self._rotate(direction, done)
+            case _ReleaseFacing():
+                self._animation.release_facing()
             case _:
                 logger.debug("motion command ignored while asleep", command=command)
 
-    def _tick(self, now: float, elapsed: float) -> None:
-        while not self._speaker_directions.empty():
-            direction = self._speaker_directions.get_nowait()
-            if self._awake:
-                self._animation.track_speaker_direction(direction, now)
-        if self._awake:
-            target = self._animation.tick(elapsed)
-            self._connection.call(
-                lambda: self._mini.set_target(
-                    head=target.head, antennas=target.antennas, body_yaw=target.body_yaw
-                )
+    def _tick(self, elapsed: float) -> None:
+        if not self._awake:
+            return
+        voice, self._voice = self._voice, None
+        if voice is not None and voice != self._facing and self._animation.follow(body_yaw(voice)):
+            self._facing = voice
+        target = self._animation.tick(elapsed)
+        self._connection.call(
+            lambda: self._mini.set_target(
+                head=target.head, antennas=target.antennas, body_yaw=target.body_yaw
             )
+        )
+        if self._rotation is not None and not self._animation.is_turning:
+            self._rotation.done.set_result(self._rotation.rotation)
+            self._rotation = None
+
+    def _rotate(self, direction: int, done: Future[Rotation]) -> None:
+        if not done.set_running_or_notify_cancel():
+            logger.debug("rotation cancelled before it started")
+            return
+        if not self._awake:
+            done.set_exception(RobotAsleepError())
+            return
+        self._interrupt_rotation()
+        self._rotation = _PendingRotation(Rotation(start=self._facing, end=direction), done)
+        self._facing = direction
+        self._animation.rotate(body_yaw(direction))
+
+    def _reset_pose(self) -> None:
+        self._interrupt_rotation()
+        self._animation.reset_pose()
+        self._facing = 0
+
+    def _interrupt_rotation(self) -> None:
+        if self._rotation is not None:
+            self._rotation.done.set_exception(RotationInterruptedError())
+            self._rotation = None
 
     def _play(self, move: str) -> None:
         library = self._libraries.get(move)
         if library is None:
             logger.warning("unknown move", move=move)
             return
-
-        pose = self._animation.pose
-        recorded = library.get(move)
         logger.info("playing move", move=move)
-        self._connection.call(
-            lambda: self._mini.play_move(recorded)  # ty:ignore[missing-argument, invalid-argument-type]
-        )
-        self._connection.call(
-            lambda: self._mini.goto_target(pose.head, pose.antennas, body_yaw=pose.body_yaw)
-        )
+        self._animation.play(library.get(move))
+
+    def _play_move_sound(self, move: Move) -> None:
+        if move.sound_path is not None:
+            self._mini.media.play_sound(str(move.sound_path))
+
+
+def _abandon(command: _Command) -> None:
+    match command:
+        case _Rotate(done=done) if done.set_running_or_notify_cancel():
+            done.set_exception(RotationInterruptedError())

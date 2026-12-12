@@ -25,9 +25,9 @@ flowchart TD
     size -- no --> new[unknown-new]
 ```
 
-The model sees each spoken message with its name, such as `<utterance id="u3" speaker="bob">hey</utterance>`.
+The model sees each spoken message with its name, such as `<utterance id="u3" speaker="bob" you_face="0" from="45">hey</utterance>`. [Motion](motion.md) explains `you_face` and `from`.
 
-An unknown voice also shows the nearest profile and its similarity, such as `<utterance id="u4" speaker="unknown-2" closest="bob 0.34">hi</utterance>`. A similarity below 0.40 does not give a name. The model does not ask who `unknown-new` is. It takes the closest person as likely, but not certain.
+An unknown voice also shows the nearest profile and its similarity, such as `<utterance id="u4" speaker="unknown-2" closest="bob 0.34" you_face="0" from="0">hi</utterance>`. A similarity below 0.40 does not give a name. The model does not ask who `unknown-new` is. It takes the closest person as likely, but not certain.
 
 ## How ricky learns a voice
 

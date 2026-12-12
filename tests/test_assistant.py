@@ -447,7 +447,13 @@ async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -
     await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (system, Message(role="user", content=[Text(content="how are you")])),
+        (
+            system,
+            Message(
+                role="user",
+                content=[Text(content='<utterance you_face="0">how are you</utterance>')],
+            ),
+        ),
     ]
     assert harness.tts.synthesized == ["hi there."]
 
@@ -478,7 +484,10 @@ async def test_with_an_encoder_the_model_hears_who_speaks_and_gets_the_speaker_t
         Message(
             role="user",
             content=[
-                Text(content='<utterance id="u1" speaker="unknown-new">how are you</utterance>')
+                Text(
+                    content='<utterance id="u1" speaker="unknown-new" you_face="0">'
+                    "how are you</utterance>"
+                )
             ],
         ),
     )
@@ -525,6 +534,7 @@ async def test_a_robot_with_a_camera_offers_the_photo_tool(tmp_path: Path) -> No
         "web_search",
         "web_fetch",
         "take_photo",
+        "rotate",
         "sleep",
         "wait",
     ]
@@ -597,6 +607,7 @@ async def test_a_disabled_memory_leaves_its_guide_sections_files_and_tools_out()
         "weather",
         "web_search",
         "web_fetch",
+        "rotate",
         "sleep",
         "wait",
     ]
@@ -626,7 +637,10 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
                     )
                 ],
             ),
-            Message(role="user", content=[Text(content="how are you")]),
+            Message(
+                role="user",
+                content=[Text(content='<utterance you_face="0">how are you</utterance>')],
+            ),
         ),
     ]
 
@@ -658,7 +672,13 @@ async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
     await run_until(harness.assistant, lambda: bool(harness.audio.played))
 
     assert [request.messages for request in agent_requests(harness.completion)] == [
-        (system, Message(role="user", content=[Text(content="how are you")])),
+        (
+            system,
+            Message(
+                role="user",
+                content=[Text(content='<utterance you_face="0">how are you</utterance>')],
+            ),
+        ),
     ]
 
 

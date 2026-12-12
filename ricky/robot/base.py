@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Self
@@ -10,6 +11,8 @@ from numpy.typing import NDArray
 
 PCM = NDArray[np.float32]
 SAMPLE_RATE = 16_000
+BODY_YAW_MAX_DEGREES = 160
+BODY_YAW_MAX = float(np.deg2rad(BODY_YAW_MAX_DEGREES))
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,10 @@ class Doa:
     def yaw_from_head(self) -> float:
         # The microphones sit in the head; positive yaw turns left.
         return np.pi / 2 - self.angle
+
+    @property
+    def yaw_from_base(self) -> float:
+        return float(self.head_yaw + self.yaw_from_head)
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,18 @@ class Activity(Enum):
     SPEAKING = auto()
 
 
+@dataclass(frozen=True)
+class Rotation:
+    start: int
+    end: int
+
+
+class RobotAsleepError(Exception): ...
+
+
+class RotationInterruptedError(Exception): ...
+
+
 class ActivitySwitch:
     def __init__(self, device: "MotionDevice", activity: Activity) -> None:
         self._device = device
@@ -137,6 +156,10 @@ class MotionDevice(ABC):
     @abstractmethod
     def moves(self) -> Sequence[str]: ...
 
+    @property
+    @abstractmethod
+    def facing(self) -> int: ...
+
     @abstractmethod
     def wake(self) -> None: ...
 
@@ -150,10 +173,26 @@ class MotionDevice(ABC):
         return switch
 
     @abstractmethod
-    def track_speaker(self, doa: Doa) -> None: ...
+    def play(self, move: str) -> None: ...
 
     @abstractmethod
-    def play(self, move: str) -> None: ...
+    async def rotate(self, direction: int) -> Rotation:
+        # Resolves once the body stands still facing the direction.
+        ...
+
+    @abstractmethod
+    def follow_voice(self, direction: int) -> None: ...
+
+    @contextmanager
+    def facing_hold(self) -> Iterator[None]:
+        # A voice does not turn the body away from a rotated facing until the hold ends.
+        try:
+            yield
+        finally:
+            self._release_facing()
+
+    @abstractmethod
+    def _release_facing(self) -> None: ...
 
     @abstractmethod
     def _start(self, activity: Activity) -> None: ...
