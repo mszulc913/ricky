@@ -18,9 +18,9 @@ from ricky.remote import ShellHost
 
 DEPLOYABLE_SETTINGS = {
     "api": {"url": "https://api.example/v1", "key": "sekret"},
-    "llm": {"model": "test-model"},
-    "stt": {"model": "stt-model"},
-    "tts": {"openrouter": {"model": "tts-model", "voice": "tts-voice"}},
+    "llm": {"models": [{"model": "test-model"}]},
+    "stt": {"models": [{"model": "stt-model"}]},
+    "tts": {"voices": [{"provider": "openrouter", "model": "tts-model", "voice": "tts-voice"}]},
     "timezone": "Europe/Warsaw",
     "dashboard": {"token": "test-token"},
 }
@@ -247,7 +247,7 @@ def test_the_deploy_command_asks_about_each_setting(
 
     monkeypatch.setattr("builtins.input", fake_input)
     overrides = [
-        SettingOverride("llm.model", "old-model", "new-model", secret=False),
+        SettingOverride("dashboard.robot_name", "Ricky", "Robo", secret=False),
         SettingOverride("api.key", None, "sekret", secret=True),
         SettingOverride("conversation.tick_interval", None, 30.0, secret=False),
     ]
@@ -256,7 +256,7 @@ def test_the_deploy_command_asks_about_each_setting(
 
     assert accepted == frozenset({"api.key"})
     assert prompts == [
-        'override llm.model on the robot ("old-model" -> "new-model")? [y/N] ',
+        'override dashboard.robot_name on the robot ("Ricky" -> "Robo")? [y/N] ',
         "override api.key on the robot (not set -> <set>)? [y/N] ",
         "override conversation.tick_interval on the robot (not set -> 30.0)? [y/N] ",
     ]

@@ -17,7 +17,7 @@ from ricky.conversation import Conversation, ConversationState, UtteranceDirecti
 from ricky.dashboard.system import Clock, Shell
 from ricky.failures import Failure
 from ricky.fs import File, Mount, PathNotFoundError
-from ricky.llm.completion import Completion, Request
+from ricky.llm.completion import CompletionProvider, Request
 from ricky.llm.types import Event
 from ricky.plugins import web
 from ricky.plugins.web.fetch import Page, PageFetcher
@@ -38,7 +38,7 @@ from ricky.robot import (
 from ricky.sdk import Plugin
 from ricky.voice.segmenter import HeardFrame, Utterance
 from ricky.voice.stt import SpeechToTextProvider
-from ricky.voice.tts import TextToSpeech
+from ricky.voice.tts import TextToSpeechProvider
 from ricky.voice.vad import CHUNK_SAMPLES, VAD, VoiceActivity
 from ricky.voice.voiceprint import EncodingError, SpeakerEncoder, SpeakerModel, Voiceprint
 from ricky.voice.wake.detector import Wake, WakeDetector
@@ -226,15 +226,22 @@ class FakeSpeechToText(SpeechToTextProvider):
         return transcript
 
 
-class FakeTextToSpeech(TextToSpeech):
+class FakeTextToSpeech(TextToSpeechProvider):
     def __init__(
         self,
         samples_per_char: int = 4,
         amplitude: float = 0.1,
         amplitudes: Sequence[float] | None = None,
         block_count: int = 1,
+        unspoken_tags: Sequence[str] = (),
     ) -> None:
-        super().__init__(model="fake", provider="fake", voice="fake", sample_rate=SAMPLE_RATE)
+        super().__init__(
+            model="fake",
+            provider="fake",
+            voice="fake",
+            sample_rate=SAMPLE_RATE,
+            unspoken_tags=unspoken_tags,
+        )
         self._samples_per_char = samples_per_char
         self._amplitude = amplitude
         self._amplitudes = deque(amplitudes or ())
@@ -421,7 +428,7 @@ def fake_web_plugin(
     )
 
 
-class FakeCompletion(Completion):
+class FakeCompletion(CompletionProvider):
     def __init__(
         self,
         turns: Sequence[Sequence[Event]] = (),

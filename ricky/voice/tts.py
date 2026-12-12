@@ -1,6 +1,6 @@
 import time
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 from typing import Self
 
@@ -27,6 +27,20 @@ class RetryableTextToSpeechError(TextToSpeechError): ...
 
 
 class TextToSpeech(ABC):
+    @abstractmethod
+    def stream(self, text: str) -> AsyncGenerator[PCM]: ...
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:  # noqa: B027
+        pass
+
+
+class TextToSpeechProvider(TextToSpeech):
     def __init__(
         self,
         *,
@@ -34,6 +48,7 @@ class TextToSpeech(ABC):
         provider: str,
         voice: str,
         sample_rate: int,
+        unspoken_tags: Sequence[str] = (),
         max_retries: int = 2,
         backoff: float = 1.0,
     ) -> None:
@@ -41,6 +56,7 @@ class TextToSpeech(ABC):
         self._provider = provider
         self._voice = voice
         self._sample_rate = sample_rate
+        self._unspoken_tags = tuple(unspoken_tags)
         self._retry = RetryPolicy(
             label=type(self).__name__,
             retry_on=(RetryableTextToSpeechError,),
@@ -49,6 +65,8 @@ class TextToSpeech(ABC):
         )
 
     async def stream(self, text: str) -> AsyncGenerator[PCM]:
+        for tag in self._unspoken_tags:
+            text = text.replace(tag, "")
         if not text.strip():
             return
         attributes = {
@@ -81,15 +99,6 @@ class TextToSpeech(ABC):
             raise
         finally:
             span.end()
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *_exc_info: object) -> None:
-        await self.aclose()
-
-    async def aclose(self) -> None:  # noqa: B027
-        pass
 
     @abstractmethod
     def _attempt(self, text: str) -> AsyncGenerator[PCM]: ...

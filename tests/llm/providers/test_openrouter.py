@@ -135,6 +135,7 @@ class Harness:
         self.replies: list[Reply] = [sse(OK_CHUNK)]
         self.requests: list[Recorded] = []
         self.zero_data_retention = True
+        self.providers: tuple[str, ...] = ()
         self.photos = photos
         self._server = server
 
@@ -150,6 +151,7 @@ class Harness:
             "test-model",
             photos=self.photos,
             zero_data_retention=self.zero_data_retention,
+            providers=self.providers,
             base_url=str(self._server.make_url("/v1")),
             max_retries=max_retries,
             read_timeout=read_timeout,
@@ -411,6 +413,18 @@ async def test_request_carries_the_zero_data_retention_setting(
     await harness.collect()
 
     assert harness.requests[0].payload["provider"] == {"zdr": zero_data_retention}
+
+
+async def test_request_lists_the_configured_providers_without_others(harness: Harness) -> None:
+    harness.providers = ("mistral", "fireworks", "cohere")
+
+    await harness.collect()
+
+    assert harness.requests[0].payload["provider"] == {
+        "zdr": True,
+        "order": ["mistral", "fireworks", "cohere"],
+        "allow_fallbacks": False,
+    }
 
 
 async def test_request_without_tools_omits_tool_fields(harness: Harness) -> None:

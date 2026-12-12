@@ -35,6 +35,11 @@ sentence in English.\
 
 CUT_OFF_NOTE = "<system>You were cut off here; the user did not get the rest.</system>"
 
+TOOL_LIMIT_NOTE = (
+    "<system>You used all your tool calls for this message. Answer now with what you found, "
+    "and say that you stopped looking.</system>"
+)
+
 
 class SpeakerMatch(Protocol):
     @property

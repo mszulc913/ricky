@@ -32,7 +32,6 @@ class Detected: ...
 @dataclass(frozen=True)
 class Required:
     voice_only: bool = False
-    when: tuple[str, str] | None = None
 
 
 # this environment variable beats the settings file
@@ -45,4 +44,4 @@ class EnvVar:
 @dataclass(frozen=True)
 class ModelVisible:
     editable: bool = False
-    locked_when: tuple[str, str] | None = None
+    locked_when: tuple[str, object] | None = None

@@ -2,7 +2,7 @@ import asyncio
 import json
 import tempfile
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Protocol, Self
 
@@ -12,11 +12,11 @@ from piper import PiperVoice
 from piper.config import PiperConfig
 from piper.download_voices import download_voice
 
-from ricky.config.sections import PiperTtsConfig
+from ricky.config.sections import PiperVoiceConfig
 from ricky.durable import write_atomic
 from ricky.robot import PCM
 from ricky.voice.effects import resample
-from ricky.voice.tts import TextToSpeech, TextToSpeechError
+from ricky.voice.tts import TextToSpeechError, TextToSpeechProvider
 
 VOICE_CACHE = Path.home() / ".cache" / "ricky" / "piper"
 
@@ -28,17 +28,22 @@ class Engine(Protocol):
     def synth(self, text: str) -> np.ndarray: ...
 
 
-class PiperTextToSpeech(TextToSpeech):
+class PiperTextToSpeech(TextToSpeechProvider):
     def __init__(
         self,
-        config: PiperTtsConfig,
+        config: PiperVoiceConfig,
         sample_rate: int,
         *,
+        unspoken_tags: Sequence[str] = (),
         cache: Path = VOICE_CACHE,
         engine: Engine | None = None,
     ) -> None:
         super().__init__(
-            model=config.voice, provider="piper", voice=config.voice, sample_rate=sample_rate
+            model=config.voice,
+            provider="piper",
+            voice=config.voice,
+            sample_rate=sample_rate,
+            unspoken_tags=unspoken_tags,
         )
         self._config = config
         self._cache = cache
@@ -61,7 +66,7 @@ class PiperTextToSpeech(TextToSpeech):
         yield resample(np.asarray(pcm, dtype=np.float32), engine.sample_rate, self._sample_rate)
 
 
-def fetch_voice_model(config: PiperTtsConfig, cache: Path) -> Path:
+def fetch_voice_model(config: PiperVoiceConfig, cache: Path) -> Path:
     if (model := config.voice_file) is not None:
         if not model.is_file():
             raise TextToSpeechError(f"piper voice not found: {model}")

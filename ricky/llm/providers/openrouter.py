@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field, JsonValue, ValidationError
 
 from ricky.http import api_base, is_retryable_status
 from ricky.llm.completion import (
-    Completion,
     CompletionError,
+    CompletionProvider,
     Reasoning,
     Request,
     RetryableCompletionError,
@@ -37,7 +37,7 @@ _MISSING_PHOTO = "[photo no longer kept]"
 _TOOL_PHOTOS = "The photos from the tool results above:"
 
 
-class OpenRouterCompletion(Completion):
+class OpenRouterCompletion(CompletionProvider):
     def __init__(
         self,
         api_key: str,
@@ -45,6 +45,7 @@ class OpenRouterCompletion(Completion):
         *,
         photos: PhotoStore,
         zero_data_retention: bool,
+        providers: Sequence[str] = (),
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -59,6 +60,7 @@ class OpenRouterCompletion(Completion):
         )
         self._photos = photos
         self._zero_data_retention = zero_data_retention
+        self._providers = tuple(providers)
         self._session = aiohttp.ClientSession(
             base_url=api_base(base_url or "", _DEFAULT_BASE_URL),
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -72,7 +74,11 @@ class OpenRouterCompletion(Completion):
 
     async def _attempt(self, request: Request) -> AsyncGenerator[Event]:
         payload = await asyncio.to_thread(
-            _build_payload, self._model, request, self._photos, self._zero_data_retention
+            _build_payload,
+            self._model,
+            request,
+            self._photos,
+            _provider_preferences(self._providers, self._zero_data_retention),
         )
         try:
             async with self._session.post("chat/completions", json=payload) as response:
@@ -192,14 +198,22 @@ class _ToolCallAccumulator:
         return tool_call
 
 
+def _provider_preferences(
+    providers: Sequence[str], zero_data_retention: bool
+) -> dict[str, JsonValue]:
+    if not providers:
+        return {"zdr": zero_data_retention}
+    return {"zdr": zero_data_retention, "order": list(providers), "allow_fallbacks": False}
+
+
 def _build_payload(
-    model: str, request: Request, photos: PhotoStore, zero_data_retention: bool
+    model: str, request: Request, photos: PhotoStore, provider: dict[str, JsonValue]
 ) -> dict[str, JsonValue]:
     payload: dict[str, JsonValue] = {
         "model": model,
         "messages": _convert_messages(request.messages, photos),
         "stream": True,
-        "provider": {"zdr": zero_data_retention},
+        "provider": provider,
     }
     if request.tools:
         payload["tools"] = _convert_tools(request.tools)

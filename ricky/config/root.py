@@ -82,14 +82,14 @@ class Config(SettingsModel):
         ),
     )
     language: Annotated[
-        Language, ModelVisible(editable=True, locked_when=("tts.provider", "piper"))
+        Language, ModelVisible(editable=True, locked_when=("tts.uses_piper", True))
     ] = Field(
         default="en",
         description=(
             "Language the assistant hears and speaks: en, pl, de, fr or es. The speech-to-text "
             "model gets it as a hint, and the system prompt tells the chat model to answer in it. "
-            "A Piper voice speaks one language, so with tts.provider piper choose a "
-            "tts.piper.voice in this language; the chat model cannot change the language then."
+            "A Piper voice speaks one language, so choose each piper voice in tts.voices in "
+            "this language; the chat model cannot change the language then."
         ),
     )
     api: ApiConfig = Field(default_factory=ApiConfig, description="API connection settings.")

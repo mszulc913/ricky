@@ -26,22 +26,30 @@ Install the dependencies:
 uv sync
 ```
 
-Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`). Choose an `llm.model` that accepts images, because ricky sends it the camera photos:
+Write your settings to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`). Choose chat models that accept images, because ricky sends them the camera photos:
 
 ```json
 {
   "api": {"url": "https://openrouter.ai/api/v1", "key": "sk-or-..."},
-  "llm": {"model": "openai/gpt-5.6-luna"},
-  "stt": {"model": "mistralai/voxtral-mini-transcribe-3-0"},
+  "llm": {"models": [{"model": "openai/gpt-5.6-luna", "providers": ["openai", "azure"]}]},
+  "stt": {"models": [{"model": "mistralai/voxtral-mini-transcribe-3-0"}]},
   "tts": {
-    "openrouter": {"model": "elevenlabs/eleven-v4-turbo", "voice": "george"},
-    "emotion_tags": [
-      "[excited]", "[playful]", "[curious]", "[thoughtful]", "[sad]", "[tired]",
-      "[whispers]", "[laughs]", "[chuckles]", "[sighs]", "[short pause]"
+    "voices": [
+      {
+        "provider": "openrouter",
+        "model": "elevenlabs/eleven-v4-turbo",
+        "voice": "george",
+        "emotion_tags": [
+          "[excited]", "[playful]", "[curious]", "[thoughtful]", "[sad]", "[tired]",
+          "[whispers]", "[laughs]", "[chuckles]", "[sighs]", "[short pause]"
+        ]
+      }
     ]
   }
 }
 ```
+
+ricky uses the first entry of `llm.models`, `stt.models` and `tts.voices`. When it fails, ricky tries the next entry. `providers` limits a chat model to these OpenRouter providers, in this order.
 
 Run `ricky config` to see all settings. You can also override some with environment variables, such as `RICKY_API_KEY`.
 
@@ -71,7 +79,7 @@ Your file replaces the default persona in [`ricky/RICKY.md`](ricky/RICKY.md), so
 
 - [Conversation](docs/conversation.md): wake ricky, interrupt it, and put it to sleep.
 - [Wake word](docs/wake-word.md): choose how ricky hears "hey ricky", or train another phrase.
-- [Text to speech](docs/text-to-speech.md): choose a provider and a voice.
+- [Text to speech](docs/text-to-speech.md): choose the voices.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
 - [Speakers](docs/speakers.md): how ricky learns who speaks, and what it keeps about voices.
 - [Motion](docs/motion.md): how ricky turns toward voices, and where you ask it to look.

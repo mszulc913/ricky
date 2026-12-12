@@ -145,11 +145,7 @@ def build_assistant(
         failures,
         now,
     )
-    emotion_tags = (
-        config.tts.emotion_tags
-        if voice_io is not None and config.tts.provider == "openrouter"
-        else ()
-    )
+    emotion_tags = config.tts.emotion_tags if voice_io is not None else ()
 
     clock = CurrentTime(config_store.timezone)
 

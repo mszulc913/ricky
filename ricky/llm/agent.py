@@ -9,6 +9,7 @@ from ricky.config.sections import LlmConfig
 from ricky.config_types import ConfigView
 from ricky.llm.completion import Completion, Reasoning, Request
 from ricky.llm.context import Draft
+from ricky.llm.prompt import TOOL_LIMIT_NOTE
 from ricky.llm.tool import Tool, ToolResult
 from ricky.llm.types import (
     Effect,
@@ -30,11 +31,15 @@ class Agent:
         self._config = config
 
     async def turn(self, draft: Draft) -> AsyncGenerator[TurnEvent]:
-        for remaining in reversed(range(self._config.read().max_iterations)):
+        rounds = self._config.read().max_iterations
+        for round_index in range(rounds + 1):
+            last = round_index == rounds
+            if last:
+                draft.add_note(TOOL_LIMIT_NOTE)
             request = Request(
                 draft.messages(),
                 tools=draft.tools,
-                tool_choice="auto" if remaining else "none",
+                tool_choice="none" if last else "auto",
                 reasoning=Reasoning(effort=self._config.read().reasoning_effort),
             )
             async with self._completion.stream(request) as stream:

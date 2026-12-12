@@ -18,7 +18,14 @@ from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.backup import BackupJob
 from ricky.config.errors import ConfigError
 from ricky.config.root import Config
-from ricky.config.sections import AlertsConfig, BackupConfig, SttConfig, TtsConfig
+from ricky.config.sections import (
+    AlertsConfig,
+    BackupConfig,
+    OpenRouterVoiceConfig,
+    PiperVoiceConfig,
+    SttConfig,
+    TtsConfig,
+)
 from ricky.config.store import ConfigStore, open_config_store
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures, MotionAnimationFailed
@@ -70,6 +77,8 @@ from tests.fakes import (
     speech_frame,
 )
 from tests.helpers import (
+    OPENROUTER_VOICE,
+    STT_MODELS,
     TIMEZONE,
     build_config_store,
     build_offline_config_store,
@@ -151,6 +160,10 @@ class SpokenHarness(Harness):
     tts: FakeTextToSpeech
 
 
+def voice_with_tags(*tags: str) -> OpenRouterVoiceConfig:
+    return OPENROUTER_VOICE.model_copy(update={"emotion_tags": tags})
+
+
 def build(
     turns: Sequence[Sequence[Event]] = (),
     *,
@@ -167,8 +180,8 @@ def build(
     stt = FakeSpeechToText(transcripts)
     fake_tts = FakeTextToSpeech()
     config_store = build_config_store(
-        stt=SttConfig(model="test/stt", silence_seconds=SILENCE_SECONDS),
-        tts=tts if tts is not None else TtsConfig(emotion_tags=()),
+        stt=SttConfig(models=STT_MODELS, silence_seconds=SILENCE_SECONDS),
+        tts=tts if tts is not None else TtsConfig(voices=(OPENROUTER_VOICE,)),
         timezone=TIMEZONE.read(),
     )
     speakers = None if speaker_encoder is None else build_speakers()
@@ -214,7 +227,7 @@ def build_typed(
     completion = FakeCompletion(turns)
     motion = FakeMotionDevice()
     config_store = build_config_store(
-        tts=tts if tts is not None else TtsConfig(emotion_tags=()),
+        tts=tts if tts is not None else TtsConfig(voices=(OPENROUTER_VOICE,)),
         timezone=timezone if timezone is not None else TIMEZONE.read(),
         backup=backup or BackupConfig(),
         plugins=plugins or {},
@@ -620,7 +633,7 @@ async def test_the_emotion_tags_follow_the_system_prompt() -> None:
         [[TextDelta(content="hi there.")]],
         frames=[speech_frame()] * SPEECH_FRAMES,
         transcripts=["hey ricky how are you"],
-        tts=TtsConfig(emotion_tags=("[emotion=calm]", "[emotion=happy]")),
+        tts=TtsConfig(voices=(voice_with_tags("[emotion=calm]", "[emotion=happy]"),)),
     )
 
     await run_until(harness.assistant, lambda: bool(harness.audio.played))
@@ -650,7 +663,7 @@ async def test_a_typed_session_leaves_the_emotion_tags_out_of_the_system_prompt(
     harness = build_typed(
         [[TextDelta(content="hi there.")]],
         lines=["how are you\n"],
-        tts=TtsConfig(emotion_tags=("[emotion=calm]",)),
+        tts=TtsConfig(voices=(voice_with_tags("[emotion=calm]"),)),
     )
 
     await run(harness.assistant)
@@ -660,13 +673,18 @@ async def test_a_typed_session_leaves_the_emotion_tags_out_of_the_system_prompt(
     ]
 
 
-async def test_piper_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
+async def test_a_piper_first_voice_leaves_the_emotion_tags_out_of_the_system_prompt() -> None:
     system = await system_message()
     harness = build(
         [[TextDelta(content="hi there.")]],
         frames=[speech_frame()] * SPEECH_FRAMES,
         transcripts=["hey ricky how are you"],
-        tts=TtsConfig(provider="piper", emotion_tags=("[emotion=calm]",)),
+        tts=TtsConfig(
+            voices=(
+                PiperVoiceConfig(provider="piper", voice="voice"),
+                voice_with_tags("[emotion=calm]"),
+            )
+        ),
     )
 
     await run_until(harness.assistant, lambda: bool(harness.audio.played))
@@ -1263,7 +1281,7 @@ def build_scheduled(
     photo_tool: TakePhoto | None = None,
 ) -> Assistant:
     config_store = build_config_store(
-        tts=TtsConfig(emotion_tags=()),
+        tts=TtsConfig(voices=(OPENROUTER_VOICE,)),
         timezone=ZoneInfo("Europe/Warsaw"),
         backup=backup or BackupConfig(),
     )

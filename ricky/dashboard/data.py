@@ -8,6 +8,8 @@ from typing import Literal, Self, Union, get_args, get_origin
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from pydantic import BaseModel
+
 from ricky.config.options import ConfigOption, config_options
 from ricky.config.root import Config
 from ricky.config.store import ConfigStore
@@ -357,6 +359,8 @@ def _json_value(value: object) -> object:
             return value
         case Path():
             return str(value)
+        case BaseModel():
+            return value.model_dump(mode="json")
         case list() | tuple():
             return [_json_value(item) for item in value]
         case dict():

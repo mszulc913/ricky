@@ -213,7 +213,7 @@ async def _run_local(config_store: ConfigStore, *, text: bool) -> None:
     setup_logging(level=config.log_level, service=RICKY_LOCAL_SERVICE)
     logger.info(
         "starting ricky without a robot",
-        model=config.llm.model,
+        models=[entry.model for entry in config.llm.models],
         input="text" if text else "voice",
     )
     await serve(

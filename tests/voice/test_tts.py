@@ -57,3 +57,19 @@ async def test_a_stream_left_after_the_first_block_ends_its_span(otel: RecordedT
 
     [synthesis] = spans_named(otel, "text_to_speech fake")
     assert synthesis.end_time is not None
+
+
+async def test_unspoken_tags_are_left_out_of_the_synthesized_text() -> None:
+    tts = FakeTextToSpeech(unspoken_tags=("[laughs]", "[sighs]"))
+
+    _blocks = [block async for block in tts.stream("[laughs]Fine. [sighs]Again?")]
+
+    assert tts.synthesized == ["Fine. Again?"]
+
+
+async def test_a_text_of_only_unspoken_tags_is_not_synthesized() -> None:
+    tts = FakeTextToSpeech(unspoken_tags=("[laughs]",))
+
+    blocks = [block async for block in tts.stream("[laughs] ")]
+
+    assert (blocks, tts.synthesized) == ([], [])

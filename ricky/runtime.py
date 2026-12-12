@@ -8,12 +8,14 @@ from pathlib import Path
 from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config.errors import ConfigError
 from ricky.config.options import check_config
+from ricky.config.sections import OpenRouterVoiceConfig, PiperVoiceConfig
 from ricky.config.store import ConfigStore
 from ricky.conversation.inbox import Inbox
 from ricky.failures import Failures
 from ricky.failures.reporter import FailureReporter
 from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
+from ricky.llm.completion_fallback import FallbackCompletion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
 from ricky.paths import listening_socket_path
@@ -30,9 +32,11 @@ from ricky.tools.camera import TakePhoto
 from ricky.voice.onnx import ModelDownloadError, download_model
 from ricky.voice.recordings import RECORDINGS, Recorder
 from ricky.voice.stt import SpeechToText
+from ricky.voice.stt_fallback import FallbackSpeechToText
 from ricky.voice.stt_providers.openrouter import OpenRouterSpeechToText
 from ricky.voice.stt_recording import RecordingSpeechToText
 from ricky.voice.tts import TextToSpeech
+from ricky.voice.tts_fallback import FallbackTextToSpeech
 from ricky.voice.tts_providers.openrouter import OpenRouterTextToSpeech
 from ricky.voice.vad import SILERO_MODEL_URL, VAD, PublishedVAD, SileroVAD
 from ricky.voice.voiceprint import SpeakerEncoder, TitaNetEncoder
@@ -197,50 +201,73 @@ async def _build_voice_io(
 
 def _build_completion(config_store: ConfigStore, photos: PhotoStore) -> Completion:
     config = config_store.current
-    return OpenRouterCompletion(
-        config.api.key,
-        config.llm.model,
-        photos=photos,
-        zero_data_retention=config.api.zero_data_retention,
-        base_url=config.api.url,
+    return FallbackCompletion(
+        [
+            OpenRouterCompletion(
+                config.api.key,
+                entry.model,
+                photos=photos,
+                zero_data_retention=config.api.zero_data_retention,
+                providers=entry.providers,
+                base_url=config.api.url,
+            )
+            for entry in config.llm.models
+        ]
     )
 
 
 def _build_stt(config_store: ConfigStore) -> SpeechToText:
     config = config_store.current
-    return OpenRouterSpeechToText(
-        config.api.key,
-        config.stt.model,
-        language=config_store.language,
-        zero_data_retention=config.api.zero_data_retention,
-        base_url=config.api.url,
+    return FallbackSpeechToText(
+        [
+            OpenRouterSpeechToText(
+                config.api.key,
+                entry.model,
+                language=config_store.language,
+                zero_data_retention=config.api.zero_data_retention,
+                base_url=config.api.url,
+            )
+            for entry in config.stt.models
+        ]
     )
 
 
 def _build_tts(config_store: ConfigStore, audio: AudioDevice) -> TextToSpeech:
     config = config_store.current
-    tts = config.tts
-    match tts.provider:
-        case "piper":
-            try:
-                from ricky.voice.tts_providers.piper import PiperTextToSpeech
-            except ModuleNotFoundError as e:
-                raise ConfigError(
-                    "tts.provider is piper, but piper-tts is not installed: "
-                    "install ricky with the piper extra, or choose another tts.provider"
-                ) from e
-            return PiperTextToSpeech(tts.piper, audio.playback_rate)
-        case "openrouter":
-            return OpenRouterTextToSpeech(
-                config.api.key,
-                tts.openrouter.voice,
-                tts.openrouter.model,
-                tts.openrouter.response_format,
-                audio.playback_rate,
-                language=config_store.language if tts.openrouter.send_language else None,
-                zero_data_retention=config.api.zero_data_retention,
-                base_url=config.api.url,
-            )
+    prompt_tags = config.tts.emotion_tags
+    voices: list[TextToSpeech] = []
+    for voice in config.tts.voices:
+        match voice:
+            case PiperVoiceConfig():
+                voices.append(_build_piper(voice, audio, unspoken_tags=prompt_tags))
+            case OpenRouterVoiceConfig():
+                voices.append(
+                    OpenRouterTextToSpeech(
+                        config.api.key,
+                        voice.voice,
+                        voice.model,
+                        voice.response_format,
+                        audio.playback_rate,
+                        language=config_store.language if voice.send_language else None,
+                        zero_data_retention=config.api.zero_data_retention,
+                        unspoken_tags=[tag for tag in prompt_tags if tag not in voice.emotion_tags],
+                        base_url=config.api.url,
+                    )
+                )
+    return FallbackTextToSpeech(voices)
+
+
+def _build_piper(
+    voice: PiperVoiceConfig, audio: AudioDevice, *, unspoken_tags: Sequence[str]
+) -> TextToSpeech:
+    try:
+        from ricky.voice.tts_providers.piper import PiperTextToSpeech
+    except ModuleNotFoundError as e:
+        raise ConfigError(
+            "tts.voices has a piper voice, but piper-tts is not installed: "
+            "install ricky with the piper extra, or remove the piper voice"
+        ) from e
+    return PiperTextToSpeech(voice, audio.playback_rate, unspoken_tags=unspoken_tags)
 
 
 def _build_speakers(

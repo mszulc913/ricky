@@ -6,8 +6,8 @@ from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
 from ricky.llm.completion import (
-    Completion,
     CompletionError,
+    CompletionProvider,
     Request,
     RetryableCompletionError,
 )
@@ -25,7 +25,7 @@ CHAT_ATTRIBUTES = {
 }
 
 
-class ScriptedCompletion(Completion):
+class ScriptedCompletion(CompletionProvider):
     def __init__(
         self, scripts: Sequence[Sequence[Event | Exception]], *, backoff: float = 0.0
     ) -> None:

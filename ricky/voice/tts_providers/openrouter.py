@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, Buffer
+from collections.abc import AsyncGenerator, Buffer, Sequence
 from contextlib import aclosing
 from typing import Literal
 
@@ -12,7 +12,7 @@ from ricky.config_types import ConfigView
 from ricky.http import api_base, is_retryable_status
 from ricky.robot import PCM
 from ricky.voice.effects import StreamResampler, resample
-from ricky.voice.tts import RetryableTextToSpeechError, TextToSpeech, TextToSpeechError
+from ricky.voice.tts import RetryableTextToSpeechError, TextToSpeechError, TextToSpeechProvider
 
 _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 _DEFAULT_PCM_RATE = 24_000
@@ -26,7 +26,7 @@ _LANGUAGE_OPTIONS = {
 }
 
 
-class OpenRouterTextToSpeech(TextToSpeech):
+class OpenRouterTextToSpeech(TextToSpeechProvider):
     def __init__(
         self,
         api_key: str,
@@ -37,6 +37,7 @@ class OpenRouterTextToSpeech(TextToSpeech):
         *,
         language: ConfigView[Language] | None,
         zero_data_retention: bool,
+        unspoken_tags: Sequence[str] = (),
         base_url: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 60.0,
@@ -48,6 +49,7 @@ class OpenRouterTextToSpeech(TextToSpeech):
             provider="openrouter",
             voice=voice,
             sample_rate=sample_rate,
+            unspoken_tags=unspoken_tags,
             max_retries=max_retries,
             backoff=backoff,
         )
