@@ -1,11 +1,13 @@
+import getpass
 import os
 import shlex
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
-from ricky.remote import RemoteError, ShellHost
+from ricky.remote import RemoteError, ShellHost, _rsync_options
 
 SSH = [
     "ssh",
@@ -147,7 +149,7 @@ def test_a_remote_sync_runs_rsync_as_root_over_ssh(recorded: RecordedCommands) -
             "--no-owner",
             "--no-group",
             "--chown=pollen:pollen",
-            "--exclude=__pycache__",
+            "--filter=-p __pycache__/",
             "--rsync-path",
             "sudo rsync",
             "-e",
@@ -175,3 +177,27 @@ def test_a_remote_fetch_copies_over_ssh(recorded: RecordedCommands, tmp_path: Pa
         ]
     ]
     assert (tmp_path / "clips").is_dir()
+
+
+def test_a_sync_deletes_a_removed_package_with_its_bytecode_and_keeps_live_bytecode(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source" / "ricky"
+    (source / "voice").mkdir(parents=True)
+    (source / "voice" / "tts.py").write_text("", encoding="utf-8")
+    robot = tmp_path / "robot" / "ricky"
+    for package in ("voice", "memory"):
+        (robot / package / "__pycache__").mkdir(parents=True)
+        (robot / package / "__pycache__" / "old.pyc").write_bytes(b"")
+
+    subprocess.run(
+        ["rsync", *_rsync_options(getpass.getuser()), str(source), f"{robot.parent}/"],
+        check=True,
+    )
+
+    assert sorted(str(path.relative_to(robot)) for path in robot.rglob("*")) == [
+        "voice",
+        "voice/__pycache__",
+        "voice/__pycache__/old.pyc",
+        "voice/tts.py",
+    ]
