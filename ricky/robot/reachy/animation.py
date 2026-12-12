@@ -1,20 +1,19 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from reachy_mini.motion.move import Move
 from reachy_mini.utils import create_head_pose
 
 from ricky.logging import get_logger
-from ricky.robot import Activity
-from ricky.robot.reachy.speaker_tracking import Side, SpeakerDirection, SpeakerDirectionTracker
+from ricky.robot import BODY_YAW_MAX, Activity
+from ricky.robot.reachy.moves import MovePlayer, Pose
 
 logger = get_logger()
 
-BODY_YAW_STEP = np.deg2rad(45)
 BREATH_Z_METERS = 0.0075
 BREATH_Z_SWING_METERS = 0.0075
 
-_DOA_MAX_AGE_SECONDS = 0.5
-_BODY_YAW_MAX = np.deg2rad(90)
 _BODY_YAW_SPEED = np.deg2rad(45)
 _BREATH_Z_HZ = 0.1
 _SWAY_AMPLITUDE_SPEED = np.deg2rad(60)
@@ -39,14 +38,15 @@ class Target:
 
 
 class Animation:
-    def __init__(self) -> None:
-        self._speaker_direction_tracker = SpeakerDirectionTracker()
+    def __init__(self, on_move_start: Callable[[Move], None] = lambda _move: None) -> None:
+        self._moves = MovePlayer(on_start=on_move_start)
         self._active: set[Activity] = set()
         self._sway_amplitude = CALM.amplitude
         self._sway_phase = 0.0
         self._breath_phase = 0.0
         self._body_yaw = 0.0
         self._body_yaw_target = 0.0
+        self._facing_held = False
 
     @property
     def sway(self) -> Sway:
@@ -61,8 +61,8 @@ class Animation:
         return self._body_yaw
 
     @property
-    def pose(self) -> Target:
-        return Target(head=self._head(), antennas=self._antennas(), body_yaw=self._body_yaw)
+    def is_turning(self) -> bool:
+        return bool(self._body_yaw != self._body_yaw_target)
 
     def start(self, activity: Activity) -> None:
         self._active.add(activity)
@@ -70,39 +70,32 @@ class Animation:
     def stop(self, activity: Activity) -> None:
         self._active.discard(activity)
 
+    def play(self, move: Move) -> None:
+        self._moves.queue(move)
+
+    def rotate(self, yaw: float) -> None:
+        self._facing_held = True
+        self._body_yaw_target = yaw
+        logger.info("body yaw on request", target_degrees=float(np.degrees(yaw)))
+
+    def follow(self, yaw: float) -> bool:
+        # Ricky's own voice and the motors of a move drown out the speaker.
+        if self._facing_held or self._is_active(Activity.SPEAKING) or self._moves.is_playing:
+            return False
+        self._body_yaw_target = yaw
+        logger.info("body yaw towards the voice", target_degrees=float(np.degrees(yaw)))
+        return True
+
+    def release_facing(self) -> None:
+        self._facing_held = False
+
     def reset_pose(self) -> None:
-        self._speaker_direction_tracker.reset()
+        self._moves.clear()
+        self._facing_held = False
         self._sway_phase = 0.0
         self._breath_phase = 0.0
         self._body_yaw = 0.0
         self._body_yaw_target = 0.0
-
-    def track_speaker_direction(self, direction: SpeakerDirection, now: float) -> None:
-        is_turning = self._body_yaw != self._body_yaw_target
-        is_expired = now - direction.measured_at > _DOA_MAX_AGE_SECONDS
-        if self._is_active(Activity.SPEAKING) or is_turning or is_expired:
-            return
-        yaw_from_body = direction.yaw_from_base - self._body_yaw
-        logger.debug(
-            "doa",
-            yaw_from_body_degrees=float(np.degrees(yaw_from_body)),
-            body_yaw_degrees=float(np.degrees(self._body_yaw)),
-        )
-        side = self._speaker_direction_tracker.vote(yaw_from_body, direction.measured_at)
-        if side is None:
-            return
-        step = BODY_YAW_STEP if side is Side.LEFT else -BODY_YAW_STEP
-        body_yaw_target = float(
-            np.clip(self._body_yaw_target + step, -_BODY_YAW_MAX, _BODY_YAW_MAX)
-        )
-        if body_yaw_target == self._body_yaw_target:
-            return
-        self._body_yaw_target = body_yaw_target
-        logger.info(
-            "body yaw towards the speaker",
-            side=side.name,
-            target_degrees=float(np.degrees(self._body_yaw_target)),
-        )
 
     def tick(self, elapsed: float) -> Target:
         sway_target = self.sway
@@ -110,16 +103,26 @@ class Animation:
         self._sway_amplitude = _move_towards(
             self._sway_amplitude, sway_target.amplitude, _SWAY_AMPLITUDE_SPEED * elapsed
         )
-
-        if self._is_active(Activity.SPEAKING):
-            # The speech wobble owns the head while the robot speaks.
-            return Target(head=None, antennas=self._antennas(), body_yaw=None)
-
-        self._breath_phase += 2 * np.pi * _BREATH_Z_HZ * elapsed
+        was_turning = self.is_turning
         self._body_yaw = _move_towards(
             self._body_yaw, self._body_yaw_target, _BODY_YAW_SPEED * elapsed
         )
-        return self.pose
+        is_speaking = self._is_active(Activity.SPEAKING)
+        if not is_speaking:
+            self._breath_phase += 2 * np.pi * _BREATH_Z_HZ * elapsed
+
+        z = BREATH_Z_METERS - BREATH_Z_SWING_METERS * np.cos(self._breath_phase)
+        animated = Pose(head=create_head_pose(z=z), antennas=self._antennas(), body_yaw=0.0)
+        moved = self._moves.sample(elapsed, animated)
+        if moved is None and is_speaking and not was_turning:
+            # The speech wobble owns the head while the robot speaks and the body stands still.
+            return Target(head=None, antennas=animated.antennas, body_yaw=None)
+        pose = animated if moved is None else moved
+        return Target(
+            head=_turned(pose.head, self._body_yaw),
+            antennas=pose.antennas,
+            body_yaw=float(np.clip(self._body_yaw + pose.body_yaw, -BODY_YAW_MAX, BODY_YAW_MAX)),
+        )
 
     def _is_active(self, activity: Activity) -> bool:
         return activity in self._active
@@ -128,9 +131,11 @@ class Animation:
         sway = float(self._sway_amplitude * np.sin(self._sway_phase))
         return [sway, -sway]
 
-    def _head(self) -> np.ndarray:
-        z = BREATH_Z_METERS - BREATH_Z_SWING_METERS * np.cos(self._breath_phase)
-        return create_head_pose(z=z, yaw=np.rad2deg(self._body_yaw))
+
+def _turned(head: np.ndarray, yaw: float) -> np.ndarray:
+    turn = np.eye(4)
+    turn[:2, :2] = [[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]]
+    return turn @ head
 
 
 def _move_towards(current: float, target: float, max_step: float) -> float:

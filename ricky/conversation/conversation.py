@@ -11,7 +11,7 @@ from opentelemetry.trace import Span, SpanKind, format_trace_id
 
 from ricky.config.sections import ConversationConfig
 from ricky.config_types import ConfigView
-from ricky.conversation.inbox import Delivery, Inbox
+from ricky.conversation.inbox import Delivery, Inbox, UtteranceDirection
 from ricky.conversation.render import Renderer, TurnOutput
 from ricky.conversation.silence import RequestedWait, SilenceClock
 from ricky.failures import (
@@ -149,13 +149,22 @@ class Conversation:
     def state(self) -> ConversationState:
         return self._state
 
-    def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:
+    def submit(
+        self,
+        text: str,
+        *,
+        voiceprint: Voiceprint | None = None,
+        direction: UtteranceDirection | None = None,
+    ) -> None:
         with tracer.start_as_current_span(INPUT, kind=SpanKind.PRODUCER) as span:
             speaker_recognition = (
                 None if voiceprint is None else self._recognize_speaker(span, text, voiceprint)
             )
             self._inbox.add_user_input(
-                text, span.get_span_context(), speaker_recognition=speaker_recognition
+                text,
+                span.get_span_context(),
+                speaker_recognition=speaker_recognition,
+                direction=direction,
             )
         self.wake()
         self._start_turn()
@@ -278,6 +287,7 @@ class Conversation:
             return
         with (
             self._motion.switch(Activity.ACKNOWLEDGING, on=True),
+            self._motion.facing_hold(),
             tracer.start_as_current_span(TURN, kind=SpanKind.CONSUMER) as span,
         ):
             end = await self._run_turn(span)

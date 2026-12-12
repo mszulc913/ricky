@@ -78,8 +78,8 @@ async def test_each_recognized_speaker_gets_a_line_with_their_name(tmp_path: Pat
     heard = "\n".join(
         [
             TICK,
-            utterance("buy milk", "u-1", "anna"),
-            utterance("and\neggs", "u-2", "unknown-3"),
+            utterance("buy milk", utterance_id="u-1", speaker="anna"),
+            utterance("and\neggs", utterance_id="u-2", speaker="unknown-3"),
         ]
     )
     await write_session(

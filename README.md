@@ -16,7 +16,7 @@ A voice activity model on the robot finds the end of each sentence. A speech-to-
 >
 > **ricky:** OK Anna, I will tell you at 18:40.
 
-ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. Ask ricky to look, and it takes a photo with the robot camera. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
+ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. Ask ricky to look at something, and it turns its body there and takes a photo with the robot camera. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
 
 ## Setup
 
@@ -74,6 +74,7 @@ Your file replaces the default persona in [`ricky/RICKY.md`](ricky/RICKY.md), so
 - [Text to speech](docs/text-to-speech.md): choose a provider and a voice.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
 - [Speakers](docs/speakers.md): how ricky learns who speaks, and what it keeps about voices.
+- [Motion](docs/motion.md): how ricky turns toward voices, and where you ask it to look.
 - [Backups](docs/backups.md): back up ricky's memory and conversations, encrypted, and restore them.
 - [Plugins](docs/plugins.md): give the model a new tool, with its own settings.
 

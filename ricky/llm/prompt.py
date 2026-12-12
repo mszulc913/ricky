@@ -3,9 +3,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 _SYSTEM_MARKUP = re.compile(r"<(system-notice|system)\b[^>]*>.*?</\1>", re.DOTALL)
-_UTTERANCE = re.compile(
-    r'<utterance id="[^"]*" speaker="([^"]*)"(?: closest="[^"]*")?>(.*?)</utterance>', re.DOTALL
-)
+_UTTERANCE = re.compile(r"<utterance\b([^>]*)>(.*?)</utterance>", re.DOTALL)
+_SPEAKER = re.compile(r'\bspeaker="([^"]*)"')
 
 HISTORY_PREAMBLE = """\
 Your recent conversations with the human. Use them as context for this one.\
@@ -46,10 +45,25 @@ class SpeakerMatch(Protocol):
 
 
 def utterance(
-    text: str, utterance_id: str, speaker: str, closest: SpeakerMatch | None = None
+    text: str,
+    *,
+    utterance_id: str | None = None,
+    speaker: str | None = None,
+    closest: SpeakerMatch | None = None,
+    facing: int | None = None,
+    voice: int | None = None,
 ) -> str:
-    near = "" if closest is None else f' closest="{closest.speaker_id} {closest.score:.2f}"'
-    return f'<utterance id="{utterance_id}" speaker="{speaker}"{near}>{text}</utterance>'
+    attributes = {
+        "id": utterance_id,
+        "speaker": speaker,
+        "closest": None if closest is None else f"{closest.speaker_id} {closest.score:.2f}",
+        "you_face": facing,
+        "from": voice,
+    }
+    rendered = "".join(
+        f' {name}="{value}"' for name, value in attributes.items() if value is not None
+    )
+    return f"<utterance{rendered}>{text}</utterance>"
 
 
 @dataclass(frozen=True)
@@ -63,8 +77,9 @@ def spoken_parts(text: str) -> list[SpokenPart]:
     parts = []
     position = 0
     for match in _UTTERANCE.finditer(spoken):
+        speaker = _SPEAKER.search(match[1])
         parts.append(SpokenPart(None, spoken[position : match.start()]))
-        parts.append(SpokenPart(match[1], match[2]))
+        parts.append(SpokenPart(None if speaker is None else speaker[1], match[2]))
         position = match.end()
     parts.append(SpokenPart(None, spoken[position:]))
     return [part for part in parts if part.text.strip()]

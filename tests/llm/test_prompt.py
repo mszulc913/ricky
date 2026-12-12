@@ -28,22 +28,39 @@ NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
             id="two blocks",
         ),
         pytest.param(
-            utterance("buy milk", "u-1", "anna"), [SpokenPart("anna", "buy milk")], id="utterance"
+            utterance("buy milk", utterance_id="u-1", speaker="anna"),
+            [SpokenPart("anna", "buy milk")],
+            id="utterance",
         ),
         pytest.param(
             f"{system_notice('Job.', NOON)}\n"
-            f"{utterance('buy milk', 'u-1', 'anna')}\n"
-            f"{utterance('and eggs\nplease', 'u-2', 'unknown-3')}",
+            f"{utterance('buy milk', utterance_id='u-1', speaker='anna')}\n"
+            f"{utterance('and eggs\nplease', utterance_id='u-2', speaker='unknown-3')}",
             [SpokenPart("anna", "buy milk"), SpokenPart("unknown-3", "and eggs\nplease")],
             id="notice and two speakers",
         ),
         pytest.param(
-            utterance("buy milk", "u-1", "unknown-3", ProfileMatch("anna", 0.34)),
+            utterance(
+                "buy milk",
+                utterance_id="u-1",
+                speaker="unknown-3",
+                closest=ProfileMatch("anna", 0.34),
+            ),
             [SpokenPart("unknown-3", "buy milk")],
             id="utterance with the closest speaker",
         ),
         pytest.param(
-            f"hi {utterance('buy milk', 'u-1', 'anna')} bye",
+            utterance("buy milk", facing=0, voice=0),
+            [SpokenPart(None, "buy milk")],
+            id="utterance without a speaker",
+        ),
+        pytest.param(
+            utterance("buy milk", utterance_id="u-1", speaker="anna", facing=0, voice=0),
+            [SpokenPart("anna", "buy milk")],
+            id="utterance with a direction",
+        ),
+        pytest.param(
+            f"hi {utterance('buy milk', utterance_id='u-1', speaker='anna')} bye",
             [SpokenPart(None, "hi "), SpokenPart("anna", "buy milk"), SpokenPart(None, " bye")],
             id="text around an utterance",
         ),
@@ -55,3 +72,9 @@ def test_a_message_splits_into_what_each_speaker_said_without_system_markup(
     result = spoken_parts(text)
 
     assert result == expected
+
+
+def test_an_utterance_tells_where_ricky_faces_and_where_the_voice_came_from() -> None:
+    text = utterance("hi", utterance_id="u1", speaker="anna", facing=45, voice=-90)
+
+    assert text == '<utterance id="u1" speaker="anna" you_face="45" from="-90">hi</utterance>'

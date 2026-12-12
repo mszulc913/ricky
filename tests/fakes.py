@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from opentelemetry import trace
+from reachy_mini.motion.move import Move
+from reachy_mini.utils import create_head_pose
 
-from ricky.conversation import Conversation, ConversationState
+from ricky.conversation import Conversation, ConversationState, UtteranceDirection
 from ricky.dashboard.system import Clock, Shell
 from ricky.failures import Failure
 from ricky.fs import File, Mount, PathNotFoundError
@@ -30,6 +32,8 @@ from ricky.robot import (
     Camera,
     Doa,
     MotionDevice,
+    RobotAsleepError,
+    Rotation,
 )
 from ricky.sdk import Plugin
 from ricky.voice.segmenter import HeardFrame, Utterance
@@ -112,12 +116,19 @@ class FakeMotionDevice(MotionDevice):
         self.activity_changes: list[tuple[str, Activity]] = []
         self.closed = False
         self.played: list[str] = []
-        self.doas: list[Doa] = []
         self.sleeps: list[SpanContext] = []
+        self.facing_direction = 0
+        self.rotations: list[int] = []
+        self.followed_voices: list[int] = []
+        self.facing_releases = 0
 
     @property
     def moves(self) -> Sequence[str]:
         return self._moves
+
+    @property
+    def facing(self) -> int:
+        return self.facing_direction
 
     def wake(self) -> None:
         self.awake = True
@@ -126,14 +137,26 @@ class FakeMotionDevice(MotionDevice):
         self.awake = False
         self.sleeps.append(trace.get_current_span().get_span_context())
 
-    def track_speaker(self, doa: Doa) -> None:
-        self.doas.append(doa)
-
     def play(self, move: str) -> None:
         self.played.append(move)
 
+    async def rotate(self, direction: int) -> Rotation:
+        if not self.awake:
+            raise RobotAsleepError
+        rotation = Rotation(start=self.facing_direction, end=direction)
+        self.rotations.append(direction)
+        self.facing_direction = direction
+        return rotation
+
+    def follow_voice(self, direction: int) -> None:
+        self.followed_voices.append(direction)
+        self.facing_direction = direction
+
     def close(self) -> None:
         self.closed = True
+
+    def _release_facing(self) -> None:
+        self.facing_releases += 1
 
     def _start(self, activity: Activity) -> None:
         self.activities.add(activity)
@@ -142,6 +165,41 @@ class FakeMotionDevice(MotionDevice):
     def _stop(self, activity: Activity) -> None:
         self.activities.discard(activity)
         self.activity_changes.append(("stop", activity))
+
+
+MOVE_HEAD = create_head_pose(x=0.02, pitch=10)
+MOVE_ANTENNAS = (0.5, -0.5)
+MOVE_BODY_YAW = 0.1
+
+
+class FakeMove(Move):
+    def __init__(
+        self,
+        *,
+        duration: float = 2.0,
+        head: np.ndarray | None = MOVE_HEAD,
+        antennas: tuple[float, float] | None = MOVE_ANTENNAS,
+        body_yaw: float | None = MOVE_BODY_YAW,
+        sound_path: Path | None = None,
+    ) -> None:
+        self._duration = duration
+        self._head = head
+        self._antennas = antennas
+        self._body_yaw = body_yaw
+        self._sound_path = sound_path
+
+    @property
+    def duration(self) -> float:
+        return self._duration
+
+    @property
+    def sound_path(self) -> Path | None:
+        return self._sound_path
+
+    def evaluate(self, t: float) -> tuple[np.ndarray | None, np.ndarray | None, float | None]:
+        assert 0 <= t < self._duration
+        antennas = None if self._antennas is None else np.array(self._antennas)
+        return self._head, antennas, self._body_yaw
 
 
 class FakeCamera(Camera):
@@ -448,6 +506,7 @@ class FakeConversation(Conversation):
         self.closed = False
         self.submissions: list[tuple[str, SpanContext]] = []
         self.voiceprints: list[Voiceprint | None] = []
+        self.directions: list[UtteranceDirection | None] = []
         self.keep_alives: list[SpanContext] = []
         self.interrupts: list[SpanContext] = []
         self.wakes = 0
@@ -465,9 +524,16 @@ class FakeConversation(Conversation):
     def state(self) -> ConversationState:
         return self.current
 
-    def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:
+    def submit(
+        self,
+        text: str,
+        *,
+        voiceprint: Voiceprint | None = None,
+        direction: UtteranceDirection | None = None,
+    ) -> None:
         self.submissions.append((text, trace.get_current_span().get_span_context()))
         self.voiceprints.append(voiceprint)
+        self.directions.append(direction)
         self.current = ConversationState.LISTENING
 
     def interrupt(self) -> None:

@@ -58,6 +58,7 @@ from ricky.tools.camera import TakePhoto
 from ricky.tools.clock import CurrentTime
 from ricky.tools.files import DeleteFile, EditFile, GrepFiles, ListFiles, ReadFile, spill
 from ricky.tools.jobs import CancelJob, ScheduleJob
+from ricky.tools.motion import Rotate
 from ricky.tools.session import Sleep, Wait
 from ricky.tools.settings import Settings
 from ricky.tools.speakers import RecognizeSpeaker
@@ -214,6 +215,7 @@ def build_assistant(
         [
             *([RecognizeSpeaker(speakers)] if speakers is not None else []),
             *([photo_tool] if photo_tool is not None else []),
+            Rotate(motion),
             Sleep(),
             Wait(),
         ],
