@@ -80,9 +80,10 @@ async def record_wake_clips(
 async def open_robot_microphone(
     processor: Mapping[str, tuple[int | float, ...]],
 ) -> AsyncIterator[AudioDevice]:
-    with ReachyMini() as mini:
+    with ReachyMini(media_backend="local") as mini:
         audio = ReachyAudioDevice(mini, processor)
         try:
+            await audio.acquire()
             yield audio
         finally:
             audio.close()

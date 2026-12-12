@@ -22,6 +22,7 @@ from ricky.llm.types import Event
 from ricky.plugins import web
 from ricky.plugins.web.fetch import Page, PageFetcher
 from ricky.plugins.web.search import SearchEngine, SearchResult
+from ricky.privacy_state import PrivacyMode
 from ricky.remote import RemoteError
 from ricky.robot import (
     PCM,
@@ -71,10 +72,17 @@ class FakeAudioDevice(AudioDevice):
         self.served = 0
         self.stops = 0
         self.closed = False
+        self.media_calls: list[str] = []
         self.waited: list[float] = []
         # Seconds still to play; raise it to make a test wait on the speaker.
         self.backlog = 0.0
         self._progress = asyncio.Event()
+
+    async def acquire(self) -> None:
+        self.media_calls.append("acquire")
+
+    async def release(self) -> None:
+        self.media_calls.append("release")
 
     async def read_frame(self) -> AudioFrame:
         # A real microphone never runs dry: it keeps delivering silence in real time.
@@ -95,7 +103,7 @@ class FakeAudioDevice(AudioDevice):
     def close(self) -> None:
         self.closed = True
 
-    def release(self, backlog: float = 0.0) -> None:
+    def play_out(self, backlog: float = 0.0) -> None:
         self.backlog = backlog
         self._progress.set()
 
@@ -121,6 +129,7 @@ class FakeMotionDevice(MotionDevice):
         self.rotations: list[int] = []
         self.followed_voices: list[int] = []
         self.facing_releases = 0
+        self.privacy_modes: list[PrivacyMode] = []
 
     @property
     def moves(self) -> Sequence[str]:
@@ -136,6 +145,9 @@ class FakeMotionDevice(MotionDevice):
     def sleep(self) -> None:
         self.awake = False
         self.sleeps.append(trace.get_current_span().get_span_context())
+
+    def set_privacy(self, mode: PrivacyMode) -> None:
+        self.privacy_modes.append(mode)
 
     def play(self, move: str) -> None:
         self.played.append(move)
@@ -519,6 +531,7 @@ class FakeConversation(Conversation):
         self.interrupts: list[SpanContext] = []
         self.wakes = 0
         self.unheard = 0
+        self.privacy_modes: list[PrivacyMode] = []
 
     @property
     def interactions(self) -> Interactions:
@@ -560,6 +573,12 @@ class FakeConversation(Conversation):
 
     def keep_alive(self) -> None:
         self.keep_alives.append(trace.get_current_span().get_span_context())
+
+    async def enter_privacy(self) -> None:
+        self.privacy_modes.append(PrivacyMode.ON)
+
+    def leave_privacy(self) -> None:
+        self.privacy_modes.append(PrivacyMode.OFF)
 
     async def wait_until_responded(self) -> None:
         if self.responded is not None:

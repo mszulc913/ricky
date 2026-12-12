@@ -30,6 +30,7 @@ from ricky.llm.types import Message, Text
 from ricky.paths import job_history_path, listening_socket_path, settings_path
 from ricky.photos import PhotoStore
 from ricky.schedule import JobRun, RunKind, RunStatus
+from ricky.service import PRIVACY_SIGNAL
 from ricky.speakers import (
     SPEAKER_MODEL,
     HeardUtterance,
@@ -218,6 +219,8 @@ async def test_a_rotated_token_refuses_old_sessions_at_once(
         pytest.param("/api/system/restart", id="restart"),
         pytest.param("/api/system/sleep", id="sleep"),
         pytest.param("/api/system/wake", id="wake"),
+        pytest.param("/api/privacy/on", id="privacy-on"),
+        pytest.param("/api/privacy/off", id="privacy-off"),
     ],
 )
 async def test_a_system_command_needs_the_dashboard_header(client: TestClient, path: str) -> None:
@@ -483,6 +486,7 @@ async def test_the_status_reports_an_unknown_assistant_without_systemctl(
         {
             "online": False,
             "assistant_service": None,
+            "privacy": "off",
             "telemetry_available": False,
             "logs": {"errors": 0, "warnings": 0, "available": True},
         },
@@ -923,6 +927,23 @@ async def test_sleep_and_wake_signal_the_assistant(
     response = await client.post(path, headers={**signed_in(), "X-Dashboard": "1"})
 
     assert (response.status, shell.signals) == (204, [(4321, signum)])
+
+
+async def test_turning_privacy_on_saves_it_signals_the_assistant_and_shows_in_the_status(
+    client: TestClient, shell: FakeShell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        dashboard_logs, "counts", lambda: {"errors": 0, "warnings": 0, "available": True}
+    )
+    shell.programs = {"systemctl"}
+    shell.result = completed("4321\n")
+
+    response = await client.post("/api/privacy/on", headers={**signed_in(), "X-Dashboard": "1"})
+    shell.result = completed("active\nrunning\n")
+    status = await (await client.get("/api/status", headers=signed_in())).json()
+
+    assert (response.status, shell.signals) == (204, [(4321, PRIVACY_SIGNAL)])
+    assert status["privacy"] == "on"
 
 
 async def test_a_broken_settings_file_keeps_the_last_token(

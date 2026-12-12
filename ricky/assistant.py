@@ -32,6 +32,8 @@ from ricky.llm.tool import Tool
 from ricky.log_reader import LogsMount
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
+from ricky.privacy import Privacy
+from ricky.privacy_state import PrivacyStore, PrivacySwitch
 from ricky.prompts import (
     CONVERSATION_PROMPT,
     SYSTEM_PROMPT,
@@ -51,6 +53,7 @@ from ricky.schedule import (
     SystemScheduler,
 )
 from ricky.sdk import Plugin
+from ricky.sounds import Sounds
 from ricky.speakers import Speakers
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
@@ -85,12 +88,20 @@ class Runnable(Protocol):
 
 
 class Assistant:
-    def __init__(self, conversation: Conversation, runnables: Sequence[Runnable]) -> None:
+    def __init__(
+        self, conversation: Conversation, privacy: Privacy, runnables: Sequence[Runnable]
+    ) -> None:
         self._conversation = conversation
+        self._privacy = privacy
         self._runnables = runnables
+
+    @property
+    def privacy(self) -> Privacy:
+        return self._privacy
 
     async def run(self) -> None:
         async with self._conversation:
+            await self._privacy.start()
             running = [asyncio.create_task(runnable.run()) for runnable in self._runnables]
             try:
                 done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
@@ -117,6 +128,9 @@ def build_assistant(
     inbox: Inbox,
     speakers: Speakers | None,
     failures: Failures,
+    sounds: Sounds,
+    privacy_store: PrivacyStore,
+    privacy_switch: PrivacySwitch,
     lines: AsyncIterable[str] | None = None,
     photo_tool: TakePhoto | None = None,
     system_jobs: Sequence[SystemJob] = (),
@@ -232,6 +246,15 @@ def build_assistant(
         failures=failures,
     )
 
+    privacy = Privacy(
+        privacy_store,
+        privacy_switch,
+        conversation,
+        motion,
+        None if voice_io is None else voice_io.audio,
+        sounds,
+        failures,
+    )
     background = BackgroundJobRunner(
         agent,
         new_context=lambda: agent_context([], background=True),
@@ -243,10 +266,12 @@ def build_assistant(
     )
     return Assistant(
         conversation,
+        privacy,
         [
-            *_build_inputs(conversation, motion, voice_io, lines, config_store, failures),
+            *_build_inputs(conversation, privacy, motion, voice_io, lines, config_store, failures),
             Scheduler(jobs, conversation.notify, background, history, now),
             system_scheduler,
+            privacy,
         ],
     )
 
@@ -265,6 +290,7 @@ def _build_renderer(
 
 def _build_inputs(
     conversation: Conversation,
+    privacy: Privacy,
     motion: MotionDevice,
     voice_io: VoiceIO | None,
     lines: AsyncIterable[str] | None,
@@ -273,24 +299,32 @@ def _build_inputs(
 ) -> Sequence[Runnable]:
     inputs: list[Runnable] = []
     if voice_io is not None:
-        inputs.append(
-            VoiceInput(
-                voice_io.audio,
-                voice_io.vad,
-                voice_io.stt,
-                motion,
-                conversation,
-                wake_detector=voice_io.wake_detector,
-                speaker_encoder=voice_io.speaker_encoder,
-                wake_phrases=WakePhrases.from_config(config_store.current.wake),
-                config=config_store.stt,
-                failures=failures,
-            )
+        voice = VoiceInput(
+            voice_io.audio,
+            voice_io.vad,
+            voice_io.stt,
+            motion,
+            conversation,
+            wake_detector=voice_io.wake_detector,
+            speaker_encoder=voice_io.speaker_encoder,
+            wake_phrases=WakePhrases.from_config(config_store.current.wake),
+            config=config_store.stt,
+            failures=failures,
         )
+        inputs.append(_WhileSensing(privacy, voice))
     if lines is not None:
         console = sys.stdout if sys.stdin.isatty() else None
         inputs.append(TextInput(conversation, lines, out=console))
     return tuple(inputs)
+
+
+@dataclass(frozen=True)
+class _WhileSensing:
+    privacy: Privacy
+    runnable: Runnable
+
+    async def run(self) -> None:
+        await self.privacy.run_while_sensing(self.runnable.run)
 
 
 async def _cancel(tasks: Iterable[asyncio.Task[None]]) -> None:

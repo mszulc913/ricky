@@ -35,7 +35,7 @@ from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import JsonlSessionStore, MessageEntry, SummaryEntry
 from ricky.llm.types import Event, Message, Text, TextDelta, ToolCall
 from ricky.log_reader import LogsMount
-from ricky.paths import job_history_path, log_path
+from ricky.paths import job_history_path, log_path, privacy_state_path
 from ricky.photos import PhotoStore
 from ricky.plugins import memory, weather
 from ricky.plugins.memory import MEMORY_GUIDE
@@ -44,6 +44,7 @@ from ricky.plugins.memory.notes import Note, Notes, NotesFile
 from ricky.plugins.memory.topics import Topics, TopicsMount
 from ricky.plugins.web.fetch import Page
 from ricky.plugins.web.search import SearchResult
+from ricky.privacy_state import PrivacyStore, PrivacySwitch
 from ricky.prompts import (
     BACKGROUND_JOB_RULES,
     CONVERSATION_PROMPT,
@@ -56,6 +57,7 @@ from ricky.robot import AudioFrame
 from ricky.runtime import serve
 from ricky.schedule import Job, JobKind, JobRun, Jobs, JobsFile, RunKind, RunStatus, job_runs
 from ricky.service import RICKY_SERVICE
+from ricky.sounds import Sounds
 from ricky.storage import Storage
 from ricky.tasks import BackgroundTasks
 from ricky.tools.camera import TakePhoto
@@ -206,6 +208,9 @@ def build(
         inbox=Inbox(TIMEZONE),
         speakers=speakers,
         failures=FakeFailures(),
+        sounds=Sounds(None, config_store.alerts),
+        privacy_store=PrivacyStore(privacy_state_path()),
+        privacy_switch=PrivacySwitch(),
         plugins=(memory.plugin, weather.plugin, fake_web_plugin()),
         now=lambda: NOW,
     )
@@ -244,6 +249,9 @@ def build_typed(
         inbox=Inbox(TIMEZONE),
         speakers=None,
         failures=FakeFailures(),
+        sounds=Sounds(None, config_store.alerts),
+        privacy_store=PrivacyStore(privacy_state_path()),
+        privacy_switch=PrivacySwitch(),
         plugins=(memory.plugin, weather.plugin, fake_web_plugin(search, fetch)),
         now=lambda: NOW,
     )
@@ -287,11 +295,11 @@ def exploding_audio() -> FakeAudioDevice:
     raise RuntimeError("no microphone")
 
 
-def exploding_motion(_failures: Failures) -> FakeMotionDevice:
+def exploding_motion(_failures: Failures, _privacy_switch: PrivacySwitch) -> FakeMotionDevice:
     raise RuntimeError("no motors")
 
 
-def unopened_motion(_failures: Failures) -> FakeMotionDevice:
+def unopened_motion(_failures: Failures, _privacy_switch: PrivacySwitch) -> FakeMotionDevice:
     raise AssertionError("the motion device must not be opened")
 
 
@@ -302,7 +310,7 @@ async def test_serve_closes_owned_devices() -> None:
     await serve(
         config_store=build_offline_config_store(),
         audio=lambda: audio,
-        motion=lambda _failures: motion,
+        motion=lambda _failures, _privacy_switch: motion,
         models=offline_models,
         stopped=stopped,
     )
@@ -317,7 +325,7 @@ async def test_serve_sounds_the_start_and_the_stop() -> None:
     await serve(
         config_store=build_offline_config_store(),
         audio=lambda: audio,
-        motion=lambda _failures: FakeMotionDevice(),
+        motion=lambda _failures, _privacy_switch: FakeMotionDevice(),
         models=offline_models,
         stopped=stopped,
     )
@@ -329,7 +337,7 @@ async def test_serve_sounds_the_start_and_the_stop() -> None:
 async def test_serve_sounds_a_failure_reported_by_the_motion_device() -> None:
     reporters: list[Failures] = []
 
-    def motion(failures: Failures) -> FakeMotionDevice:
+    def motion(failures: Failures, _privacy_switch: PrivacySwitch) -> FakeMotionDevice:
         reporters.append(failures)
         return FakeMotionDevice()
 
@@ -359,7 +367,7 @@ async def test_serve_stays_silent_when_the_sounds_are_disabled() -> None:
     await serve(
         config_store=build_offline_config_store(alerts=AlertsConfig(enabled=False)),
         audio=lambda: audio,
-        motion=lambda _failures: FakeMotionDevice(),
+        motion=lambda _failures, _privacy_switch: FakeMotionDevice(),
         models=offline_models,
         stopped=stopped,
     )
@@ -374,7 +382,7 @@ async def test_serve_does_not_say_goodbye_when_the_assistant_fails() -> None:
         await serve(
             config_store=build_offline_config_store(),
             audio=lambda: audio,
-            motion=lambda _failures: FakeMotionDevice(),
+            motion=lambda _failures, _privacy_switch: FakeMotionDevice(),
             models=offline_models,
             lines=exploding_lines,
         )
@@ -390,7 +398,7 @@ async def test_serve_closes_devices_and_reraises_when_the_assistant_fails() -> N
         await serve(
             config_store=build_offline_config_store(),
             audio=lambda: audio,
-            motion=lambda _failures: motion,
+            motion=lambda _failures, _privacy_switch: motion,
             models=offline_models,
             lines=exploding_lines,
         )
@@ -403,7 +411,11 @@ async def test_serve_closes_owned_devices_when_the_assistant_cannot_be_built() -
     motion = FakeMotionDevice()
 
     with pytest.raises(ValueError, match="no way to be talked to"):
-        await serve(config_store=build_config_store(), audio=None, motion=lambda _failures: motion)
+        await serve(
+            config_store=build_config_store(),
+            audio=None,
+            motion=lambda _failures, _privacy_switch: motion,
+        )
 
     assert motion.closed
 
@@ -1298,6 +1310,9 @@ def build_scheduled(
         inbox=Inbox(TIMEZONE, now=lambda: NOW),
         speakers=None,
         failures=FakeFailures(),
+        sounds=Sounds(None, config_store.alerts),
+        privacy_store=PrivacyStore(privacy_state_path()),
+        privacy_switch=PrivacySwitch(),
         plugins=(memory.plugin, weather.plugin, fake_web_plugin()),
         now=lambda: NOW,
     )

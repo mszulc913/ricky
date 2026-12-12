@@ -18,6 +18,9 @@ _STOP_POLL_INTERVAL = 0.1
 
 
 class RickyApp(ReachyMiniApp):
+    # The SDK's default falls back to WebRTC while the daemon keeps the media released.
+    request_media_backend = "local"
+
     def __init__(self, config_store: ConfigStore, running_on_wireless: bool = False) -> None:
         self._config_store = config_store
         setup_logging(level=config_store.current.log_level, service=RICKY_SERVICE)
@@ -39,7 +42,7 @@ async def _serve(
         config_store=config_store,
         audio=partial(ReachyAudioDevice, reachy_mini, config_store.current.audio.processor),
         motion=partial(ReachyMotionDevice.for_robot, reachy_mini),
-        camera=None if reachy_mini.media.camera is None else ReachyCamera(reachy_mini),
+        camera=ReachyCamera(reachy_mini),
         stopped=partial(_wait_until_stopped, stop_event),
         system_jobs=system_jobs(config_store),
     )

@@ -9,6 +9,8 @@ from typing import Self
 import numpy as np
 from numpy.typing import NDArray
 
+from ricky.privacy_state import PrivacyMode
+
 PCM = NDArray[np.float32]
 SAMPLE_RATE = 16_000
 BODY_YAW_MAX_DEGREES = 160
@@ -63,6 +65,12 @@ class AudioDevice(ABC):
 
     def close(self) -> None:  # noqa: B027
         pass
+
+    @abstractmethod
+    async def acquire(self) -> None: ...
+
+    @abstractmethod
+    async def release(self) -> None: ...
 
     @abstractmethod
     async def read_frame(self) -> AudioFrame: ...
@@ -165,6 +173,9 @@ class MotionDevice(ABC):
 
     @abstractmethod
     def sleep(self) -> None: ...
+
+    @abstractmethod
+    def set_privacy(self, mode: PrivacyMode) -> None: ...
 
     def switch(self, activity: Activity, *, on: bool = False) -> ActivitySwitch:
         switch = ActivitySwitch(self, activity)

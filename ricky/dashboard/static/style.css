@@ -231,6 +231,27 @@ main {
   display: none;
 }
 
+.privacy-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid rgba(251, 73, 52, 0.45);
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--red);
+}
+
+.privacy-chip.failed {
+  border-color: rgba(250, 189, 47, 0.45);
+  color: var(--yellow);
+}
+
+.privacy-chip[hidden],
+.privacy-toggle[hidden] {
+  display: none;
+}
+
 .range {
   display: flex;
   border: 1px solid var(--line);
@@ -676,6 +697,11 @@ button.action {
 
 button.action:hover {
   background: rgba(235, 219, 178, 0.06);
+}
+
+button.action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .meta-slot {

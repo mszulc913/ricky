@@ -238,6 +238,9 @@ def page(config: Config, current: Page, *, host: str) -> str:
       <div class="crumbs"><span>{name_value}</span><span>/</span>
         <strong>{escape(current.title)}</strong></div>
       <div class="toolbar">
+        <span class="privacy-chip" id="privacy-chip" hidden></span>
+        <button type="button" class="action small privacy-toggle" id="privacy-toggle"
+          hidden></button>
         {error_chip}
         <span class="refresh-state" id="refresh-state" hidden>
           <span class="spinner"></span>refreshing</span>

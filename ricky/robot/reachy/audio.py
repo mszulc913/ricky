@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 from collections.abc import Mapping
 
@@ -6,7 +7,7 @@ import numpy as np
 from reachy_mini import ReachyMini
 
 from ricky.logging import get_logger
-from ricky.robot import Audio, AudioDevice, AudioFrame, Doa
+from ricky.robot import SAMPLE_RATE, Audio, AudioDevice, AudioFrame, Doa
 from ricky.robot.playback import PlaybackClock, wall_clock_ns
 
 logger = get_logger()
@@ -31,45 +32,43 @@ LEAD_IN = 0.15
 
 class ReachyAudioDevice(AudioDevice):
     def __init__(self, mini: ReachyMini, processor: Mapping[str, tuple[int | float, ...]]) -> None:
-        capture_rate = mini.media.get_input_audio_samplerate()
-        playback_rate = mini.media.get_output_audio_samplerate()
-        if capture_rate <= 0 or playback_rate <= 0:
-            raise RuntimeError("reachy audio device is unavailable")
-
-        super().__init__(playback_rate=playback_rate)
+        super().__init__(playback_rate=SAMPLE_RATE)
         self._mini = mini
-        self._capture_rate = capture_rate
-        self._frame_samples = capture_rate * FRAME_MILLISECONDS // 1000
+        self._processor = processor
+        self._frame_samples = SAMPLE_RATE * FRAME_MILLISECONDS // 1000
         self._pending = np.zeros(0, dtype=np.float32)
         self._doa: Doa | None = None
         self._doa_read_at = 0.0
         self._playback = PlaybackClock()
-        self._closed = False
+        self._media_lock = threading.Lock()
+        self._released = True
 
-        _tune_processor(mini, processor)
-        mini.media.start_recording()
-        mini.media.start_playing()
-        logger.info(
-            "reachy audio ready",
-            capture_rate=capture_rate,
-            playback_rate=playback_rate,
-            frame_samples=self._frame_samples,
-        )
+    async def acquire(self) -> None:
+        await asyncio.to_thread(self._acquire)
+
+    async def release(self) -> None:
+        self._released = True
+        await asyncio.to_thread(self._release)
 
     async def read_frame(self) -> AudioFrame:
         if len(self._pending) < self._frame_samples:
             await asyncio.to_thread(self._pull)
+        if self._released:
+            raise RuntimeError("the microphone is released")
 
         pcm, self._pending = (
             self._pending[: self._frame_samples],
             self._pending[self._frame_samples :],
         )
-        return AudioFrame(pcm=pcm, sample_rate=self._capture_rate, doa=self._doa)
+        return AudioFrame(pcm=pcm, sample_rate=SAMPLE_RATE, doa=self._doa)
 
     async def discard_backlog(self) -> None:
         await asyncio.to_thread(self._drain)
 
     def _play(self, audio: Audio) -> int:
+        if self._released:
+            logger.debug("audio dropped while the speaker is released", duration=audio.duration)
+            return time.time_ns()
         underrun = self._playback.underrun()
         if underrun <= _CONTIGUOUS_GAP:
             silence, delay = underrun, 0.0
@@ -84,6 +83,8 @@ class ReachyAudioDevice(AudioDevice):
         # Mic and speaker share one gstreamer pipeline, so stop_playing() would
         # take the mic down with it; flushing the queued audio is the way out.
         self._playback.clear()
+        if self._released:
+            return
         if (audio := self._mini.media.audio) is None:
             logger.warning("no audio pipeline to flush, the speaker keeps playing")
             return
@@ -93,32 +94,76 @@ class ReachyAudioDevice(AudioDevice):
         await self._playback.wait_until_near_finish(seconds)
 
     def close(self) -> None:
-        self._closed = True
-        self._mini.media.stop_playing()
+        was_released, self._released = self._released, True
+        with self._media_lock:
+            if not was_released:
+                self._mini.media.stop_playing()
+                self._mini.media.stop_recording()
+
+    def _acquire(self) -> None:
+        with self._media_lock:
+            if not self._released:
+                return
+            # acquire_media() rebuilds the SDK pipelines only after the SDK's own release_media().
+            if self._mini.client.get_status().media_released:
+                self._mini.release_media()
+                self._mini.acquire_media()
+            try:
+                rates = (
+                    self._mini.media.get_input_audio_samplerate(),
+                    self._mini.media.get_output_audio_samplerate(),
+                )
+                if rates != (SAMPLE_RATE, SAMPLE_RATE):
+                    raise RuntimeError(f"reachy audio runs at {rates} Hz, not {SAMPLE_RATE} Hz")
+                _tune_processor(self._mini, self._processor)
+                self._mini.media.start_recording()
+                self._mini.media.start_playing()
+            except BaseException:
+                self._hand_back_media()
+                raise
+            self._pending = np.zeros(0, dtype=np.float32)
+            self._released = False
+        logger.info(
+            "reachy audio acquired", sample_rate=SAMPLE_RATE, frame_samples=self._frame_samples
+        )
+
+    def _release(self) -> None:
+        with self._media_lock:
+            self._playback.clear()
+            self._pending = np.zeros(0, dtype=np.float32)
+            self._hand_back_media()
+        logger.info("reachy audio released")
+
+    def _hand_back_media(self) -> None:
         self._mini.media.stop_recording()
+        # The SDK's release_media() would make its context exit take the media back.
+        if not self._mini.client.release_media():
+            raise RuntimeError("the robot daemon kept the camera and microphone")
 
     def _pull(self) -> None:
         started = time.monotonic()
         stalled = False
 
-        while not self._closed and len(self._pending) < self._frame_samples:
-            sample = self._mini.media.get_audio_sample()
-            self._read_doa()
-            if sample is not None:
-                self._pending = np.concatenate([self._pending, sample[:, PROCESSED_CHANNEL]])
-                continue
+        with self._media_lock:
+            while not self._released and len(self._pending) < self._frame_samples:
+                sample = self._mini.media.get_audio_sample()
+                self._read_doa()
+                if sample is not None:
+                    self._pending = np.concatenate([self._pending, sample[:, PROCESSED_CHANNEL]])
+                    continue
 
-            if not stalled and time.monotonic() - started > _STALL_WARNING_AFTER:
-                stalled = True
-                logger.warning("microphone delivered no audio", after=_STALL_WARNING_AFTER)
+                if not stalled and time.monotonic() - started > _STALL_WARNING_AFTER:
+                    stalled = True
+                    logger.warning("microphone delivered no audio", after=_STALL_WARNING_AFTER)
 
-        if stalled:
+        if stalled and not self._released:
             logger.info("microphone recovered", stalled_for=time.monotonic() - started)
 
     def _drain(self) -> None:
-        self._pending = np.zeros(0, dtype=np.float32)
-        while self._mini.media.get_audio_sample() is not None:
-            pass
+        with self._media_lock:
+            self._pending = np.zeros(0, dtype=np.float32)
+            while not self._released and self._mini.media.get_audio_sample() is not None:
+                pass
 
     def _read_doa(self) -> None:
         now = time.monotonic()
