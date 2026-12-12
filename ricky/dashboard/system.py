@@ -13,7 +13,9 @@ from ricky.config.root import Config
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.network import host_addresses, interfaces
 from ricky.logging import get_logger
-from ricky.service import RICKY_SERVICE, SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.paths import privacy_state_path
+from ricky.privacy_state import PrivacyMode, PrivacyStore
+from ricky.service import PRIVACY_SIGNAL, RICKY_SERVICE, SLEEP_SIGNAL, WAKE_SIGNAL
 
 logger = get_logger()
 
@@ -86,6 +88,7 @@ class Machine:
         self._shell = shell
         self._cpu = _CpuSampler(root / "proc" / "stat")
         self._process = _ProcessSampler(root / "proc", clock)
+        self._privacy = PrivacyStore(privacy_state_path())
 
     def health(self, config: Config, sample: _Sample | None) -> dict[str, object]:
         return {
@@ -110,6 +113,7 @@ class Machine:
             "assistant_service": (
                 self.service_state(RICKY_SERVICE) if systemctl_available else None
             ),
+            "privacy": self._privacy.read(),
         }
 
     def service_state(self, service: str) -> dict[str, object]:
@@ -137,6 +141,15 @@ class Machine:
 
     def wake_assistant(self) -> None:
         self._signal_assistant(WAKE_SIGNAL)
+
+    def set_assistant_privacy(self, mode: PrivacyMode) -> None:
+        try:
+            self._privacy.write(mode)
+        except OSError as error:
+            raise DashboardError(f"could not save the privacy mode: {error.strerror}") from error
+        pid = self._assistant_pid()
+        if pid is not None:
+            self._signal(pid, PRIVACY_SIGNAL)
 
     def memory(self) -> dict[str, int]:
         values: dict[str, int] = {}
@@ -175,6 +188,9 @@ class Machine:
         pid = self._assistant_pid()
         if pid is None:
             raise DashboardError("the assistant is not running")
+        self._signal(pid, signum)
+
+    def _signal(self, pid: int, signum: int) -> None:
         try:
             self._shell.signal(pid, signum)
         except OSError as error:

@@ -11,6 +11,8 @@ from structlog.testing import capture_logs
 from ricky.assistant import VoiceIO
 from ricky.config.errors import ConfigError
 from ricky.config.sections import PiperVoiceConfig, SpeakersConfig, TtsConfig
+from ricky.paths import privacy_state_path
+from ricky.privacy_state import PrivacyMode, PrivacyStore
 from ricky.runtime import (
     _build_speaker_encoder,
     _build_speakers,
@@ -18,7 +20,7 @@ from ricky.runtime import (
     _control_signals,
     serve,
 )
-from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.service import PRIVACY_SIGNAL, SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.storage import Storage
 from tests.fakes import (
     FakeAudioDevice,
@@ -38,9 +40,18 @@ SPEAKER_BACKLOG_SECONDS = 1.0
 GUARD_TIMEOUT = 5.0
 
 
+class FakePrivacy:
+    def __init__(self, calls: list[str]) -> None:
+        self._calls = calls
+
+    async def reload(self) -> None:
+        self._calls.append("reload privacy")
+
+
 class FakeAssistant:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.privacy = FakePrivacy(self.calls)
 
     def wake(self) -> None:
         self.calls.append("wake")
@@ -76,7 +87,7 @@ def test_a_piper_voice_without_the_piper_extra_is_a_config_error(
         _build_tts(build_config_store(tts=tts), FakeAudioDevice())
 
 
-async def test_control_signals_wake_and_sleep_the_assistant() -> None:
+async def test_control_signals_wake_sleep_and_reload_the_privacy_of_the_assistant() -> None:
     assistant = FakeAssistant()
 
     with _control_signals(cast("Assistant", assistant)):
@@ -84,8 +95,64 @@ async def test_control_signals_wake_and_sleep_the_assistant() -> None:
         await until(lambda: assistant.calls == ["wake"])
         signal.raise_signal(SLEEP_SIGNAL)
         await until(lambda: assistant.calls == ["wake", "sleep"])
+        signal.raise_signal(PRIVACY_SIGNAL)
+        await until(lambda: assistant.calls == ["wake", "sleep", "reload privacy"])
 
-    assert assistant.calls == ["wake", "sleep"]
+    assert assistant.calls == ["wake", "sleep", "reload privacy"]
+
+
+async def test_a_ricky_saved_off_releases_the_microphone_and_stays_silent() -> None:
+    PrivacyStore(privacy_state_path()).write(PrivacyMode.ON)
+    audio = FakeAudioDevice()
+    motion = FakeMotionDevice()
+
+    with capture_logs() as logs:
+        serving = asyncio.create_task(
+            serve(
+                config_store=build_offline_config_store(),
+                audio=lambda: audio,
+                motion=lambda _failures, _privacy_switch: motion,
+                models=offline_models,
+            )
+        )
+        await until(lambda: motion.privacy_modes == [PrivacyMode.ON])
+        signal.raise_signal(signal.SIGTERM)
+        await asyncio.wait_for(serving, GUARD_TIMEOUT)
+
+    assert audio.media_calls == ["release"]
+    assert audio.served == 0
+    assert audio.played == []
+    assert [log for log in logs if log["event"] == "sound played"] == []
+
+
+async def test_the_privacy_signal_turns_privacy_on_for_a_running_ricky() -> None:
+    audio = FakeAudioDevice()
+    motion = FakeMotionDevice()
+
+    with capture_logs() as logs:
+        serving = asyncio.create_task(
+            serve(
+                config_store=build_offline_config_store(),
+                audio=lambda: audio,
+                motion=lambda _failures, _privacy_switch: motion,
+                models=offline_models,
+            )
+        )
+        await until(lambda: audio.served > 0)
+        PrivacyStore(privacy_state_path()).write(PrivacyMode.ON)
+        signal.raise_signal(PRIVACY_SIGNAL)
+        await until(lambda: audio.media_calls == ["acquire", "release"])
+        served_before_privacy = audio.served
+        await asyncio.sleep(SPEAKER_BACKLOG_SECONDS / 10)
+        signal.raise_signal(signal.SIGTERM)
+        await asyncio.wait_for(serving, GUARD_TIMEOUT)
+
+    assert audio.served == served_before_privacy
+    assert motion.privacy_modes == [PrivacyMode.OFF, PrivacyMode.ON]
+    assert [log["sound"] for log in logs if log["event"] == "sound played"] == [
+        "online",
+        "privacy_on",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -105,7 +172,7 @@ async def test_a_stop_signal_says_goodbye_and_waits_for_the_speaker(
             serve(
                 config_store=build_offline_config_store(),
                 audio=lambda: audio,
-                motion=lambda _failures: FakeMotionDevice(),
+                motion=lambda _failures, _privacy_switch: FakeMotionDevice(),
                 models=offline_models,
             )
         )
@@ -114,7 +181,7 @@ async def test_a_stop_signal_says_goodbye_and_waits_for_the_speaker(
         signal.raise_signal(signum)
         await until(lambda: audio.waited == [0.0])
         stopped_before_the_speaker_drained = serving.done()
-        audio.release()
+        audio.play_out()
         await asyncio.wait_for(serving, GUARD_TIMEOUT)
 
     assert [log["sound"] for log in logs if log["event"] == "sound played"] == [

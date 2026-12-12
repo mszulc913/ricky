@@ -1747,3 +1747,94 @@ async def test_without_speakers_a_voiceprint_gives_no_tag(otel: RecordedTelemetr
     assert harness.agent.texts == ["hello"]
 
     await harness.conversation.aclose()
+
+
+async def test_entering_privacy_mid_turn_ends_the_session_and_sleeps() -> None:
+    harness = build(blockers=[asyncio.Event()])
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+
+    await harness.conversation.enter_privacy()
+
+    assert harness.renderer.calls == ["start", "cancelled"]
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert len(harness.motion.sleeps) == 1
+    assert harness.context.session_id is None
+
+    await harness.conversation.aclose()
+
+
+async def test_a_conversation_in_privacy_ignores_a_wake() -> None:
+    harness = build()
+    await harness.conversation.enter_privacy()
+
+    harness.conversation.wake()
+
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+
+    await harness.conversation.aclose()
+
+
+async def test_a_reminder_in_privacy_waits_and_speaks_once_privacy_ends() -> None:
+    harness = build()
+    await harness.conversation.enter_privacy()
+
+    harness.conversation.notify(WAKE_UP)
+    await asyncio.sleep(TIMEOUT)
+    texts_in_privacy = list(harness.agent.texts)
+    state_in_privacy = harness.conversation.state
+    harness.conversation.leave_privacy()
+    await harness.conversation.wait_until_responded()
+
+    assert texts_in_privacy == []
+    assert state_in_privacy is ConversationState.IDLE
+    assert harness.agent.texts == [notice(WAKE_UP)]
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.motion.awake
+
+    await harness.conversation.aclose()
+
+
+async def test_leaving_privacy_with_nothing_waiting_stays_asleep() -> None:
+    harness = build()
+    await harness.conversation.enter_privacy()
+
+    harness.conversation.leave_privacy()
+    await asyncio.sleep(TIMEOUT)
+
+    assert harness.agent.texts == []
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+
+    await harness.conversation.aclose()
+
+
+async def test_a_conversation_out_of_privacy_wakes_on_the_next_wake() -> None:
+    harness = build()
+    await harness.conversation.enter_privacy()
+    harness.conversation.leave_privacy()
+
+    harness.conversation.wake()
+
+    assert harness.conversation.state is ConversationState.LISTENING
+    assert harness.motion.awake
+
+    await harness.conversation.aclose()
+
+
+async def test_what_was_said_before_privacy_is_not_answered_after_it() -> None:
+    harness = build(blockers=[asyncio.Event()])
+    harness.conversation.submit("hello")
+    await until(lambda: harness.renderer.calls == ["start"])
+    await harness.conversation.enter_privacy()
+
+    harness.conversation.leave_privacy()
+    await asyncio.sleep(TIMEOUT)
+
+    assert harness.agent.texts == ["hello"]
+    assert harness.renderer.calls == ["start", "cancelled"]
+    assert harness.conversation.state is ConversationState.IDLE
+
+    await harness.conversation.aclose()

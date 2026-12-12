@@ -57,6 +57,8 @@ class VoiceInput:
         self._was_listening_for_wake = False
 
     async def run(self) -> None:
+        self._was_listening_for_wake = False
+        self._segmenter.reset()
         try:
             while True:
                 frame = await self._audio.read_frame()

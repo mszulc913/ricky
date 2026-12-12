@@ -1,6 +1,6 @@
 # Dashboard
 
-On the dashboard, you can see the wait to first sound, conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings.
+On the dashboard, you can see the wait to first sound, conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
 
 ## Opening it
 

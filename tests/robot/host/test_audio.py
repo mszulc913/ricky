@@ -73,13 +73,19 @@ class FakeBackend:
         return generator
 
 
+async def acquired_device() -> HostAudioDevice:
+    device = HostAudioDevice()
+    await device.acquire()
+    return device
+
+
 async def elapsed(waiting: Awaitable[None]) -> float:
     started = time.monotonic()
     await waiting
     return time.monotonic() - started
 
 
-# HostAudioDevice opens real  in __init__, and the tests run where there is none.
+# HostAudioDevice opens real audio devices, and the tests run where there are none.
 def fake_backend(
     monkeypatch: pytest.MonkeyPatch, *, speaker: type[FakeDevice] = FakeDevice
 ) -> FakeBackend:
@@ -103,7 +109,7 @@ async def test_a_frame_is_cut_to_size_from_what_the_microphone_delivered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend = fake_backend(monkeypatch)
-    device = HostAudioDevice()
+    device = await acquired_device()
     recorded = np.linspace(-1.0, 1.0, FRAME_SAMPLES + 100, dtype=np.float32)
 
     backend.recording.send(bytearray(recorded[:300].tobytes()))
@@ -118,7 +124,7 @@ async def test_the_oldest_audio_is_dropped_once_the_backlog_is_full(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend = fake_backend(monkeypatch)
-    device = HostAudioDevice()
+    device = await acquired_device()
     backlog = MAX_BACKLOG_MILLISECONDS // BUFFER_MILLISECONDS
 
     for value in range(backlog + 1):
@@ -133,7 +139,7 @@ async def test_discarding_the_backlog_drops_captured_audio_and_the_partial_frame
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     backend = fake_backend(monkeypatch)
-    device = HostAudioDevice()
+    device = await acquired_device()
     backend.recording.send(bytearray(np.full(FRAME_SAMPLES + 100, 0.1, dtype=np.float32).tobytes()))
     await device.read_frame()
 
@@ -147,7 +153,7 @@ async def test_discarding_the_backlog_drops_captured_audio_and_the_partial_frame
 
 async def test_played_audio_reaches_the_speaker(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = fake_backend(monkeypatch)
-    device = HostAudioDevice()
+    device = await acquired_device()
 
     device.play(Audio(pcm=SAMPLES, sample_rate=SAMPLE_RATE))
 
@@ -156,7 +162,7 @@ async def test_played_audio_reaches_the_speaker(monkeypatch: pytest.MonkeyPatch)
 
 async def test_played_audio_is_waited_on_for_its_duration(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_backend(monkeypatch)
-    device = HostAudioDevice()
+    device = await acquired_device()
     pcm = np.zeros(round(QUEUED * SAMPLE_RATE), dtype=np.float32)
 
     device.play(Audio(pcm=pcm, sample_rate=SAMPLE_RATE))
@@ -167,7 +173,7 @@ async def test_played_audio_is_waited_on_for_its_duration(monkeypatch: pytest.Mo
 
 async def test_audio_at_another_sample_rate_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = fake_backend(monkeypatch)
-    device = HostAudioDevice()
+    device = await acquired_device()
     pcm = np.full(round(QUEUED * 24_000), 0.1, dtype=np.float32)
 
     with pytest.raises(ValueError, match="24000 Hz audio on a 16000 Hz speaker"):
@@ -182,16 +188,96 @@ async def test_the_microphone_is_closed_when_the_speaker_will_not_start(
 ) -> None:
     backend = fake_backend(monkeypatch, speaker=UnstartableDevice)
 
+    device = HostAudioDevice()
+
     with pytest.raises(RuntimeError, match="speaker unavailable"):
-        HostAudioDevice()
+        await device.acquire()
 
     assert [microphone.closed for microphone in backend.microphones] == [True]
     assert [speaker.closed for speaker in backend.speakers] == [True]
 
 
-async def test_closing_the_device_closes_both_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_new_device_opens_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = fake_backend(monkeypatch)
+
+    HostAudioDevice()
+
+    assert backend.microphones == []
+    assert backend.speakers == []
+
+
+async def test_releasing_closes_both_ends_and_drops_queued_audio(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = fake_backend(monkeypatch)
+    device = await acquired_device()
+    device.play(Audio(pcm=SAMPLES, sample_rate=SAMPLE_RATE))
+
+    await device.release()
+
+    assert [microphone.closed for microphone in backend.microphones] == [True]
+    assert [speaker.closed for speaker in backend.speakers] == [True]
+    assert await elapsed(device.wait_until_drained()) == pytest.approx(0.0, abs=TOLERANCE)
+
+
+async def test_a_new_device_drops_what_it_plays(monkeypatch: pytest.MonkeyPatch) -> None:
     backend = fake_backend(monkeypatch)
     device = HostAudioDevice()
+    pcm = np.full(round(QUEUED * SAMPLE_RATE), 0.1, dtype=np.float32)
+
+    device.play(Audio(pcm=pcm, sample_rate=SAMPLE_RATE))
+    await device.acquire()
+
+    assert np.array_equal(backend.playing.send(len(SAMPLES)), np.zeros_like(SAMPLES))
+    assert await elapsed(device.wait_until_drained()) == pytest.approx(0.0, abs=TOLERANCE)
+
+
+async def test_releasing_a_new_device_opens_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = fake_backend(monkeypatch)
+    device = HostAudioDevice()
+
+    await device.release()
+
+    assert backend.microphones == []
+    assert backend.speakers == []
+
+
+async def test_audio_captured_before_a_release_is_gone_after_the_next_acquire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = fake_backend(monkeypatch)
+    device = await acquired_device()
+    stale = backend.recording
+    await device.release()
+    stale.send(bytearray(np.full(FRAME_SAMPLES, 0.1, dtype=np.float32).tobytes()))
+    await asyncio.sleep(0)
+
+    await device.acquire()
+    fresh = np.full(FRAME_SAMPLES, 0.2, dtype=np.float32)
+    backend.recording.send(bytearray(fresh.tobytes()))
+    await asyncio.sleep(0)
+
+    assert np.array_equal((await device.read_frame()).pcm, fresh)
+
+
+async def test_acquiring_after_a_release_opens_both_ends_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = fake_backend(monkeypatch)
+    device = await acquired_device()
+    await device.release()
+
+    await device.acquire()
+    device.play(Audio(pcm=SAMPLES, sample_rate=SAMPLE_RATE))
+
+    assert [microphone.closed for microphone in backend.microphones] == [True, False]
+    assert [speaker.closed for speaker in backend.speakers] == [True, False]
+    assert np.array_equal(backend.playing.send(len(SAMPLES)), SAMPLES)
+
+
+async def test_closing_the_device_closes_both_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = fake_backend(monkeypatch)
+    device = await acquired_device()
 
     device.close()
 

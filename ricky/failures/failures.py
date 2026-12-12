@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import Protocol, assert_never
 
+from ricky.privacy_state import PrivacyMode
+
 
 @dataclass(frozen=True)
 class MotionCommandFailed:
@@ -64,6 +66,11 @@ class SystemPromptSectionFailed:
     reason: str
 
 
+@dataclass(frozen=True)
+class PrivacyChangeFailed:
+    mode: PrivacyMode
+
+
 type Failure = (
     MotionCommandFailed
     | MotionAnimationFailed
@@ -77,6 +84,7 @@ type Failure = (
     | SessionCloseFailed
     | SystemJobFailed
     | SystemPromptSectionFailed
+    | PrivacyChangeFailed
 )
 
 
@@ -107,6 +115,7 @@ def notice_for(failure: Failure) -> str | None:
             | TurnSaveFailed()
             | SessionCloseFailed()
             | SystemPromptSectionFailed()
+            | PrivacyChangeFailed()
         ):
             return None
         case _:

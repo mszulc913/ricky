@@ -15,6 +15,7 @@ from reachy_mini.motion.recorded_move import RecordedMoves
 
 from ricky.failures import Failures, MotionAnimationFailed, MotionCommandFailed
 from ricky.logging import get_logger
+from ricky.privacy_state import PrivacyMode, PrivacySwitch
 from ricky.robot import (
     Activity,
     MotionDevice,
@@ -24,6 +25,12 @@ from ricky.robot import (
 )
 from ricky.robot.direction import body_yaw
 from ricky.robot.reachy.animation import Animation
+from ricky.robot.reachy.antenna_switch import (
+    ANTENNA_MOTORS,
+    LOWERED_ANTENNAS,
+    PRIVATE_ANTENNAS,
+    AntennaSwitch,
+)
 from ricky.robot.reachy.connection import RobotConnection
 from ricky.tracing import fail_span
 
@@ -36,8 +43,10 @@ _DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
 _JOIN_TIMEOUT = 5.0
 _TICK_SECONDS = 1 / 30
 
+_SWITCH_SECONDS = 1.0
 
-type _Command = _Wake | _Sleep | _Start | _Stop | _Play | _Rotate | _ReleaseFacing
+
+type _Command = _Wake | _Sleep | _SetPrivacy | _Start | _Stop | _Play | _Rotate | _ReleaseFacing
 
 
 @dataclass(frozen=True)
@@ -50,6 +59,19 @@ class _Wake:
 class _Sleep:
     span_name: ClassVar[str] = "motion sleep"
     action: ClassVar[str] = "going to sleep"
+
+
+@dataclass(frozen=True)
+class _SetPrivacy:
+    mode: PrivacyMode
+
+    @property
+    def span_name(self) -> str:
+        return f"motion privacy {self.mode.value}"
+
+    @property
+    def action(self) -> str:
+        return f"turning privacy {self.mode.value}"
 
 
 @dataclass(frozen=True)
@@ -122,17 +144,20 @@ class ReachyMotionDevice(MotionDevice):
         connection: RobotConnection,
         libraries: Sequence[RecordedMoves],
         failures: Failures,
+        privacy_switch: PrivacySwitch,
     ) -> None:
         super().__init__()
         self._mini = mini
         self._connection = connection
         self._failures = failures
+        self._privacy_switch = privacy_switch
         self._libraries = {move: library for library in libraries for move in library.list_moves()}
         logger.info("registered moves", moves=len(self._libraries))
 
         self._commands_queue: Queue[_QueuedCommand] = Queue()
         self._stopped = threading.Event()
         self._awake = False
+        self._antenna_switch = AntennaSwitch()
         self._animation = Animation(on_move_start=self._play_move_sound)
         self._animation_failing = False
         self._rotation: _PendingRotation | None = None
@@ -144,12 +169,13 @@ class ReachyMotionDevice(MotionDevice):
         self._worker.start()
 
     @classmethod
-    def for_robot(cls, mini: ReachyMini, failures: Failures) -> Self:
+    def for_robot(cls, mini: ReachyMini, failures: Failures, privacy_switch: PrivacySwitch) -> Self:
         return cls(
             mini,
             RobotConnection(mini),
             [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)],
             failures,
+            privacy_switch,
         )
 
     @property
@@ -165,6 +191,9 @@ class ReachyMotionDevice(MotionDevice):
 
     def sleep(self) -> None:
         self._enqueue(_Sleep())
+
+    def set_privacy(self, mode: PrivacyMode) -> None:
+        self._enqueue(_SetPrivacy(mode))
 
     def play(self, move: str) -> None:
         self._enqueue(_Play(move=move))
@@ -257,6 +286,7 @@ class ReachyMotionDevice(MotionDevice):
             case _Wake():
                 logger.info("waking up")
                 self._awake = True
+                self._hold_antennas()
                 self._connection.call(self._mini.wake_up)
                 self._connection.call(self._mini.enable_wobbling)
                 # wake_up and goto_sleep both bring the body back to zero yaw.
@@ -268,6 +298,10 @@ class ReachyMotionDevice(MotionDevice):
                 self._reset_pose()
                 self._connection.call(self._mini.disable_wobbling)
                 self._connection.call(self._mini.goto_sleep)
+                if self._antenna_switch.privacy is not None:
+                    self._loosen_antennas()
+            case _SetPrivacy(mode=mode):
+                self._set_privacy(mode)
             case _Start(activity=activity):
                 logger.info("started activity", activity=activity.name)
                 self._animation.start(activity)
@@ -285,6 +319,7 @@ class ReachyMotionDevice(MotionDevice):
 
     def _tick(self, elapsed: float) -> None:
         if not self._awake:
+            self._watch_switch()
             return
         voice, self._voice = self._voice, None
         if voice is not None and voice != self._facing and self._animation.follow(body_yaw(voice)):
@@ -320,6 +355,40 @@ class ReachyMotionDevice(MotionDevice):
         if self._rotation is not None:
             self._rotation.done.set_exception(RotationInterruptedError())
             self._rotation = None
+
+    def _set_privacy(self, mode: PrivacyMode) -> None:
+        logger.info("privacy switch set", mode=mode.value)
+        self._antenna_switch.set_privacy(mode)
+        if self._awake:
+            return
+        antennas = PRIVATE_ANTENNAS if mode is PrivacyMode.ON else LOWERED_ANTENNAS
+        self._hold_antennas()
+        self._connection.call(
+            lambda: self._mini.goto_target(
+                antennas=antennas, duration=_SWITCH_SECONDS, body_yaw=None
+            )
+        )
+        self._loosen_antennas()
+
+    def _hold_antennas(self) -> None:
+        self._connection.call(lambda: self._mini.enable_motors(list(ANTENNA_MOTORS)))
+
+    def _loosen_antennas(self) -> None:
+        motors = self._antenna_switch.loose_motors
+        self._connection.call(lambda: self._mini.disable_motors(motors))
+
+    def _watch_switch(self) -> None:
+        if self._antenna_switch.privacy is None:
+            return
+        try:
+            antennas = self._connection.call(self._mini.get_present_antenna_joint_positions)
+        except AssertionError:
+            # The SDK asserts until the daemon has sent its first state message.
+            return
+        flipped = self._antenna_switch.observe(antennas)
+        if flipped is not None:
+            logger.info("privacy switch flipped", mode=flipped.value)
+            self._privacy_switch.flip(flipped)
 
     def _play(self, move: str) -> None:
         library = self._libraries.get(move)

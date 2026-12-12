@@ -8,6 +8,9 @@ import pytest
 
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.system import Machine, MetricsHistory, _disk, _ProcessSampler
+from ricky.paths import privacy_state_path
+from ricky.privacy_state import PrivacyMode, PrivacyStore
+from ricky.service import PRIVACY_SIGNAL
 from tests.fakes import FakeClock, FakeShell, completed
 from tests.helpers import until
 
@@ -178,7 +181,42 @@ def test_the_system_state_names_the_assistant_service(tmp_path: Path) -> None:
     assert state == {
         "systemctl_available": True,
         "assistant_service": {"state": "active", "substate": "running"},
+        "privacy": PrivacyMode.OFF,
     }
+
+
+def test_the_system_state_reports_the_saved_privacy_mode(tmp_path: Path) -> None:
+    PrivacyStore(privacy_state_path()).write(PrivacyMode.ON)
+    machine = Machine(tmp_path, FakeShell(programs=()))
+
+    state = machine.state()
+
+    assert state == {
+        "systemctl_available": False,
+        "assistant_service": None,
+        "privacy": PrivacyMode.ON,
+    }
+
+
+@pytest.mark.parametrize("mode", list(PrivacyMode))
+def test_setting_the_privacy_mode_saves_it_and_signals_the_assistant(
+    tmp_path: Path, mode: PrivacyMode
+) -> None:
+    shell = FakeShell(completed("4321\n"))
+
+    Machine(tmp_path, shell).set_assistant_privacy(mode)
+
+    assert PrivacyStore(privacy_state_path()).read() is mode
+    assert shell.signals == [(4321, PRIVACY_SIGNAL)]
+
+
+def test_turning_a_stopped_assistant_off_saves_it_for_the_next_start(tmp_path: Path) -> None:
+    shell = FakeShell(completed("0\n"))
+
+    Machine(tmp_path, shell).set_assistant_privacy(PrivacyMode.ON)
+
+    assert PrivacyStore(privacy_state_path()).read() is PrivacyMode.ON
+    assert shell.signals == []
 
 
 def test_the_cpu_load_is_the_busy_share_between_two_reads(tmp_path: Path) -> None:

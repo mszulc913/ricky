@@ -679,6 +679,28 @@ async def test_the_detector_starts_afresh_each_time_the_session_falls_idle() -> 
     assert harness.conversation.interactions == Interactions(wakes=2)
 
 
+async def test_a_restarted_voice_input_records_without_what_it_heard_before() -> None:
+    audio = GatedAudio([speech_frame()] * 4, pause_after=2)
+    harness = build(audio=audio, transcripts=["afresh"], state=ConversationState.LISTENING)
+    await run_until(harness.voice, audio.paused.is_set)
+    audio.resume()
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.stt.transcribed == [1 + 1 + SILENCE_FRAMES]
+    assert harness.conversation.interactions == Interactions(submitted=("afresh",), keep_alives=2)
+
+
+async def test_a_restarted_voice_input_listens_for_the_wake_word_afresh() -> None:
+    detector = FakeWakeDetector()
+    harness = build(wake_detector=detector)
+    await run_until(harness.voice, lambda: harness.audio.served >= 1)
+
+    await run_until(harness.voice, lambda: harness.audio.served >= 2)
+
+    assert detector.resets == 2
+
+
 async def test_an_utterance_is_a_root_producer_span(otel: RecordedTelemetry) -> None:
     harness = build(frames=[speech_frame()] * 3, transcripts=["hey ricky go"])
 

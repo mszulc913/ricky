@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 
 from ricky.logging import get_logger
+from ricky.privacy_state import PrivacyMode
 from ricky.robot import Activity, MotionDevice, RobotAsleepError, Rotation
 
 logger = get_logger()
@@ -32,6 +33,9 @@ class ConsoleMotionDevice(MotionDevice):
         logger.info("motion", action="sleep")
         self._awake = False
         self._facing = 0
+
+    def set_privacy(self, mode: PrivacyMode) -> None:
+        logger.info("motion", action="privacy", mode=mode.value)
 
     def play(self, move: str) -> None:
         if move not in self._moves:

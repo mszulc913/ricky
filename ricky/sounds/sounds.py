@@ -18,6 +18,8 @@ class Sound(StrEnum):
     ONLINE = "online"
     OFFLINE = "offline"
     ERROR = "error"
+    PRIVACY_ON = "privacy_on"
+    PRIVACY_OFF = "privacy_off"
 
 
 class Sounds:

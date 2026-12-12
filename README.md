@@ -18,6 +18,8 @@ A voice activity model on the robot finds the end of each sentence. A speech-to-
 
 ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. Ask ricky to look at something, and it turns its body there and takes a photo with the robot camera. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
 
+To keep a room private, put ricky in privacy mode. While it sleeps, lift its left antenna, or click **privacy on** in the dashboard header. ricky plays a falling tone and holds its right antenna up. In privacy mode, the robot camera and microphones are off, and ricky does not speak. Reminders and background jobs still run, and ricky speaks the waiting reminders when privacy mode ends. To end it, lift the left antenna again, or click **privacy off**. Privacy mode stays on after a restart.
+
 ## Setup
 
 Install the dependencies:
@@ -106,6 +108,7 @@ ricky keeps its own state in `$XDG_STATE_HOME/ricky` (default `~/.local/state/ri
 | `telemetry.db` | Spans for the dashboard | 14 days |
 | `logs` | Logs | The last 4 MB |
 | `job-history.jsonl` | When each reminder and background job ran, and its result | 90 days |
+| `privacy` | Whether privacy mode is on | Always |
 
 ricky also keeps these files:
 
@@ -114,7 +117,7 @@ ricky also keeps these files:
 | `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
 | `~/.cache/ricky` | Voice activity, wake word, speaker and Piper models, downloaded at first start | Always |
 
-ricky sends to OpenRouter what you say in a conversation, the conversation with your persona, its memory and its photos, and each answer to speak. OpenRouter sends these requests only to [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr), and a model without such a provider fails. To allow all providers, set `api.zero_data_retention` to false. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
+ricky sends to OpenRouter what you say in a conversation, the conversation with your persona, its memory and its photos, and each answer to speak. OpenRouter sends these requests only to [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr), and a model without such a provider fails. To allow all providers, set `api.zero_data_retention` to false. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. In privacy mode, no audio goes out. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
 
 ## Development
 

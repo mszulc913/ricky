@@ -134,6 +134,7 @@ class Conversation:
         self._inbox = inbox
         self._failures = failures
         self._state = ConversationState.IDLE
+        self._private = False
         self._turn: asyncio.Task[TurnOutcome] | None = None
         self._jobs = asyncio.Queue[_Job]()
         self._queued_turns = 0
@@ -185,6 +186,8 @@ class Conversation:
             self._become(ConversationState.LISTENING)
 
     def wake(self) -> None:
+        if self._private:
+            return
         self._wake_up()
         self._silence.restart()
 
@@ -196,6 +199,15 @@ class Conversation:
         done = asyncio.get_running_loop().create_future()
         self._go_to_sleep(done)
         await done
+
+    async def enter_privacy(self) -> None:
+        self._private = True
+        await self.sleep()
+
+    def leave_privacy(self) -> None:
+        self._private = False
+        if self._inbox.has_turn_trigger:
+            self._start_turn()
 
     async def wait_until_responded(self) -> None:
         await self._responded.wait()
@@ -243,6 +255,8 @@ class Conversation:
         self._become(ConversationState.LISTENING)
 
     def _start_turn(self) -> None:
+        if self._private:
+            return
         self._wake_up()
         self._become(ConversationState.RESPONDING)
         self._queued_turns += 1

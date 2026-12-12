@@ -2638,10 +2638,11 @@ async function system() {
   document.getElementById("system-service").innerHTML = `
     <div class="grid two">
       ${stat("Assistant", esc(service.assistant_service?.state || "unavailable"), service.assistant_service?.substate || "")}
+      ${stat("Privacy mode", esc(service.privacy), service.privacy === "on" ? "not listening, not seeing, not speaking" : "")}
       ${stat("Reachy daemon", esc(reachy?.state || "unavailable"), reachy?.substate || "")}
       ${stat("Assistant process", health.assistant_process ? `PID ${health.assistant_process.pid}` : "n/a", health.assistant_process?.rss ? `${bytes(health.assistant_process.rss)} RSS / ${percent(health.assistant_process.cpu_percent)} CPU` : "")}
       ${stat("Actions", `<div class="actions">
-        <button class="action" id="wake">wake</button>
+        <button class="action" id="wake"${service.privacy === "on" ? " disabled" : ""}>wake</button>
         <button class="action" id="sleep">sleep</button>
         <button class="action danger" id="restart">restart assistant</button>
       </div><div class="muted" id="action-error"></div>`)}
@@ -2881,11 +2882,43 @@ async function status() {
     document.querySelectorAll(".status-card .dot").forEach((dot) => dot.classList.toggle("off", !data.online));
     const text = document.querySelector(".status-card .row > span:not(.dot):not(.host)");
     if (text) text.textContent = data.online ? "Online" : "Offline";
+    renderPrivacy(data.privacy);
     renderErrorChip(data.logs || {});
   } catch {
     /* the page already reports its own errors */
   }
 }
+
+function renderPrivacy(privacy) {
+  const chip = document.getElementById("privacy-chip");
+  const button = document.getElementById("privacy-toggle");
+  if (!chip || !button) return;
+  const isPrivate = privacy === "on";
+  chip.hidden = !isPrivate;
+  chip.classList.remove("failed");
+  chip.textContent = "privacy mode";
+  button.hidden = false;
+  button.textContent = isPrivate ? "privacy off" : "privacy on";
+  button.dataset.privacy = isPrivate ? "off" : "on";
+}
+
+document.getElementById("privacy-toggle")?.addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  markBusy(button, async () => {
+    const response = await fetch(`/api/privacy/${button.dataset.privacy}`, {
+      method: "POST",
+      headers: { "X-Dashboard": "1" },
+    });
+    if (!response.ok) throw new Error((await response.json()).error || response.statusText);
+    await status();
+    if (page === "system") await system();
+  }).catch((error) => {
+    const chip = document.getElementById("privacy-chip");
+    chip.hidden = false;
+    chip.classList.add("failed");
+    chip.textContent = error.message;
+  });
+});
 
 function renderErrorChip(logs) {
   const chip = document.getElementById("error-chip");

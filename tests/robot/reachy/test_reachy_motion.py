@@ -14,8 +14,10 @@ from opentelemetry.util.types import AttributeValue
 from structlog.testing import capture_logs
 
 from ricky.failures import MotionAnimationFailed, MotionCommandFailed
+from ricky.privacy_state import PrivacyMode, PrivacySwitch
 from ricky.robot import Activity, RobotAsleepError, Rotation, RotationInterruptedError
 from ricky.robot.reachy import ReachyMotionDevice
+from ricky.robot.reachy.antenna_switch import LOWERED_ANTENNAS, PRIVATE_ANTENNAS
 from ricky.robot.reachy.connection import RobotConnection
 from ricky.robot.reachy.moves import BLEND_IN_SECONDS
 from tests.fakes import MOVE_ANTENNAS, FakeDaemon, FakeFailures, FakeMove, FakeRobotClient
@@ -28,6 +30,13 @@ if TYPE_CHECKING:
 MOVES = ("nod", "shake")
 MOVE_SOUND = Path("nod.wav")
 ROTATION_TIMEOUT = 5.0
+
+
+@dataclass(frozen=True)
+class GotoCall:
+    moves_head: bool
+    antennas: list[float] | None
+    body_yaw: float | None
 
 
 @dataclass(frozen=True)
@@ -60,12 +69,18 @@ class FakeMini:
         self.media = FakeMedia()
         self.sent: list[str] = []
         self.targets: list[SetTargetCall] = []
+        self.gotos: list[GotoCall] = []
+        self.antennas: list[float] | None = list(LOWERED_ANTENNAS)
 
-    def enable_motors(self) -> None:
-        self._send("enable_motors")
+    def enable_motors(self, ids: list[str] | None = None) -> None:
+        self._send(" ".join(["enable_motors", *(ids or [])]))
 
-    def disable_motors(self) -> None:
-        self._send("disable_motors")
+    def disable_motors(self, ids: list[str] | None = None) -> None:
+        self._send(" ".join(["disable_motors", *(ids or [])]))
+
+    def get_present_antenna_joint_positions(self) -> list[float]:
+        assert self.antennas is not None, "No joint positions received yet."
+        return list(self.antennas)
 
     def wake_up(self) -> None:
         self._send("wake_up")
@@ -91,6 +106,17 @@ class FakeMini:
             raise RuntimeError("daemon unreachable")
         self.targets.append(SetTargetCall(head, antennas, body_yaw))
 
+    def goto_target(
+        self,
+        head: object = None,
+        antennas: list[float] | None = None,
+        duration: float = 0.5,  # noqa: ARG002
+        body_yaw: float | None = 0.0,
+    ) -> None:
+        self.gotos.append(GotoCall(head is not None, antennas, body_yaw))
+        if antennas is not None:
+            self.antennas = list(antennas)
+
     def _send(self, command: str) -> None:
         if command == self._drops_on:
             self._drops_on = None
@@ -111,10 +137,27 @@ class FakeMoves:
         return FakeMove(duration=2 * BLEND_IN_SECONDS, sound_path=MOVE_SOUND)
 
 
+class RecordingSwitch(PrivacySwitch):
+    def __init__(self) -> None:
+        super().__init__()
+        self.flips: list[PrivacyMode] = []
+
+    def flip(self, mode: PrivacyMode) -> None:
+        self.flips.append(mode)
+
+
+LEFT_RAISED = [LOWERED_ANTENNAS[0], 0.0]
+LEFT_RAISED_IN_PRIVACY = [PRIVATE_ANTENNAS[0], 0.0]
+SWITCH_WATCH_SECONDS = 0.2
+
+
 # ReachyMini connects to a running robot daemon, RecordedMoves downloads a dataset.
 @contextmanager
 def reachy_motion(
-    mini: FakeMini, failures: FakeFailures | None = None, daemon: FakeDaemon | None = None
+    mini: FakeMini,
+    failures: FakeFailures | None = None,
+    daemon: FakeDaemon | None = None,
+    switch: PrivacySwitch | None = None,
 ) -> Iterator[ReachyMotionDevice]:
     robot = cast("ReachyMini", mini)
     motion = ReachyMotionDevice(
@@ -122,6 +165,7 @@ def reachy_motion(
         RobotConnection(robot, FakeDaemon() if daemon is None else daemon),
         [cast("RecordedMoves", FakeMoves())],
         FakeFailures() if failures is None else failures,
+        PrivacySwitch() if switch is None else switch,
     )
     try:
         yield motion
@@ -230,6 +274,7 @@ async def test_a_robot_call_on_a_lost_connection_runs_again_on_a_new_one(
 
     assert mini.sent == [
         "enable_motors",
+        "enable_motors right_antenna left_antenna",
         "wake_up",
         "enable_wobbling",
         "disable_wobbling",
@@ -257,6 +302,7 @@ async def test_a_failed_sleep_leaves_the_robot_asleep(otel: RecordedTelemetry) -
 
     assert mini.sent == [
         "enable_motors",
+        "enable_motors right_antenna left_antenna",
         "wake_up",
         "enable_wobbling",
         "disable_wobbling",
@@ -266,7 +312,7 @@ async def test_a_failed_sleep_leaves_the_robot_asleep(otel: RecordedTelemetry) -
 
 
 async def test_a_command_fails_when_the_daemon_is_unreachable(otel: RecordedTelemetry) -> None:
-    mini = FakeMini(drops_on="wake_up")
+    mini = FakeMini(drops_on="enable_motors right_antenna left_antenna")
     failures = FakeFailures()
 
     with reachy_motion(mini, failures, FakeDaemon(reachable=False)) as motion:
@@ -434,3 +480,127 @@ async def test_a_held_facing_ignores_voices_until_the_hold_ends(otel: RecordedTe
         "motion release facing",
         "motion sleep",
     ]
+
+
+async def test_entering_privacy_holds_the_indicator_antenna_up(otel: RecordedTelemetry) -> None:
+    mini = FakeMini()
+
+    with reachy_motion(mini) as motion:
+        motion.set_privacy(PrivacyMode.ON)
+        await wait_for_commands(otel, 1)
+
+    assert mini.sent == [
+        "enable_motors",
+        "enable_motors right_antenna left_antenna",
+        "disable_motors left_antenna",
+        "disable_motors",
+    ]
+    assert mini.gotos == [GotoCall(moves_head=False, antennas=PRIVATE_ANTENNAS, body_yaw=None)]
+
+
+async def test_leaving_privacy_while_asleep_lowers_the_antennas_and_loosens_both(
+    otel: RecordedTelemetry,
+) -> None:
+    mini = FakeMini()
+
+    with reachy_motion(mini) as motion:
+        motion.set_privacy(PrivacyMode.OFF)
+        await wait_for_commands(otel, 1)
+
+    assert mini.sent == [
+        "enable_motors",
+        "enable_motors right_antenna left_antenna",
+        "disable_motors right_antenna left_antenna",
+        "disable_motors",
+    ]
+    assert mini.gotos == [GotoCall(moves_head=False, antennas=LOWERED_ANTENNAS, body_yaw=None)]
+
+
+async def test_going_to_sleep_while_on_loosens_both_antennas(
+    otel: RecordedTelemetry,
+) -> None:
+    mini = FakeMini()
+
+    with reachy_motion(mini) as motion:
+        motion.set_privacy(PrivacyMode.OFF)
+        motion.wake()
+        motion.sleep()
+        await wait_for_commands(otel, 3)
+
+    assert mini.sent == [
+        "enable_motors",
+        "enable_motors right_antenna left_antenna",
+        "disable_motors right_antenna left_antenna",
+        "enable_motors right_antenna left_antenna",
+        "wake_up",
+        "enable_wobbling",
+        "disable_wobbling",
+        "goto_sleep",
+        "disable_motors right_antenna left_antenna",
+        "disable_motors",
+    ]
+
+
+async def test_lifting_the_toggle_antenna_flips_privacy_on(
+    otel: RecordedTelemetry,
+) -> None:
+    mini = FakeMini()
+    switch = RecordingSwitch()
+
+    with reachy_motion(mini, switch=switch) as motion:
+        motion.set_privacy(PrivacyMode.OFF)
+        await wait_for_commands(otel, 1)
+        await asyncio.sleep(SWITCH_WATCH_SECONDS)
+        mini.antennas = LEFT_RAISED
+        await until(lambda: switch.flips == [PrivacyMode.ON])
+
+    assert switch.flips == [PrivacyMode.ON]
+
+
+async def test_lifting_the_toggle_antenna_in_privacy_flips_privacy_off(
+    otel: RecordedTelemetry,
+) -> None:
+    mini = FakeMini()
+    switch = RecordingSwitch()
+
+    with reachy_motion(mini, switch=switch) as motion:
+        motion.set_privacy(PrivacyMode.ON)
+        await wait_for_commands(otel, 1)
+        await asyncio.sleep(SWITCH_WATCH_SECONDS)
+        mini.antennas = LEFT_RAISED_IN_PRIVACY
+        await until(lambda: switch.flips == [PrivacyMode.OFF])
+
+    assert switch.flips == [PrivacyMode.OFF]
+
+
+async def test_the_switch_is_not_watched_while_awake(otel: RecordedTelemetry) -> None:
+    mini = FakeMini()
+    switch = RecordingSwitch()
+
+    with reachy_motion(mini, switch=switch) as motion:
+        motion.set_privacy(PrivacyMode.OFF)
+        motion.wake()
+        await wait_for_commands(otel, 2)
+        mini.antennas = LEFT_RAISED
+        await asyncio.sleep(SWITCH_WATCH_SECONDS)
+
+    assert switch.flips == []
+
+
+async def test_the_switch_waits_for_the_first_robot_state(otel: RecordedTelemetry) -> None:
+    mini = FakeMini()
+    failures = FakeFailures()
+    switch = RecordingSwitch()
+
+    with reachy_motion(mini, failures, switch=switch) as motion:
+        motion.set_privacy(PrivacyMode.OFF)
+        await wait_for_commands(otel, 1)
+        mini.antennas = None
+        await asyncio.sleep(SWITCH_WATCH_SECONDS)
+        mini.antennas = list(LOWERED_ANTENNAS)
+        await asyncio.sleep(SWITCH_WATCH_SECONDS)
+        mini.antennas = LEFT_RAISED
+        await until(lambda: switch.flips == [PrivacyMode.ON])
+
+    assert switch.flips == [PrivacyMode.ON]
+    assert failures.reported == []

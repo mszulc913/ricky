@@ -34,6 +34,10 @@ def dashboard_dir() -> Path:
     return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "dashboard"
 
 
+def privacy_state_path() -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "privacy"
+
+
 def listening_socket_path() -> Path:
     return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "listening.sock"
 

@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import ExitStack
 from typing import Any
@@ -34,10 +35,16 @@ class HostAudioDevice(AudioDevice):
         self._clock = PlaybackClock()
 
         devices = miniaudio.Devices()
-        input_id = find_device(devices.get_captures(), input_device)
-        output_id = find_device(devices.get_playbacks(), output_device)
+        self._input_id = find_device(devices.get_captures(), input_device)
+        self._output_id = find_device(devices.get_playbacks(), output_device)
+        self._microphone: miniaudio.CaptureDevice | None = None
+        self._speaker: miniaudio.PlaybackDevice | None = None
 
-        # The caller has nothing to close until __init__ returns, so a device
+    async def acquire(self) -> None:
+        if self._microphone is not None:
+            return
+        await self.discard_backlog()
+        # The caller has nothing to close until acquire returns, so a device
         # already open when a later one fails has to be closed here.
         with ExitStack() as opening:
             microphone = miniaudio.CaptureDevice(
@@ -45,7 +52,7 @@ class HostAudioDevice(AudioDevice):
                 nchannels=1,
                 sample_rate=SAMPLE_RATE,
                 buffersize_msec=BUFFER_MILLISECONDS,
-                device_id=input_id,
+                device_id=self._input_id,
             )
             opening.callback(microphone.close)
             speaker = miniaudio.PlaybackDevice(
@@ -53,7 +60,7 @@ class HostAudioDevice(AudioDevice):
                 nchannels=1,
                 sample_rate=SAMPLE_RATE,
                 buffersize_msec=BUFFER_MILLISECONDS,
-                device_id=output_id,
+                device_id=self._output_id,
             )
             opening.callback(speaker.close)
             recording = self._record()
@@ -69,11 +76,17 @@ class HostAudioDevice(AudioDevice):
         self._microphone = microphone
         self._speaker = speaker
         logger.info(
-            "host audio ready",
+            "host audio acquired",
             sample_rate=SAMPLE_RATE,
-            microphone=self._microphone.backend,
-            speaker=self._speaker.backend,
+            microphone=microphone.backend,
+            speaker=speaker.backend,
         )
+
+    async def release(self) -> None:
+        self.close()
+        await self.discard_backlog()
+        self.stop()
+        logger.info("host audio released")
 
     async def read_frame(self) -> AudioFrame:
         while len(self._pending) < self._frame_samples:
@@ -91,6 +104,9 @@ class HostAudioDevice(AudioDevice):
         self._pending = np.zeros(0, dtype=np.float32)
 
     def _play(self, audio: Audio) -> int:
+        if self._speaker is None:
+            logger.debug("audio dropped while the speaker is released", duration=audio.duration)
+            return time.time_ns()
         started = self._clock.add(audio.duration)
         self._buffer.write(audio.pcm)
         return wall_clock_ns(started)
@@ -103,8 +119,12 @@ class HostAudioDevice(AudioDevice):
         await self._clock.wait_until_near_finish(seconds)
 
     def close(self) -> None:
-        self._microphone.close()
-        self._speaker.close()
+        microphone, self._microphone = self._microphone, None
+        speaker, self._speaker = self._speaker, None
+        if microphone is not None:
+            microphone.close()
+        if speaker is not None:
+            speaker.close()
 
     def _capture(self, pcm: PCM) -> None:
         overflowing = self._captured.full()

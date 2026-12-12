@@ -1,6 +1,6 @@
 import asyncio
 import signal
-from collections.abc import AsyncIterable, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterable, Awaitable, Callable, Coroutine, Iterator, Sequence
 from contextlib import AsyncExitStack, contextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -18,11 +18,12 @@ from ricky.llm.completion import Completion
 from ricky.llm.completion_fallback import FallbackCompletion
 from ricky.llm.providers.openrouter import OpenRouterCompletion
 from ricky.logging import get_logger
-from ricky.paths import listening_socket_path
+from ricky.paths import listening_socket_path, privacy_state_path
 from ricky.photos import PHOTOS, PhotoStore
+from ricky.privacy_state import PrivacyStore, PrivacySwitch
 from ricky.robot import AudioDevice, Camera, MotionDevice
 from ricky.schedule import SystemJob
-from ricky.service import SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.service import PRIVACY_SIGNAL, SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
 from ricky.speakers import SPEAKER_MODEL, SPEAKERS_DB, Speakers, VoiceStore
 from ricky.storage import Storage
@@ -52,7 +53,7 @@ async def serve(
     *,
     config_store: ConfigStore,
     audio: Callable[[], AudioDevice] | None,
-    motion: Callable[[Failures], MotionDevice],
+    motion: Callable[[Failures, PrivacySwitch], MotionDevice],
     camera: Camera | None = None,
     lines: Callable[[], AsyncIterable[str]] | None = None,
     stopped: Callable[[], Awaitable[None]] | None = None,
@@ -66,7 +67,8 @@ async def serve(
         audio_device = None if audio is None else stack.enter_context(audio())
         sounds = Sounds(audio_device, config_store.alerts)
         failures = FailureReporter(sounds, inbox)
-        motion_device = stack.enter_context(motion(failures))
+        privacy_switch = PrivacySwitch()
+        motion_device = stack.enter_context(motion(failures, privacy_switch))
         photos = PhotoStore(
             Storage(config_store.current.storage.root).directory(PHOTOS),
             max_bytes=config_store.current.photos.max_bytes,
@@ -90,17 +92,20 @@ async def serve(
             inbox=inbox,
             speakers=_build_speakers(stack, storage, voice_io),
             failures=failures,
+            sounds=sounds,
+            privacy_store=PrivacyStore(privacy_state_path()),
+            privacy_switch=privacy_switch,
             system_jobs=system_jobs,
         )
-        sounds.play(Sound.ONLINE)
         stack.enter_context(_control_signals(assistant))
         stop_event = asyncio.Event()
         stack.enter_context(_stop_signals(stop_event))
         await _run(assistant, stop_event, stopped)
         # an exception above skips the farewell: only a planned stop says goodbye
-        sounds.play(Sound.OFFLINE)
-        if audio_device is not None:
-            await audio_device.wait_until_drained()
+        if not assistant.privacy.is_private:
+            sounds.play(Sound.OFFLINE)
+            if audio_device is not None:
+                await audio_device.wait_until_drained()
 
 
 async def _run(
@@ -125,18 +130,28 @@ async def _run(
 @contextmanager
 def _control_signals(assistant: Assistant) -> Iterator[None]:
     loop = asyncio.get_running_loop()
-    sleeping: set[asyncio.Task[None]] = set()
+    pending: set[asyncio.Task[None]] = set()
+
+    def spawn(coroutine: Coroutine[object, object, None]) -> None:
+        task = loop.create_task(coroutine)
+        pending.add(task)
+        task.add_done_callback(pending.discard)
 
     def wake() -> None:
         assistant.wake()
 
     def sleep() -> None:
-        task = loop.create_task(assistant.sleep())
-        sleeping.add(task)
-        task.add_done_callback(sleeping.discard)
+        spawn(assistant.sleep())
+
+    def reload_privacy() -> None:
+        spawn(assistant.privacy.reload())
 
     installed: list[signal.Signals] = []
-    for signum, handler in ((WAKE_SIGNAL, wake), (SLEEP_SIGNAL, sleep)):
+    for signum, handler in (
+        (WAKE_SIGNAL, wake),
+        (SLEEP_SIGNAL, sleep),
+        (PRIVACY_SIGNAL, reload_privacy),
+    ):
         try:
             loop.add_signal_handler(signum, handler)
         except (NotImplementedError, RuntimeError):

@@ -3,6 +3,7 @@ import json
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from http.cookies import SimpleCookie
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from ricky.dashboard.tls import ensure_certificate, server_context
 from ricky.llm.storage import CONVERSATIONS
 from ricky.logging import get_logger
 from ricky.paths import dashboard_dir, listening_socket_path, telemetry_path
+from ricky.privacy_state import PrivacyMode
 from ricky.storage import Storage
 
 logger = get_logger()
@@ -122,6 +124,10 @@ def create_app(config_store: ConfigStore, machine: system.Machine) -> web.Applic
     app.router.add_post("/api/system/restart", _action(machine.restart_assistant))
     app.router.add_post("/api/system/sleep", _action(machine.sleep_assistant))
     app.router.add_post("/api/system/wake", _action(machine.wake_assistant))
+    for mode in PrivacyMode:
+        app.router.add_post(
+            f"/api/privacy/{mode}", _action(partial(machine.set_assistant_privacy, mode))
+        )
     return app
 
 
@@ -227,6 +233,7 @@ async def _status(request: web.Request) -> web.Response:
         {
             "online": online,
             "assistant_service": service,
+            "privacy": state["privacy"],
             "telemetry_available": telemetry_path().is_file(),
             "logs": counts,
         }

@@ -660,7 +660,7 @@ async def test_synthesis_stays_within_the_lookahead_of_the_speaker() -> None:
     # the speaker is behind, so not a single sentence has been paid for yet
     assert tts.synthesized == []
 
-    audio.release()
+    audio.play_out()
     gate.set()
     await task
 
