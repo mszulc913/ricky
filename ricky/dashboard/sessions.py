@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ricky.dashboard import queries
 from ricky.dashboard.data import SessionStats, entry_json
 from ricky.llm.storage import (
     MessageEntry,
@@ -192,8 +193,11 @@ class SessionFeed:
             for entry in entries
             if isinstance(entry, MessageEntry) and entry.message.role != "system"
         ]
+        fallbacks = len(queries.fallback_turns(sorted(cached.stats.turns)))
         events: list[SessionFeedEvent] = [
-            SessionEvent(cached.stats.row(cached.metadata, now=datetime.now(UTC)))
+            SessionEvent(
+                cached.stats.row(cached.metadata, fallbacks=fallbacks, now=datetime.now(UTC))
+            )
         ]
         if messages:
             events.append(EntriesEvent(session_id=str(cached.metadata.id), entries=messages))

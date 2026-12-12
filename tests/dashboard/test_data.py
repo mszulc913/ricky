@@ -106,6 +106,7 @@ async def test_sessions_are_listed_with_their_usage() -> None:
             "background": False,
             "turns": 1,
             "tokens": 120,
+            "fallbacks": 0,
             "duration": 3.0,
             "live": True,
         }
@@ -129,6 +130,7 @@ async def test_a_listed_session_shows_its_summary_and_counts_its_tokens() -> Non
             "background": False,
             "turns": 1,
             "tokens": 240,
+            "fallbacks": 0,
             "duration": 3.0,
             "live": True,
         }
@@ -408,6 +410,7 @@ async def test_tool_definitions_do_not_count_as_a_message_of_a_listed_session() 
             "background": False,
             "turns": 1,
             "tokens": 120,
+            "fallbacks": 0,
             "duration": 3.0,
             "live": True,
         }
@@ -486,6 +489,7 @@ async def test_a_session_detail_lists_the_turns_of_its_traces_once() -> None:
             "tokens_per_second": None,
             "tokens": None,
             "speech_seconds": None,
+            "failures": [],
         }
     ]
 

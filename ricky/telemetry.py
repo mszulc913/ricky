@@ -30,11 +30,13 @@ from opentelemetry.sdk.trace.export import (
     SpanExportResult,
 )
 from opentelemetry.sdk.trace.sampling import ALWAYS_ON, TraceIdRatioBased
+from opentelemetry.trace import StatusCode
 
 from ricky.config.sections import TelemetryConfig, TelemetryExporterConfig, TelemetrySignal
 from ricky.logging import get_logger
 from ricky.paths import telemetry_path
 from ricky.span_store import Span, SpanLink, SpanStore
+from ricky.tracing import ERROR_MESSAGE
 
 logger = get_logger()
 
@@ -142,6 +144,8 @@ def _stored_span(span: ReadableSpan) -> Span:
     parent = span.parent
     attributes = dict(span.attributes or {})
     error_type = attributes.get("error.type")
+    if span.status.status_code is StatusCode.ERROR and span.status.description:
+        attributes[ERROR_MESSAGE] = span.status.description
     return Span(
         trace_id=trace.format_trace_id(context.trace_id if context is not None else 0),
         span_id=trace.format_span_id(context.span_id if context is not None else 0),

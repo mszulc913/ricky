@@ -37,6 +37,8 @@ UTTERANCE_END_NS = "ricky.utterance.end_ns"
 LLM_COST = "ricky.llm.cost"
 WAKE_SCORE = "ricky.wake.score"
 WAKE_OUTCOME = "ricky.wake.outcome"
+ERROR_MESSAGE = "ricky.error.message"
+TOOL_NAME = "gen_ai.tool.name"
 
 CONVERSATION_ID = "gen_ai.conversation.id"
 REQUEST_MODEL = "gen_ai.request.model"

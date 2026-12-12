@@ -52,6 +52,7 @@ TURN_SUMMARY = {
     "tokens": {"input": 100, "cached": 60, "output": 20},
     "speech_seconds": 2.0,
     "timeline": TIMELINE,
+    "failures": [],
 }
 USAGE_TOTALS = {
     "input": 100,
@@ -285,6 +286,7 @@ def test_overview_reports_one_turn() -> None:
         "speed": {"count": 1, "p50": 80.0, "p95": 80.0, "p99": 80.0},
         "audio": {"count": 1, "p50": 2.0, "p95": 2.0, "p99": 2.0},
         "wakes": [],
+        "errors": [],
     }
 
 
@@ -404,6 +406,7 @@ def test_overview_without_a_database_reports_telemetry_off() -> None:
         "speed": EMPTY_SUMMARY,
         "audio": EMPTY_SUMMARY,
         "wakes": [],
+        "errors": [],
     }
 
 
@@ -438,6 +441,7 @@ def test_overview_lists_wakes_oldest_first_apart_from_the_turns() -> None:
             {"at": NOW - 30 * SECOND, "score": 0.6, "outcome": "false_wake"},
             {"at": NOW - 5 * SECOND, "score": 0.9, "outcome": "trusted"},
         ],
+        "errors": [],
     }
 
 

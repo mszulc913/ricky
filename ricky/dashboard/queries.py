@@ -23,6 +23,8 @@ _STAGES = (
     "speech",
 )
 
+_FALLBACK_STAGES = frozenset({tracing.SPEECH_TO_TEXT, tracing.CHAT, tracing.TEXT_TO_SPEECH})
+
 _TIMELINE_PRIORITY = {
     "speech_to_text": 1,
     "speaker_embedding": 0,
@@ -68,6 +70,23 @@ def overview(now_ns: int) -> dict[str, object]:
         "speed": _summary(_numbers(current_turns, "tokens_per_second")),
         "audio": _summary(_numbers(current_turns, "speech_seconds")),
         "wakes": _wakes(spans),
+        "errors": _errors(spans, sessions, traces),
+    }
+
+
+def fallback_turns(trace_ids: Sequence[str]) -> set[str]:
+    with open_span_reader(telemetry_path()) as reader:
+        if reader is None:
+            return set()
+        spans = reader.in_traces(trace_ids)
+        turns = [span for span in spans if span.name == tracing.TURN]
+        linked = {trace_id for turn in turns for trace_id in _user_input_trace_ids(turn)}
+        spans += reader.in_traces(sorted(linked - set(trace_ids)))
+    traces = _traces(spans)
+    return {
+        turn.trace_id
+        for turn in turns
+        if any(failure["fallback_to"] for failure in _failures(_turn_spans([turn], traces)))
     }
 
 
@@ -97,6 +116,7 @@ def _empty_overview() -> dict[str, object]:
         "speed": _summary([]),
         "audio": _summary([]),
         "wakes": [],
+        "errors": [],
     }
 
 
@@ -185,6 +205,68 @@ def _wakes(spans: list[Span]) -> list[dict[str, object]]:
     ]
 
 
+def _errors(
+    spans: list[Span], sessions: list[list[Span]], traces: dict[str, list[Span]]
+) -> list[dict[str, object]]:
+    session_of_trace = {
+        span.trace_id: _session_id(turns)
+        for turns in sessions
+        for span in _turn_spans(turns, traces)
+    }
+    return [
+        {**failure, "session_id": session_of_trace.get(str(failure["trace_id"]))}
+        for failure in reversed(_failures(spans))
+    ]
+
+
+def _failures(spans: list[Span]) -> list[dict[str, object]]:
+    ordered = sorted(spans, key=lambda span: span.start_ns)
+    failures: list[dict[str, object]] = []
+    for index, span in enumerate(ordered):
+        stage = _stage(span.name)
+        if span.status != "error" or stage is None or stage in {tracing.TURN, "speech"}:
+            continue
+        fallback = _next_attempt(span, ordered[index + 1 :]) if stage in _FALLBACK_STAGES else None
+        failures.append(
+            {
+                "trace_id": span.trace_id,
+                "at": span.start_ns,
+                "stage": stage,
+                "model": _attempt_name(span),
+                "error_type": span.error_type,
+                "message": span.attributes.get(tracing.ERROR_MESSAGE),
+                "fallback_to": None if fallback is None else _attempt_name(fallback),
+            }
+        )
+    return failures
+
+
+def _next_attempt(failed: Span, later: list[Span]) -> Span | None:
+    attempt = next(
+        (
+            span
+            for span in later
+            if span.trace_id == failed.trace_id
+            and span.parent_span_id == failed.parent_span_id
+            and _stage(span.name) == _stage(failed.name)
+        ),
+        None,
+    )
+    if attempt is None or _attempt_name(attempt) == _attempt_name(failed):
+        return None
+    return attempt
+
+
+def _attempt_name(span: Span) -> str | None:
+    name = span.attributes.get(tracing.REQUEST_MODEL) or span.attributes.get(tracing.TOOL_NAME)
+    return None if name is None else str(name)
+
+
+def _answering_chat(turn_spans: list[Span]) -> Span | None:
+    chats = [span for span in turn_spans if _stage(span.name) == tracing.CHAT]
+    return _first(span for span in chats if span.status != "error") or _first(chats)
+
+
 def _traces(spans: list[Span]) -> dict[str, list[Span]]:
     traces: dict[str, list[Span]] = defaultdict(list)
     for span in spans:
@@ -249,8 +331,9 @@ def _turn_summary(turn: Span, traces: dict[str, list[Span]]) -> dict[str, object
         "wait_ms": _wait_ms(wait_start_ns, _sound_ns(turn_spans, first_tts)),
         "stages": _stage_totals(turn_spans),
         "timeline": _timeline(turn_spans, wait_start_ns, first_tts),
-        **_chat_summary(_first(span for span in turn_spans if _stage(span.name) == tracing.CHAT)),
+        **_chat_summary(_answering_chat(turn_spans)),
         "speech_seconds": round(sum(durations), 2) if durations else None,
+        "failures": _failures(turn_spans),
     }
 
 

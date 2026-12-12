@@ -403,7 +403,7 @@ async def test_local_mode_stores_spans(tmp_path: Path, monkeypatch: pytest.Monke
                 "error.type": "TimeoutError",
             },
         )
-    child.set_status(Status(StatusCode.ERROR))
+    child.set_status(Status(StatusCode.ERROR, "status 503: no healthy upstream"))
     child.end()
     parent.end()
     await asyncio.to_thread(provider.force_flush)
@@ -431,6 +431,7 @@ async def test_local_mode_stores_spans(tmp_path: Path, monkeypatch: pytest.Monke
                 "gen_ai.usage.input_tokens": 11,
                 "ricky.llm.cost": 0.25,
                 "error.type": "TimeoutError",
+                "ricky.error.message": "status 503: no healthy upstream",
             },
         ),
         Span(

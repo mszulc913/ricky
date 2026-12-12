@@ -1,6 +1,6 @@
 # Dashboard
 
-On the dashboard, you can see the wait to first sound, conversations with the photos that ricky took, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings.
+On the dashboard, you can see the wait to first sound, conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings.
 
 ## Opening it
 
@@ -27,3 +27,9 @@ A name that you give on this tab is trusted: the voiceprints go into that person
 Click a person or an unknown voice to list its voices under the row, and click a name to move one voice to that person. **nobody** puts a voice back among the unknown voices. For a person, each voice shows its fit: its similarity to the rest of the profile. A low fit is probably someone else.
 
 Your browser computes the map, which can take some seconds on a phone.
+
+## Errors
+
+When a step of a turn fails, the Conversations tab shows it under the message, with the error. A step is speech-to-text, the chat model, a tool, or text-to-speech. A yellow **fallback** line shows that the next model in your settings answered, for example `deepseek/deepseek-v4.1-flash → openai/gpt-5.6-luna`. A red **error** line shows a failure that no other model replaced, such as a tool error or a failure of the last model in the list.
+
+The session list marks each session that has a fallback. The charts on the Vitals tab count the turns of the current session that fell back. The errors table on the Vitals tab lists each failed step of the last 14 days, with a link to its session.
