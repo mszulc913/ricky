@@ -150,6 +150,10 @@ class Draft:
         )
         return shown
 
+    def add_note(self, text: str) -> None:
+        note = Message(role="user", content=[Text(content=text)])
+        self._steps.append(MessageEntry(message=note, trace_id=current_trace_id()))
+
     def mark_delivered(self, chars: int) -> None:
         self._delivered = chars
 

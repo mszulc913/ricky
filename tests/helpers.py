@@ -35,9 +35,11 @@ from ricky.config.root import Config
 from ricky.config.sections import (
     ApiConfig,
     LlmConfig,
-    OpenRouterTtsConfig,
+    LlmModelConfig,
+    OpenRouterVoiceConfig,
     SpeakersConfig,
     SttConfig,
+    SttModelConfig,
     TtsConfig,
     WakeConfig,
 )
@@ -114,12 +116,19 @@ def logged_errors(logs: list[EventDict]) -> list[str]:
     return [log["event"] for log in logs if log["log_level"] == "error"]
 
 
+LLM_MODELS = (LlmModelConfig(model="test/model"),)
+STT_MODELS = (SttModelConfig(model="test/stt"),)
+OPENROUTER_VOICE = OpenRouterVoiceConfig(
+    provider="openrouter", model="test/tts", voice="test-voice"
+)
+
+
 def build_config(**overrides: Any) -> Config:
     defaults: dict[str, Any] = {
         "api": ApiConfig(url="https://api.test/v1", key="test-key"),
-        "llm": LlmConfig(model="test/model"),
-        "stt": SttConfig(model="test/stt"),
-        "tts": TtsConfig(openrouter=OpenRouterTtsConfig(model="test/tts", voice="test-voice")),
+        "llm": LlmConfig(models=LLM_MODELS),
+        "stt": SttConfig(models=STT_MODELS),
+        "tts": TtsConfig(voices=(OPENROUTER_VOICE,)),
     }
     return Config(**{**defaults, **overrides})
 
@@ -129,7 +138,7 @@ def build_config_store(**overrides: Any) -> ConfigStore:
 
 
 def llm_config(**fields: Any) -> ConfigView[LlmConfig]:
-    return build_config_store(llm=LlmConfig(model="test/model", **fields)).llm
+    return build_config_store(llm=LlmConfig(models=LLM_MODELS, **fields)).llm
 
 
 TIMEZONE: ConfigView[ZoneInfo] = build_config_store(timezone=ZoneInfo("Europe/Warsaw")).timezone

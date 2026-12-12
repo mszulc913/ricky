@@ -22,6 +22,7 @@ from ricky.voice.wake.transcript import WakePhrases
 from ricky.voice.wake.verified import VerifiedWakeDetector
 from tests.fakes import FakeFailures, FakeSpeechToText, silence_frame
 from tests.helpers import (
+    STT_MODELS,
     RecordedTelemetry,
     SegmentedStream,
     build_config_store,
@@ -58,7 +59,7 @@ def scored_speech(*scores: float) -> list[HeardFrame]:
 
 def config_store(*, recordings_enabled: bool = True) -> ConfigStore:
     recordings = RecordingsConfig(enabled=recordings_enabled)
-    stt = SttConfig(model="test/stt", silence_seconds=SILENCE_SECONDS, recordings=recordings)
+    stt = SttConfig(models=STT_MODELS, silence_seconds=SILENCE_SECONDS, recordings=recordings)
     return build_config_store(stt=stt)
 
 

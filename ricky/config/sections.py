@@ -72,15 +72,35 @@ class ApiConfig(SettingsModel):
     )
 
 
-class LlmConfig(SettingsModel):
-    model: Annotated[str, Required(), ModelVisible()] = Field(
-        default="",
+class LlmModelConfig(SettingsModel):
+    model: str = Field(
+        min_length=1,
         description="Chat model identifier sent to the API, for example openai/gpt-5.6-luna.",
     )
+    providers: tuple[str, ...] = Field(
+        default=(),
+        description=(
+            "OpenRouter providers that may serve the model, tried in this order, for example "
+            "mistral and fireworks. Empty lets OpenRouter choose from all of them."
+        ),
+    )
+
+
+class LlmConfig(SettingsModel):
+    models: Annotated[tuple[LlmModelConfig, ...], Required(), ModelVisible()] = Field(
+        default=(),
+        description=(
+            "Chat models, each with its model and providers. The first one answers; "
+            "when it fails before it answers, the next one answers."
+        ),
+    )
     max_iterations: Annotated[int, ModelVisible()] = Field(
-        default=10,
+        default=30,
         ge=1,
-        description="Maximum number of tool-call rounds the agent may spend on one request.",
+        description=(
+            "Maximum number of tool-call rounds the agent may spend on one request. "
+            "After the last round, the model answers without tools."
+        ),
     )
     reasoning_effort: Annotated[ReasoningEffort, ModelVisible(editable=True)] = Field(
         default="medium",
@@ -97,6 +117,11 @@ class LlmConfig(SettingsModel):
             " and reported to the model as timed out."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_old_keys(cls, data: object) -> object:
+        return _reject_moved_keys(data, "llm", {"model": "an entry of llm.models"})
 
 
 class FalseWakesConfig(SettingsModel):
@@ -160,10 +185,24 @@ class PhotosConfig(SettingsModel):
         return round(self.max_megabytes * 1_000_000)
 
 
+class SttModelConfig(SettingsModel):
+    model: str = Field(
+        min_length=1,
+        description=(
+            "Speech-to-text model identifier, for example mistralai/voxtral-mini-transcribe-3-0."
+        ),
+    )
+
+
 class SttConfig(SettingsModel):
-    model: Annotated[str, Required(voice_only=True), ModelVisible()] = Field(
-        default="",
-        description="Speech-to-text model identifier.",
+    models: Annotated[tuple[SttModelConfig, ...], Required(voice_only=True), ModelVisible()] = (
+        Field(
+            default=(),
+            description=(
+                "Speech-to-text models. The first one transcribes; when it fails, "
+                "the next one transcribes."
+            ),
+        )
     )
     vad_threshold: float = Field(
         default=0.5,
@@ -219,18 +258,55 @@ class SttConfig(SettingsModel):
             raise ValueError("vad_release_threshold must not exceed vad_threshold")
         return self
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_old_keys(cls, data: object) -> object:
+        return _reject_moved_keys(data, "stt", {"model": "an entry of stt.models"})
 
-class PiperTtsConfig(SettingsModel):
-    voice: Annotated[
-        str, Required(voice_only=True, when=("tts.provider", "piper")), ModelVisible()
-    ] = Field(
-        default="",
+
+class OpenRouterVoiceConfig(SettingsModel):
+    provider: Literal["openrouter"] = Field(description="A paid OpenRouter voice.")
+    model: str = Field(
+        min_length=1,
+        description="Text-to-speech model identifier, for example elevenlabs/eleven-v4-turbo.",
+    )
+    voice: str = Field(
+        min_length=1, description="Voice used by the text-to-speech model, for example george."
+    )
+    response_format: Literal["pcm", "mp3"] = Field(
+        default="pcm",
+        description=(
+            "Audio format requested from the provider: pcm is uncompressed and keeps full "
+            "quality, mp3 is smaller. Some models accept only one of them."
+        ),
+    )
+    send_language: bool = Field(
+        default=True,
+        description=(
+            "Tell the provider the language to speak, so short answers do not get a wrong "
+            "accent. Set it to false for models that reject it, such as "
+            "elevenlabs/eleven-flash-v2."
+        ),
+    )
+    emotion_tags: TagList = Field(
+        default=(),
+        description=(
+            "Emotion tags the model reads inline, written exactly as it expects them, "
+            "given as a JSON list or a comma-separated string."
+        ),
+    )
+
+
+class PiperVoiceConfig(SettingsModel):
+    provider: Literal["piper"] = Field(description="A Piper voice that runs on the robot.")
+    voice: str = Field(
+        min_length=1,
         description=(
             "Piper voice: a rhasspy/piper-voices name such as en_US-lessac-low, "
             "or a path to a local .onnx file."
         ),
     )
-    threads: Annotated[int, ModelVisible()] = Field(
+    threads: int = Field(
         default=2,
         ge=1,
         description="CPU threads Piper may use; leave some cores for the rest of Ricky.",
@@ -241,46 +317,16 @@ class PiperTtsConfig(SettingsModel):
         return Path(self.voice).expanduser() if self.voice.endswith(".onnx") else None
 
 
-class OpenRouterTtsConfig(SettingsModel):
-    model: Annotated[
-        str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
-    ] = Field(
-        default="",
-        description="Text-to-speech model identifier, for example elevenlabs/eleven-v4-turbo.",
-    )
-    voice: Annotated[
-        str, Required(voice_only=True, when=("tts.provider", "openrouter")), ModelVisible()
-    ] = Field(
-        default="",
-        description="Voice used by the text-to-speech model, for example george.",
-    )
-    response_format: Annotated[Literal["pcm", "mp3"], ModelVisible()] = Field(
-        default="pcm",
-        description=(
-            "Audio format requested from the provider: pcm is uncompressed and keeps full "
-            "quality, mp3 is smaller. Some models accept only one of them."
-        ),
-    )
-    send_language: Annotated[bool, ModelVisible()] = Field(
-        default=True,
-        description=(
-            "Tell the provider the language to speak, so short answers do not get a wrong "
-            "accent. Set it to false for models that reject it, such as "
-            "elevenlabs/eleven-flash-v2."
-        ),
-    )
+VoiceConfig = Annotated[OpenRouterVoiceConfig | PiperVoiceConfig, Field(discriminator="provider")]
 
 
 class TtsConfig(SettingsModel):
-    provider: Annotated[Literal["piper", "openrouter"], ModelVisible()] = Field(
-        default="openrouter",
-        description="Text-to-speech provider: openrouter is paid, piper runs on device.",
-    )
-    piper: PiperTtsConfig = Field(
-        default_factory=PiperTtsConfig, description="On-device Piper settings."
-    )
-    openrouter: OpenRouterTtsConfig = Field(
-        default_factory=OpenRouterTtsConfig, description="Paid OpenRouter settings."
+    voices: Annotated[tuple[VoiceConfig, ...], Required(voice_only=True), ModelVisible()] = Field(
+        default=(),
+        description=(
+            "Voices, each an openrouter or a piper voice. The first one speaks; when it fails "
+            "before it speaks, the next one speaks."
+        ),
     )
     volume_boost: Annotated[float, ModelVisible(editable=True)] = Field(
         default=1.0,
@@ -319,26 +365,26 @@ class TtsConfig(SettingsModel):
             "Seconds of silence between text-to-speech requests; speed does not change it."
         ),
     )
-    emotion_tags: TagList = Field(
-        default=(),
-        description=(
-            "Emotion tags the voice model may use inline, written exactly as it expects "
-            "them, given as a JSON list or a comma-separated string. Ricky lists them in "
-            "the system prompt of an OpenRouter voice session; empty tells the model "
-            "nothing about tags."
-        ),
-    )
 
     @model_validator(mode="before")
     @classmethod
-    def _reject_flat_keys(cls, data: object) -> object:
-        if not isinstance(data, Mapping):
-            return data
-        moved = {key: f"tts.openrouter.{key}" for key in ("model", "voice") if key in data}
-        if moved:
-            replacements = ", ".join(f"tts.{key} is now {path}" for key, path in moved.items())
-            raise ValueError(f"{replacements}; set tts.provider to choose the provider explicitly")
-        return data
+    def _reject_old_keys(cls, data: object) -> object:
+        voices = "an entry of tts.voices"
+        moved = dict.fromkeys(("provider", "model", "voice", "openrouter", "piper"), voices)
+        moved["emotion_tags"] = "emotion_tags of an openrouter entry of tts.voices"
+        return _reject_moved_keys(data, "tts", moved)
+
+    @property
+    def uses_piper(self) -> bool:
+        return any(isinstance(voice, PiperVoiceConfig) for voice in self.voices)
+
+    @property
+    def emotion_tags(self) -> tuple[str, ...]:
+        match self.voices:
+            case (OpenRouterVoiceConfig(emotion_tags=tags), *_):
+                return tags
+            case _:
+                return ()
 
 
 _PROCESSOR_TUNING: Mapping[str, tuple[int | float, ...]] = {
@@ -656,3 +702,12 @@ class DashboardConfig(SettingsModel):
         default=None, description="TLS certificate path; generated when empty."
     )
     key: Path | None = Field(default=None, description="TLS key path; generated when empty.")
+
+
+def _reject_moved_keys(data: object, section: str, moved: Mapping[str, str]) -> object:
+    if not isinstance(data, Mapping):
+        return data
+    found = [f"{section}.{key} is now {target}" for key, target in moved.items() if key in data]
+    if found:
+        raise ValueError("; ".join(found))
+    return data

@@ -16,7 +16,9 @@ from ricky.config.sections import (
     BackupConfig,
     DashboardConfig,
     PersonaConfig,
+    PiperVoiceConfig,
     TtsConfig,
+    VoiceConfig,
     WakeConfig,
 )
 from ricky.dashboard.network import dashboard_urls
@@ -127,7 +129,7 @@ def deploy(
                 if settings_file.setting in selected
             ],
         )
-    extras = ["piper"] if target_config.tts.provider == "piper" else []
+    extras = ["piper"] if target_config.tts.uses_piper else []
     _install_sources(host, sources, extras=extras)
     if unpacked_backup is not None:
         _stop_ricky(host)
@@ -402,7 +404,7 @@ def _read_settings_files(config: Config) -> list[_SettingsFile]:
         _read_wake_model(config.wake),
     ]
     shipped = [settings_file for settings_file in files if settings_file is not None]
-    return [*shipped, *_read_piper_voice(config.tts)]
+    return [*shipped, *_read_piper_voices(config.tts)]
 
 
 def _read_fixed_file(setting: str, path: Path) -> _SettingsFile | None:
@@ -424,27 +426,32 @@ def _read_wake_model(wake: WakeConfig) -> _SettingsFile | None:
         raise DeployError(f"could not read wake model {path}: {e}") from None
 
 
-def _read_piper_voice(tts: TtsConfig) -> list[_SettingsFile]:
-    if (model := _shipped_piper_voice(tts)) is None:
-        return []
-    try:
-        return [
-            _SettingsFile("tts.piper.voice", _SETTINGS_DIR / path.name, path.read_bytes(), path)
-            for path in (model, Path(f"{model}.json"))
-        ]
-    except OSError as e:
-        raise DeployError(f"could not read piper voice {model}: {e}") from None
+def _read_piper_voices(tts: TtsConfig) -> list[_SettingsFile]:
+    files: list[_SettingsFile] = []
+    for model in _shipped_piper_voices(tts):
+        try:
+            files += [
+                _SettingsFile("tts.voices", _SETTINGS_DIR / path.name, path.read_bytes(), path)
+                for path in (model, Path(f"{model}.json"))
+            ]
+        except OSError as e:
+            raise DeployError(f"could not read piper voice {model}: {e}") from None
+    return files
 
 
 def _robot_tts(tts: TtsConfig) -> TtsConfig:
-    if (model := _shipped_piper_voice(tts)) is None:
-        return tts
-    piper = tts.piper.model_copy(update={"voice": str(_SETTINGS_DIR / model.name)})
-    return tts.model_copy(update={"piper": piper})
+    return tts.model_copy(update={"voices": tuple(_robot_voice(voice) for voice in tts.voices)})
 
 
-def _shipped_piper_voice(tts: TtsConfig) -> Path | None:
-    return tts.piper.voice_file if tts.provider == "piper" else None
+def _robot_voice(voice: VoiceConfig) -> VoiceConfig:
+    if not isinstance(voice, PiperVoiceConfig) or voice.voice_file is None:
+        return voice
+    return voice.model_copy(update={"voice": str(_SETTINGS_DIR / voice.voice_file.name)})
+
+
+def _shipped_piper_voices(tts: TtsConfig) -> list[Path]:
+    models = [voice.voice_file for voice in tts.voices if isinstance(voice, PiperVoiceConfig)]
+    return [model for model in models if model is not None]
 
 
 def _shipped_wake_model(wake: WakeConfig) -> Path | None:

@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import NamedTuple, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
@@ -24,7 +24,7 @@ class ConfigOption(NamedTuple):
     detected: bool
     visible: bool
     editable: bool
-    locked_when: tuple[str, str] | None
+    locked_when: tuple[str, object] | None
 
     def read(self, config: Config) -> object:
         return _attribute_at(config, self.path)
@@ -32,7 +32,7 @@ class ConfigOption(NamedTuple):
     def is_editable(self, config: Config) -> bool:
         return self.editable and self.held_lock(config) is None
 
-    def held_lock(self, config: Config) -> tuple[str, str] | None:
+    def held_lock(self, config: Config) -> tuple[str, object] | None:
         if self.locked_when is None:
             return None
         path, value = self.locked_when
@@ -47,8 +47,8 @@ def walk(model: type[BaseModel], prefix: str = "") -> Iterator[tuple[str, FieldI
                 raise TypeError(f"{path} is a section; markers belong on its settings")
             yield from walk(field.annotation, f"{path}.")
         else:
-            if _marker_of(field, Required) and field.annotation is not str:
-                raise TypeError(f"{path} is required; only str settings can be required")
+            if _marker_of(field, Required) and not _can_be_empty(field.annotation):
+                raise TypeError(f"{path} is required; only str and tuple settings can be required")
             visibility = _marker_of(field, ModelVisible)
             if _marker_of(field, Secret) and visibility:
                 raise TypeError(f"{path} is secret; the model must not see it")
@@ -68,7 +68,6 @@ def check_config(config: Config, *, voice: bool) -> None:
         for path, field in walk(Config)
         if (required := _marker_of(field, Required))
         and (voice or not required.voice_only)
-        and (required.when is None or value_at(dump, required.when[0]) == required.when[1])
         and not value_at(dump, path)
     ]
     if missing:
@@ -107,6 +106,10 @@ def _attribute_at(config: Config, path: str) -> object:
     for part in path.split("."):
         value = getattr(value, part)
     return value
+
+
+def _can_be_empty(annotation: object) -> bool:
+    return annotation is str or get_origin(annotation) is tuple
 
 
 def _marker_of[M](field: FieldInfo, marker: type[M]) -> M | None:

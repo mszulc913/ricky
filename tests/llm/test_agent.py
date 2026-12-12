@@ -19,6 +19,7 @@ from ricky.llm.completion import (
     Request,
 )
 from ricky.llm.context import AgentContext, Draft
+from ricky.llm.prompt import TOOL_LIMIT_NOTE
 from ricky.llm.storage import JsonlSessionStore, SessionStore
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.llm.types import (
@@ -42,6 +43,7 @@ from ricky.tools.files import spill
 from ricky.tools.session import Move, Sleep, Wait
 from tests.fakes import FakeCamera, FakeCompletion, FakeFailures
 from tests.helpers import (
+    LLM_MODELS,
     RecordedTelemetry,
     build_config_store,
     llm_config,
@@ -705,9 +707,27 @@ async def test_requests_offer_the_tools_of_the_context() -> None:
     assert [request.tools for request in harness.completion.requests] == [tuple(tools)]
 
 
-async def test_last_iteration_forbids_tool_calls_and_ends_the_turn() -> None:
+async def test_after_the_last_tool_round_the_model_is_told_to_answer_without_tools() -> None:
     tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
-    harness = build([[tool_call], [tool_call]], max_iterations=2)
+    answer = TextDelta(content="I stopped looking.")
+    harness = build([[tool_call], [answer]], max_iterations=1)
+
+    events = await run_turn(harness)
+
+    assert events == [tool_call, PerformMove(move="nod"), answer]
+    assert [request.tool_choice for request in harness.completion.requests] == ["auto", "none"]
+    assert harness.context.messages() == (
+        USER_MESSAGE,
+        Message(role="assistant", content=[tool_call]),
+        Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
+        Message(role="user", content=[Text(content=TOOL_LIMIT_NOTE)]),
+        Message(role="assistant", content=[Text(content="I stopped looking.")]),
+    )
+
+
+async def test_a_tool_call_after_the_last_round_ends_the_turn() -> None:
+    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    harness = build([[tool_call], [tool_call]], max_iterations=1)
 
     _events = await run_turn(harness)
 
@@ -731,7 +751,7 @@ async def test_requests_carry_the_configured_reasoning_effort() -> None:
 
 
 async def test_a_changed_reasoning_effort_applies_to_the_next_turn() -> None:
-    store = build_config_store(llm=LlmConfig(model="test/model"))
+    store = build_config_store(llm=LlmConfig(models=LLM_MODELS))
     completion = FakeCompletion([[TextDelta(content="hi")], [TextDelta(content="hi again")]])
     context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
     agent = Agent(completion, store.llm)

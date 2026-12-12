@@ -12,13 +12,13 @@ from ricky.voice.wake.detector import Wake, WakeDetector
 from ricky.voice.wake.engines import build_wake_detector
 from ricky.voice.wake.openwakeword import FeatureModels, WakeModelError
 from tests.fakes import FakeFailures, FakeSpeechToText, silence_frame, speech_frame
-from tests.helpers import SegmentedStream, build_config_store, segmented, spoken
+from tests.helpers import STT_MODELS, SegmentedStream, build_config_store, segmented, spoken
 
 
 def recording_config_store(*, false_wakes_max_megabytes: float = 1.0) -> ConfigStore:
     false_wakes = FalseWakesConfig(max_megabytes=false_wakes_max_megabytes)
     recordings = RecordingsConfig(enabled=True, false_wakes=false_wakes)
-    return build_config_store(stt=SttConfig(model="test/stt", recordings=recordings))
+    return build_config_store(stt=SttConfig(models=STT_MODELS, recordings=recordings))
 
 
 def kept_recordings(store: ConfigStore, root: Path) -> list[Recording]:

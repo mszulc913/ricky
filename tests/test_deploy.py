@@ -31,6 +31,16 @@ START_RICKY = (
     None,
 )
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
+LLM_MODELS = [{"model": "test-model", "providers": []}]
+STT_MODELS = [{"model": "stt-model"}]
+OPENROUTER_VOICE = {
+    "provider": "openrouter",
+    "model": "tts-model",
+    "voice": "tts-voice",
+    "response_format": "pcm",
+    "send_language": True,
+    "emotion_tags": [],
+}
 RICKY_UNIT = Path("/etc/systemd/system/ricky.service")
 DASHBOARD_UNIT = Path("/etc/systemd/system/ricky-dashboard.service")
 SUDOERS = Path("/etc/sudoers.d/ricky-dashboard")
@@ -148,9 +158,9 @@ def deployable_config(**overrides: Any) -> Config:
     return Config.model_validate(
         {
             "api": {"url": "https://api.example/v1", "key": "sekret"},
-            "llm": {"model": "test-model"},
-            "stt": {"model": "stt-model"},
-            "tts": {"openrouter": {"model": "tts-model", "voice": "tts-voice"}},
+            "llm": {"models": LLM_MODELS},
+            "stt": {"models": STT_MODELS},
+            "tts": {"voices": [OPENROUTER_VOICE]},
             **overrides,
         }
     )
@@ -181,8 +191,12 @@ def write_unpacked_backup(directory: Path, *items: str) -> Path:
     return directory
 
 
+def piper_voice(voice: str) -> dict[str, object]:
+    return {"provider": "piper", "voice": voice, "threads": 2}
+
+
 def piper_config(voice: str) -> dict[str, object]:
-    return {"provider": "piper", "piper": {"voice": voice}}
+    return {"voices": [piper_voice(voice)]}
 
 
 def write_piper_voice(directory: Path, name: str) -> Path:
@@ -201,8 +215,7 @@ def test_deploy_rejects_settings_that_are_not_configured(project_root: Path) -> 
 
     assert str(error.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
-        "llm.model, stt.model, tts.openrouter.model, tts.openrouter.voice "
-        f"in {settings_path()}"
+        f"llm.models, stt.models, tts.voices in {settings_path()}"
     )
 
 
@@ -272,33 +285,33 @@ def test_deploy_skips_the_dashboard_when_it_is_disabled(project_root: Path) -> N
 
 
 def test_deploy_copies_only_the_settings_the_operator_accepts(project_root: Path) -> None:
-    host = FakeRobotHost(settings=json.dumps({"llm": {"model": "robot-model"}, "timezone": "UTC"}))
+    robot_models = [{"model": "robot-model", "providers": []}]
+    host = FakeRobotHost(settings=json.dumps({"llm": {"models": robot_models}, "timezone": "UTC"}))
     offered: list[SettingOverride] = []
 
     def confirm(overrides: Sequence[SettingOverride]) -> frozenset[str]:
         offered.extend(overrides)
-        return frozenset({"llm.model"})
+        return frozenset({"llm.models"})
 
     deploy(host, config=deployable_config(), confirm=confirm, project_root=project_root)
 
     assert offered == [
         SettingOverride("api.url", None, "https://api.example/v1", secret=False),
         SettingOverride("api.key", None, "sekret", secret=True),
-        SettingOverride("llm.model", "robot-model", "test-model", secret=False),
-        SettingOverride("stt.model", None, "stt-model", secret=False),
-        SettingOverride("tts.openrouter.model", None, "tts-model", secret=False),
-        SettingOverride("tts.openrouter.voice", None, "tts-voice", secret=False),
+        SettingOverride("llm.models", robot_models, LLM_MODELS, secret=False),
+        SettingOverride("stt.models", None, STT_MODELS, secret=False),
+        SettingOverride("tts.voices", None, [OPENROUTER_VOICE], secret=False),
     ]
     assert written_settings(host) == {
         "timezone": "UTC",
-        "llm": {"model": "test-model"},
+        "llm": {"models": LLM_MODELS},
     }
 
 
 def test_deploy_does_not_offer_settings_that_match_the_robot(project_root: Path) -> None:
     settings = {
         "api": {"url": "https://api.example/v1"},
-        "llm": {"model": "test-model"},
+        "llm": {"models": LLM_MODELS},
     }
     host = FakeRobotHost(settings=json.dumps(settings))
     offered: list[SettingOverride] = []
@@ -312,9 +325,8 @@ def test_deploy_does_not_offer_settings_that_match_the_robot(project_root: Path)
 
     assert offered == [
         SettingOverride("api.key", None, "sekret", secret=True),
-        SettingOverride("stt.model", None, "stt-model", secret=False),
-        SettingOverride("tts.openrouter.model", None, "tts-model", secret=False),
-        SettingOverride("tts.openrouter.voice", None, "tts-voice", secret=False),
+        SettingOverride("stt.models", None, STT_MODELS, secret=False),
+        SettingOverride("tts.voices", None, [OPENROUTER_VOICE], secret=False),
     ]
     assert SETTINGS_FILE not in host.writes
 
@@ -361,10 +373,10 @@ def test_deploy_without_settings_keeps_the_robot_settings(project_root: Path) ->
     assert DASHBOARD_UNIT in host.writes
 
 
-def test_deploy_without_settings_installs_piper_for_the_robot_piper_provider(
+def test_deploy_without_settings_installs_piper_for_a_robot_piper_voice(
     project_root: Path,
 ) -> None:
-    host = FakeRobotHost(settings=json.dumps({"tts": {"provider": "piper"}}))
+    host = FakeRobotHost(settings=json.dumps({"tts": piper_config("en_US-lessac-low")}))
 
     deploy(host, config=None, project_root=project_root)
 
@@ -462,9 +474,9 @@ def test_deploy_ships_the_persona_without_the_local_path(
     )
     assert written_settings(host) == {
         "api": {"url": "https://api.example/v1", "key": "sekret"},
-        "llm": {"model": "test-model"},
-        "stt": {"model": "stt-model"},
-        "tts": {"openrouter": {"model": "tts-model", "voice": "tts-voice"}},
+        "llm": {"models": LLM_MODELS},
+        "stt": {"models": STT_MODELS},
+        "tts": {"voices": [OPENROUTER_VOICE]},
     }
 
 
@@ -540,7 +552,7 @@ def test_deploy_rejects_an_unreadable_wake_model_before_touching_the_robot(
         )
 
 
-def test_deploy_installs_piper_for_the_piper_provider(project_root: Path) -> None:
+def test_deploy_installs_piper_for_a_piper_voice(project_root: Path) -> None:
     host = FakeRobotHost()
 
     deploy(
@@ -567,22 +579,30 @@ def test_deploy_ships_a_local_piper_voice_next_to_the_settings(
     assert written_settings(host)["tts"] == piper_config(str(SETTINGS_DIR / "ricky.onnx"))
 
 
-def test_deploy_ships_no_piper_voice_for_another_provider(
+def test_deploy_installs_piper_and_ships_its_voice_for_a_piper_fallback(
     project_root: Path, tmp_path: Path
 ) -> None:
     host = FakeRobotHost()
     model = write_piper_voice(tmp_path / "voices", "ricky")
-    tts = {
-        "openrouter": {"model": "tts-model", "voice": "tts-voice"},
-        "piper": {"voice": str(model)},
-    }
+    tts = {"voices": [OPENROUTER_VOICE, piper_voice(str(model))]}
 
     deploy(host, config=deployable_config(tts=tts), project_root=project_root)
 
-    assert SETTINGS_DIR / "ricky.onnx" not in host.writes
-    assert SETTINGS_DIR / "ricky.onnx.json" not in host.writes
+    assert PIPER_SYNC in host.runs
+    assert host.writes[SETTINGS_DIR / "ricky.onnx"] == (b"onnx", 0o600, "pollen")
+    assert host.writes[SETTINGS_DIR / "ricky.onnx.json"] == (b"{}", 0o600, "pollen")
+    assert written_settings(host)["tts"] == {
+        "voices": [OPENROUTER_VOICE, piper_voice(str(SETTINGS_DIR / "ricky.onnx"))]
+    }
+
+
+def test_deploy_installs_no_piper_without_a_piper_voice(project_root: Path) -> None:
+    host = FakeRobotHost()
+
+    deploy(host, config=deployable_config(), project_root=project_root)
+
     assert UV_SYNC in host.runs
-    assert written_settings(host)["tts"] == tts
+    assert PIPER_SYNC not in host.runs
 
 
 def test_deploy_rejects_a_piper_voice_without_its_config_before_touching_the_robot(

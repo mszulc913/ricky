@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from ricky.config.sections import PiperTtsConfig
+from ricky.config.sections import PiperVoiceConfig
 from ricky.voice.tts import TextToSpeechError
 from ricky.voice.tts_providers.piper import PiperTextToSpeech, fetch_voice_model
 
@@ -36,8 +36,12 @@ class FakeEngine:
         return self.samples
 
 
+def voice_config(voice: str) -> PiperVoiceConfig:
+    return PiperVoiceConfig(provider="piper", voice=voice)
+
+
 def piper(engine: FakeEngine, *, sample_rate: int = SPEAKER_RATE) -> PiperTextToSpeech:
-    return PiperTextToSpeech(PiperTtsConfig(voice=VOICE), sample_rate, engine=engine)
+    return PiperTextToSpeech(voice_config(VOICE), sample_rate, engine=engine)
 
 
 def write_voice(directory: Path, name: str) -> Path:
@@ -75,7 +79,7 @@ async def test_a_synthesis_failure_is_reported_as_a_text_to_speech_error() -> No
 
 
 async def test_synthesis_needs_a_loaded_engine() -> None:
-    tts = PiperTextToSpeech(PiperTtsConfig(voice=VOICE), SPEAKER_RATE)
+    tts = PiperTextToSpeech(voice_config(VOICE), SPEAKER_RATE)
 
     with pytest.raises(TextToSpeechError, match="not loaded"):
         [block async for block in tts.stream("hello there")]
@@ -95,7 +99,7 @@ async def test_entering_keeps_an_injected_engine() -> None:
 def test_a_local_voice_is_used_from_its_path(tmp_path: Path) -> None:
     model = write_voice(tmp_path, "my-voice")
 
-    resolved = fetch_voice_model(PiperTtsConfig(voice=str(model)), tmp_path / "cache")
+    resolved = fetch_voice_model(voice_config(str(model)), tmp_path / "cache")
 
     assert resolved == model
 
@@ -104,7 +108,7 @@ def test_a_missing_local_voice_is_refused(tmp_path: Path) -> None:
     model = tmp_path / "missing.onnx"
 
     with pytest.raises(TextToSpeechError) as error:
-        fetch_voice_model(PiperTtsConfig(voice=str(model)), tmp_path / "cache")
+        fetch_voice_model(voice_config(str(model)), tmp_path / "cache")
 
     assert str(error.value) == f"piper voice not found: {model}"
 
@@ -112,14 +116,14 @@ def test_a_missing_local_voice_is_refused(tmp_path: Path) -> None:
 def test_a_cached_voice_is_not_downloaded_again(tmp_path: Path) -> None:
     model = write_voice(tmp_path, VOICE)
 
-    resolved = fetch_voice_model(PiperTtsConfig(voice=VOICE), tmp_path)
+    resolved = fetch_voice_model(voice_config(VOICE), tmp_path)
 
     assert resolved == model
 
 
 def test_a_voice_name_outside_the_catalog_pattern_is_refused(tmp_path: Path) -> None:
     with pytest.raises(TextToSpeechError, match="could not download the piper voice 'lessac'"):
-        fetch_voice_model(PiperTtsConfig(voice="lessac"), tmp_path)
+        fetch_voice_model(voice_config("lessac"), tmp_path)
 
     assert list(tmp_path.iterdir()) == []
 
@@ -127,7 +131,7 @@ def test_a_voice_name_outside_the_catalog_pattern_is_refused(tmp_path: Path) -> 
 async def test_a_local_voice_without_its_config_is_refused_on_entering(tmp_path: Path) -> None:
     model = tmp_path / "my-voice.onnx"
     model.write_bytes(b"model")
-    tts = PiperTextToSpeech(PiperTtsConfig(voice=str(model)), SPEAKER_RATE)
+    tts = PiperTextToSpeech(voice_config(str(model)), SPEAKER_RATE)
 
     with pytest.raises(TextToSpeechError, match=f"could not load the piper voice {model}"):
         await tts.__aenter__()

@@ -19,6 +19,7 @@ from ricky.voice.wake.openwakeword import (
 )
 from tests.helpers import (
     MELSPECTROGRAM_MODEL,
+    STT_MODELS,
     WAKE_DATA,
     RecordedTelemetry,
     build_config_store,
@@ -72,7 +73,7 @@ def segmented(
     stream: list[HeardFrame], *, silence_seconds: float, max_utterance_seconds: float = 30.0
 ) -> list[tuple[HeardFrame, Utterance | None]]:
     stt = SttConfig(
-        model="test/stt",
+        models=STT_MODELS,
         preroll_seconds=0.0,
         silence_seconds=silence_seconds,
         max_utterance_seconds=max_utterance_seconds,

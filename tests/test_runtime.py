@@ -10,7 +10,7 @@ from structlog.testing import capture_logs
 
 from ricky.assistant import VoiceIO
 from ricky.config.errors import ConfigError
-from ricky.config.sections import SpeakersConfig, TtsConfig
+from ricky.config.sections import PiperVoiceConfig, SpeakersConfig, TtsConfig
 from ricky.runtime import (
     _build_speaker_encoder,
     _build_speakers,
@@ -65,14 +65,15 @@ def speaker_files(root: Path) -> list[str]:
 
 
 # Removing the modules is the only way to run without the optional piper extra installed.
-def test_the_piper_provider_without_the_piper_extra_is_a_config_error(
+def test_a_piper_voice_without_the_piper_extra_is_a_config_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setitem(sys.modules, "piper", None)
     monkeypatch.setitem(sys.modules, "ricky.voice.tts_providers.piper", None)
+    tts = TtsConfig(voices=(PiperVoiceConfig(provider="piper", voice="voice"),))
 
     with pytest.raises(ConfigError, match="piper-tts is not installed"):
-        _build_tts(build_config_store(tts=TtsConfig(provider="piper")), FakeAudioDevice())
+        _build_tts(build_config_store(tts=tts), FakeAudioDevice())
 
 
 async def test_control_signals_wake_and_sleep_the_assistant() -> None:

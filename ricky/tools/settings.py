@@ -1,9 +1,10 @@
 import json
 from collections.abc import Mapping
-from functools import cache
+from functools import cache, partial
 from typing import Annotated
 
 from pydantic import Field, JsonValue, WithJsonSchema
+from pydantic_core import to_jsonable_python
 
 from ricky.config.errors import ConfigError
 from ricky.config.options import ConfigOption, config_options
@@ -51,7 +52,7 @@ class Settings(Tool[SettingsArgs]):
             for option in config_options()
             if option.visible
         }
-        return ToolResult(json.dumps(settings, default=str))
+        return ToolResult(json.dumps(settings, default=partial(to_jsonable_python, fallback=str)))
 
     def _change(self, key: str, value: JsonValue) -> ToolResult:
         option = _editable_options().get(key)
@@ -60,7 +61,9 @@ class Settings(Tool[SettingsArgs]):
         lock = option.held_lock(self._store.current)
         if lock is not None:
             lock_path, lock_value = lock
-            return ToolResult.error(f"'{key}' is locked while {lock_path} is {lock_value}")
+            return ToolResult.error(
+                f"'{key}' is locked while {lock_path} is {json.dumps(lock_value)}"
+            )
         try:
             self._store.apply({key: value})
         except ConfigError as e:

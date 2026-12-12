@@ -66,9 +66,8 @@ class Request:
 
 
 class CompletionStream:
-    def __init__(self, events: AsyncGenerator[Event], *, model: str) -> None:
+    def __init__(self, events: AsyncGenerator[Event]) -> None:
         self._events = events
-        self._model = model
         self._iterator = self._iterate()
         self._blocks: list[Thinking | Text | ToolCall] = []
         self._thinking: list[str] = []
@@ -105,7 +104,7 @@ class CompletionStream:
             async for event in self._events:
                 match event:
                     case UsageEvent(usage=usage):
-                        self._usage = replace(usage, model=usage.model or self._model)
+                        self._usage = usage
                         logger.info(
                             "completion usage",
                             prompt_tokens=usage.prompt_tokens,
@@ -174,6 +173,29 @@ class CompletionStream:
 
 
 class Completion(ABC):
+    @abstractmethod
+    def events(self, request: Request) -> AsyncGenerator[Event]: ...
+
+    def stream(self, request: Request) -> CompletionStream:
+        return CompletionStream(self.events(request))
+
+    async def complete(self, request: Request) -> tuple[Message, Usage | None]:
+        async with self.stream(request) as stream:
+            async for _event in stream:
+                pass
+        return stream.message, stream.usage
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:  # noqa: B027
+        pass
+
+
+class CompletionProvider(Completion):
     def __init__(
         self,
         *,
@@ -191,32 +213,11 @@ class Completion(ABC):
             backoff=backoff,
         )
 
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *_exc_info: object) -> None:
-        await self.aclose()
-
     @property
     def model(self) -> str:
         return self._model
 
-    def stream(self, request: Request) -> CompletionStream:
-        return CompletionStream(self._complete(request), model=self._model)
-
-    async def complete(self, request: Request) -> tuple[Message, Usage | None]:
-        async with self.stream(request) as stream:
-            async for _event in stream:
-                pass
-        return stream.message, stream.usage
-
-    async def aclose(self) -> None:  # noqa: B027
-        pass
-
-    @abstractmethod
-    def _attempt(self, request: Request) -> AsyncGenerator[Event]: ...
-
-    async def _complete(self, request: Request) -> AsyncGenerator[Event]:
+    async def events(self, request: Request) -> AsyncGenerator[Event]:
         with (
             trace.use_span(
                 tracer.start_span(
@@ -235,7 +236,14 @@ class Completion(ABC):
             attempts = self._retry.stream(lambda: telemetry.observe(self._attempt(request)))
             async with aclosing(attempts) as events:
                 async for event in events:
-                    yield event
+                    match event:
+                        case UsageEvent(usage=usage) if usage.model is None:
+                            yield UsageEvent(replace(usage, model=self._model))
+                        case _:
+                            yield event
+
+    @abstractmethod
+    def _attempt(self, request: Request) -> AsyncGenerator[Event]: ...
 
 
 class _CompletionTelemetry:

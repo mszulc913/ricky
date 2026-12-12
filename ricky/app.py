@@ -27,7 +27,7 @@ class RickyApp(ReachyMiniApp):
         logger.info(
             "starting ricky",
             api_url=self._config_store.current.api.url,
-            model=self._config_store.current.llm.model,
+            models=[entry.model for entry in self._config_store.current.llm.models],
         )
         asyncio.run(_serve(reachy_mini, stop_event, self._config_store))
 

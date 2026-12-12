@@ -11,6 +11,9 @@ from ricky.paths import settings_path
 from ricky.tools.settings import Settings
 from tests.helpers import build_config_store
 
+OPENROUTER = {"provider": "openrouter", "model": "test/tts", "voice": "george"}
+PIPER = {"provider": "piper", "voice": "en_US-ryan-low"}
+
 
 def test_settings_takes_any_json_value_without_a_schema_reference() -> None:
     tool = Settings(build_config_store())
@@ -43,11 +46,17 @@ def test_settings_without_a_key_lists_every_visible_setting_and_no_secret() -> N
     assert shown.keys() & {option.path for option in options if option.secret} == set()
 
 
-@pytest.mark.parametrize(("provider", "editable"), [("openrouter", True), ("piper", False)])
-def test_settings_lists_the_language_editable_unless_tts_is_piper(
-    provider: str, editable: bool
+@pytest.mark.parametrize(
+    ("voices", "editable"),
+    [
+        pytest.param([OPENROUTER], True, id="openrouter"),
+        pytest.param([OPENROUTER, PIPER], False, id="piper-fallback"),
+    ],
+)
+def test_settings_lists_the_language_editable_unless_a_voice_is_piper(
+    voices: list[dict[str, str]], editable: bool
 ) -> None:
-    tool = Settings(ConfigStore({"tts": {"provider": provider}}))
+    tool = Settings(ConfigStore({"tts": {"voices": voices}}))
     [option] = [option for option in config_options() if option.path == "language"]
 
     result = asyncio.run(tool.run({}))
@@ -57,6 +66,22 @@ def test_settings_lists_the_language_editable_unless_tts_is_piper(
         "editable": editable,
         "description": option.description,
     }
+
+
+def test_settings_lists_the_voices_as_json_objects() -> None:
+    tool = Settings(ConfigStore({"tts": {"voices": [OPENROUTER, PIPER]}}))
+
+    result = asyncio.run(tool.run({}))
+
+    assert json.loads(result.result)["tts.voices"]["value"] == [
+        {
+            **OPENROUTER,
+            "response_format": "pcm",
+            "send_language": True,
+            "emotion_tags": [],
+        },
+        {**PIPER, "threads": 2},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -90,7 +115,7 @@ def test_settings_applies_and_saves_the_validated_value(
 @pytest.mark.parametrize(
     "key",
     [
-        pytest.param("llm.model", id="visible-only"),
+        pytest.param("llm.models", id="visible-only"),
         pytest.param("api.key", id="secret"),
         pytest.param("llm.modle", id="unknown"),
     ],
@@ -110,14 +135,14 @@ def test_settings_rejects_settings_that_are_not_editable(key: str) -> None:
 
 
 def test_settings_tells_that_piper_locks_the_language() -> None:
-    store = ConfigStore({"tts": {"provider": "piper"}})
+    store = ConfigStore({"tts": {"voices": [PIPER]}})
     before = store.current
     tool = Settings(store)
 
     result = asyncio.run(tool.run({"key": "language", "value": "pl"}))
 
     assert result == ToolResult(
-        json.dumps({"error": "'language' is locked while tts.provider is piper"}), is_error=True
+        json.dumps({"error": "'language' is locked while tts.uses_piper is true"}), is_error=True
     )
     assert store.current == before
     assert not settings_path().exists()

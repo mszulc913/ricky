@@ -1,7 +1,7 @@
 import json
 from itertools import groupby
 from pathlib import Path
-from typing import Annotated, Literal, get_args
+from typing import Annotated, get_args
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,22 +18,28 @@ from ricky.config.sections import (
     BackupConfig,
     Language,
     LlmConfig,
-    OpenRouterTtsConfig,
-    PiperTtsConfig,
+    LlmModelConfig,
+    OpenRouterVoiceConfig,
+    PiperVoiceConfig,
     StorageConfig,
     SttConfig,
     TelemetryConfig,
     TelemetryExporterConfig,
     TtsConfig,
+    VoiceConfig,
     WakeConfig,
 )
 from ricky.config.store import ConfigStore, open_config_store
 from ricky.config_types import EnvVar, ModelVisible, Required, Secret
 from ricky.paths import settings_path
 from ricky.plugins import web
-from tests.helpers import build_config
+from tests.helpers import LLM_MODELS, OPENROUTER_VOICE, build_config
 
 RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
+PIPER_VOICE = PiperVoiceConfig(provider="piper", voice="en_US-ryan-low")
+TAGGED_VOICE = OpenRouterVoiceConfig(
+    provider="openrouter", model="test/tts", voice="george", emotion_tags=("[laughs]",)
+)
 
 
 def normalized_rows(out: str) -> list[str]:
@@ -52,17 +58,16 @@ def test_an_unconfigured_setup_names_every_missing_setting() -> None:
 
     assert str(failure.value) == (
         "not configured: set api.url (or RICKY_API_URL), api.key (or RICKY_API_KEY), "
-        "llm.model, stt.model, tts.openrouter.model, tts.openrouter.voice "
-        f"in {settings_path()}"
+        f"llm.models, stt.models, tts.voices in {settings_path()}"
     )
 
 
 @pytest.mark.parametrize(
     ("api", "llm", "missing"),
     [
-        (ApiConfig(url="", key="test-key"), LlmConfig(model="test/model"), r"api\.url"),
-        (ApiConfig(url="https://api.test/v1", key=""), LlmConfig(model="test/model"), r"api\.key"),
-        (ApiConfig(url="https://api.test/v1", key="test-key"), LlmConfig(model=""), r"llm\.model"),
+        (ApiConfig(url="", key="test-key"), LlmConfig(models=LLM_MODELS), r"api\.url"),
+        (ApiConfig(url="https://api.test/v1", key=""), LlmConfig(models=LLM_MODELS), r"api\.key"),
+        (ApiConfig(url="https://api.test/v1", key="test-key"), LlmConfig(), r"llm\.models"),
     ],
 )
 def test_a_single_missing_setting_is_named(api: ApiConfig, llm: LlmConfig, missing: str) -> None:
@@ -70,57 +75,62 @@ def test_a_single_missing_setting_is_named(api: ApiConfig, llm: LlmConfig, missi
         check_config(build_config(api=api, llm=llm), voice=False)
 
 
-def test_a_typed_session_does_not_need_a_speech_to_text_model() -> None:
-    check_config(build_config(stt=SttConfig(model="")), voice=False)
-
-
-def test_a_spoken_session_needs_a_speech_to_text_model() -> None:
-    with pytest.raises(ConfigError, match=r"stt\.model"):
-        check_config(build_config(stt=SttConfig(model="")), voice=True)
+def test_a_typed_session_needs_no_speech_models_or_voices() -> None:
+    check_config(build_config(stt=SttConfig(), tts=TtsConfig()), voice=False)
 
 
 @pytest.mark.parametrize(
-    ("tts", "missing"),
+    ("overrides", "missing"),
     [
-        (TtsConfig(provider="piper", piper=PiperTtsConfig(voice="")), r"tts\.piper\.voice"),
-        (
-            TtsConfig(openrouter=OpenRouterTtsConfig(model="", voice="test-voice")),
-            r"tts\.openrouter\.model",
-        ),
-        (
-            TtsConfig(openrouter=OpenRouterTtsConfig(model="test/tts", voice="")),
-            r"tts\.openrouter\.voice",
-        ),
+        pytest.param({"stt": SttConfig()}, r"stt\.models", id="stt"),
+        pytest.param({"tts": TtsConfig()}, r"tts\.voices", id="tts"),
     ],
 )
-def test_a_spoken_session_needs_the_selected_provider_setting(tts: TtsConfig, missing: str) -> None:
+def test_a_spoken_session_needs_speech_models_and_voices(
+    overrides: dict[str, object], missing: str
+) -> None:
     with pytest.raises(ConfigError, match=missing):
-        check_config(build_config(tts=tts), voice=True)
+        check_config(build_config(**overrides), voice=True)
 
 
 @pytest.mark.parametrize(
-    "tts",
+    "voice",
     [
-        TtsConfig(
-            provider="piper",
-            piper=PiperTtsConfig(voice="test-voice"),
-            openrouter=OpenRouterTtsConfig(model="", voice=""),
-        ),
-        TtsConfig(
-            openrouter=OpenRouterTtsConfig(model="test/tts", voice="test-voice"),
-            piper=PiperTtsConfig(voice=""),
+        pytest.param({"provider": "openrouter", "model": "", "voice": "george"}, id="no-model"),
+        pytest.param({"provider": "openrouter", "model": "test/tts"}, id="no-voice"),
+        pytest.param({"provider": "piper"}, id="no-piper-voice"),
+        pytest.param({"provider": "espeak", "voice": "en"}, id="unknown-provider"),
+    ],
+)
+def test_an_incomplete_voice_is_rejected(voice: dict[str, str]) -> None:
+    write_settings({"tts": {"voices": [voice]}})
+
+    with pytest.raises(ConfigError, match=r"tts\.voices"):
+        open_config_store()
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"llm": {"model": "gpt-x"}}, r"llm\.model is now an entry of llm\.models"),
+        ({"stt": {"model": "voxtral"}}, r"stt\.model is now an entry of stt\.models"),
+        ({"tts": {"provider": "piper"}}, r"tts\.provider is now an entry of tts\.voices"),
+        ({"tts": {"model": "test/tts"}}, r"tts\.model is now an entry of tts\.voices"),
+        ({"tts": {"voice": "george"}}, r"tts\.voice is now an entry of tts\.voices"),
+        ({"tts": {"openrouter": {}}}, r"tts\.openrouter is now an entry of tts\.voices"),
+        ({"tts": {"piper": {}}}, r"tts\.piper is now an entry of tts\.voices"),
+        (
+            {"tts": {"emotion_tags": []}},
+            r"tts\.emotion_tags is now emotion_tags of an openrouter entry of tts\.voices",
         ),
     ],
 )
-def test_a_spoken_session_ignores_the_unselected_provider_setting(tts: TtsConfig) -> None:
-    check_config(build_config(tts=tts), voice=True)
+def test_an_old_model_setting_is_rejected_with_its_new_place(
+    settings: dict[str, object], message: str
+) -> None:
+    write_settings(settings)
 
-
-@pytest.mark.parametrize("key", ["model", "voice"])
-def test_flat_text_to_speech_settings_are_rejected(key: str) -> None:
-    write_settings({"tts": {key: "test/tts"}})
-
-    with pytest.raises(ConfigError, match=rf"tts\.{key} is now tts\.openrouter\.{key}"):
+    with pytest.raises(ConfigError, match=message):
         open_config_store()
 
 
@@ -137,11 +147,28 @@ def test_flat_text_to_speech_settings_are_rejected(key: str) -> None:
 def test_emotion_tags_accept_a_list_or_a_comma_separated_string(
     raw: list[str] | str, tags: tuple[str, ...]
 ) -> None:
-    write_settings({"tts": {"emotion_tags": raw}})
+    voice = {"provider": "openrouter", "model": "test/tts", "voice": "george", "emotion_tags": raw}
+    write_settings({"tts": {"voices": [voice]}})
 
     config = open_config_store().current
 
     assert config.tts.emotion_tags == tags
+
+
+@pytest.mark.parametrize(
+    ("voices", "tags"),
+    [
+        pytest.param((), (), id="no-voice"),
+        pytest.param((PIPER_VOICE, TAGGED_VOICE), (), id="piper-first"),
+        pytest.param((TAGGED_VOICE, PIPER_VOICE), ("[laughs]",), id="openrouter-first"),
+    ],
+)
+def test_the_emotion_tags_are_those_of_the_first_voice(
+    voices: tuple[VoiceConfig, ...], tags: tuple[str, ...]
+) -> None:
+    config = TtsConfig(voices=voices)
+
+    assert config.emotion_tags == tags
 
 
 def test_processor_values_keep_the_number_type_the_board_expects() -> None:
@@ -162,7 +189,7 @@ def test_a_missing_settings_file_leaves_the_defaults() -> None:
 def test_the_settings_file_overrides_the_defaults() -> None:
     write_settings(
         {
-            "llm": {"model": "gpt-x"},
+            "llm": {"models": [{"model": "gpt-x", "providers": ["mistral"]}]},
             "conversation": {"tick_interval": 45},
             "storage": {"root": "/tmp/ricky-data"},
             "audio": {"input_device": "usb"},
@@ -172,7 +199,7 @@ def test_the_settings_file_overrides_the_defaults() -> None:
 
     config = open_config_store().current
 
-    assert config.llm.model == "gpt-x"
+    assert config.llm.models == (LlmModelConfig(model="gpt-x", providers=("mistral",)),)
     assert config.conversation.tick_interval == 45.0
     assert config.storage.root == Path("/tmp/ricky-data")
     assert config.audio.input_device == "usb"
@@ -207,11 +234,11 @@ def test_the_config_home_falls_back_to_the_user_home(
     monkeypatch.setenv("HOME", str(tmp_path))
     root = tmp_path / ".config" / "ricky"
     root.mkdir(parents=True)
-    (root / "settings.json").write_text(json.dumps({"llm": {"model": "gpt-x"}}), encoding="utf-8")
+    (root / "settings.json").write_text(json.dumps({"log_level": "debug"}), encoding="utf-8")
 
     config = open_config_store().current
 
-    assert config.llm.model == "gpt-x"
+    assert config.log_level == "debug"
 
 
 def test_the_api_environment_variables_beat_the_settings_file(
@@ -229,11 +256,11 @@ def test_the_api_environment_variables_beat_the_settings_file(
 def test_settings_other_than_the_api_have_no_environment_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RICKY_LLM_MODEL", "claude-y")
+    monkeypatch.setenv("RICKY_LOG_LEVEL", "debug")
 
     config = open_config_store().current
 
-    assert config.llm.model == ""
+    assert config.log_level == "info"
 
 
 def test_an_unreadable_settings_file_is_rejected() -> None:
@@ -514,7 +541,7 @@ def test_an_invalid_edit_leaves_the_whole_batch_unapplied() -> None:
     config_store = open_config_store()
 
     with pytest.raises(ConfigError, match=r"invalid edit: conversation\.tick_interval"):
-        config_store.apply({"llm.model": "gpt-x", "conversation.tick_interval": "soon"})
+        config_store.apply({"log_level": "debug", "conversation.tick_interval": "soon"})
 
     assert config_store.current == open_config_store().current
     assert not settings_path().exists()
@@ -643,10 +670,10 @@ def test_an_edit_persists_the_settings_file_plus_the_edit() -> None:
     write_settings({"llm": {"max_iterations": 3}})
     config_store = open_config_store()
 
-    config_store.apply({"llm.model": "gpt-x"})
+    config_store.apply({"llm.reasoning_effort": "high"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
-    assert settings == {"llm": {"max_iterations": 3, "model": "gpt-x"}}
+    assert settings == {"llm": {"max_iterations": 3, "reasoning_effort": "high"}}
 
 
 def test_an_edit_is_persisted_as_its_validated_value() -> None:
@@ -668,10 +695,10 @@ def test_an_edit_does_not_persist_environment_or_command_line_values(
     monkeypatch.setenv("RICKY_API_KEY", "env-key")
     config_store = open_config_store(overrides={"log_level": "debug"})
 
-    config_store.apply({"llm.model": "gpt-x"})
+    config_store.apply({"llm.reasoning_effort": "high"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
-    assert settings == {"llm": {"model": "gpt-x"}}
+    assert settings == {"llm": {"reasoning_effort": "high"}}
 
 
 def test_an_autodetected_timezone_is_not_persisted(
@@ -680,10 +707,10 @@ def test_an_autodetected_timezone_is_not_persisted(
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     config_store = open_config_store()
 
-    config_store.apply({"llm.model": "gpt-x"})
+    config_store.apply({"llm.reasoning_effort": "high"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
-    assert settings == {"llm": {"model": "gpt-x"}}
+    assert settings == {"llm": {"reasoning_effort": "high"}}
 
 
 def test_an_explicit_timezone_is_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -691,10 +718,10 @@ def test_an_explicit_timezone_is_persisted(monkeypatch: pytest.MonkeyPatch) -> N
     write_settings({"timezone": "Europe/Warsaw"})
     config_store = open_config_store()
 
-    config_store.apply({"llm.model": "gpt-x"})
+    config_store.apply({"llm.reasoning_effort": "high"})
 
     settings = json.loads(settings_path().read_text(encoding="utf-8"))
-    assert settings == {"timezone": "Europe/Warsaw", "llm": {"model": "gpt-x"}}
+    assert settings == {"timezone": "Europe/Warsaw", "llm": {"reasoning_effort": "high"}}
 
 
 def test_an_edit_to_an_unwritable_path_raises_and_is_not_applied() -> None:
@@ -705,7 +732,7 @@ def test_an_edit_to_an_unwritable_path_raises_and_is_not_applied() -> None:
     before = config_store.current
 
     with pytest.raises(ConfigError, match="could not write"):
-        config_store.apply({"llm.model": "gpt-x"})
+        config_store.apply({"llm.reasoning_effort": "high"})
 
     assert config_store.current == before
 
@@ -745,11 +772,9 @@ def test_the_options_a_session_needs_are_marked_required() -> None:
     assert paths == [
         "api.url",
         "api.key",
-        "llm.model",
-        "stt.model",
-        "tts.piper.voice",
-        "tts.openrouter.model",
-        "tts.openrouter.voice",
+        "llm.models",
+        "stt.models",
+        "tts.voices",
     ]
 
 
@@ -759,17 +784,11 @@ def test_the_options_the_model_may_read_are_marked_visible() -> None:
     assert paths == [
         "timezone",
         "language",
-        "llm.model",
+        "llm.models",
         "llm.max_iterations",
         "llm.reasoning_effort",
-        "stt.model",
-        "tts.provider",
-        "tts.piper.voice",
-        "tts.piper.threads",
-        "tts.openrouter.model",
-        "tts.openrouter.voice",
-        "tts.openrouter.response_format",
-        "tts.openrouter.send_language",
+        "stt.models",
+        "tts.voices",
         "tts.volume_boost",
         "tts.speed",
         "tts.chunking",
@@ -817,18 +836,18 @@ def test_the_options_the_model_may_change_are_marked_editable() -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "provider", "editable"),
+    ("path", "voices", "editable"),
     [
-        pytest.param("language", "openrouter", True, id="language-with-openrouter"),
-        pytest.param("language", "piper", False, id="language-with-piper"),
-        pytest.param("tts.speed", "piper", True, id="unlocked-with-piper"),
-        pytest.param("llm.model", "openrouter", False, id="visible-only"),
+        pytest.param("language", (OPENROUTER_VOICE,), True, id="language-with-openrouter"),
+        pytest.param("language", (OPENROUTER_VOICE, PIPER_VOICE), False, id="language-with-piper"),
+        pytest.param("tts.speed", (PIPER_VOICE,), True, id="unlocked-with-piper"),
+        pytest.param("llm.models", (OPENROUTER_VOICE,), False, id="visible-only"),
     ],
 )
 def test_an_option_is_editable_only_while_its_lock_does_not_hold(
-    path: str, provider: Literal["piper", "openrouter"], editable: bool
+    path: str, voices: tuple[VoiceConfig, ...], editable: bool
 ) -> None:
-    config = build_config(tts=TtsConfig(provider=provider))
+    config = build_config(tts=TtsConfig(voices=voices))
     by_path = {option.path: option for option in config_options()}
 
     result = by_path[path].is_editable(config)
@@ -845,7 +864,7 @@ def test_an_environment_variable_is_named_on_the_option() -> None:
 
     assert by_path["api.url"].env_variable == "RICKY_API_URL"
     assert by_path["api.key"].env_variable == "RICKY_API_KEY"
-    assert by_path["llm.model"].env_variable is None
+    assert by_path["llm.models"].env_variable is None
 
 
 def test_a_marked_section_is_rejected() -> None:
@@ -859,11 +878,11 @@ def test_a_marked_section_is_rejected() -> None:
         tuple(walk(Marked))
 
 
-def test_a_required_setting_must_be_a_string() -> None:
+def test_a_required_setting_must_be_a_string_or_a_tuple() -> None:
     class Marked(BaseModel):
         count: Annotated[int, Required()] = 0
 
-    with pytest.raises(TypeError, match="only str settings can be required"):
+    with pytest.raises(TypeError, match="only str and tuple settings can be required"):
         tuple(walk(Marked))
 
 
@@ -921,13 +940,13 @@ def test_format_settings_labels_an_option_with_its_type(name: str, label: str) -
 
 
 def test_format_settings_shows_the_current_value_only_of_an_overridden_setting() -> None:
-    write_settings({"llm": {"model": "test-model"}, "audio": {"input_device": "usb"}})
+    write_settings({"dashboard": {"robot_name": "Robo"}, "audio": {"input_device": "usb"}})
 
     out = format_settings(open_config_store().current)
 
     assert [row for row in normalized_rows(out) if "current:" in row] == [
-        "model str current: 'test-model'",
         "input_device str current: 'usb'",
+        "robot_name str default: 'Ricky' current: 'Robo'",
     ]
 
 
@@ -949,11 +968,11 @@ def test_a_setting_at_its_default_is_left_out_of_a_config_dump() -> None:
 
 
 def test_a_config_dump_leaves_out_nested_sections_at_their_defaults() -> None:
-    config = Config(tts=TtsConfig(provider="piper"))
+    config = Config(tts=TtsConfig(speed=1.5))
 
     settings = config_dump(config)
 
-    assert settings == {"tts": {"provider": "piper"}}
+    assert settings == {"tts": {"speed": 1.5}}
 
 
 def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
@@ -967,9 +986,9 @@ def test_a_detected_setting_is_kept_when_the_value_is_not_the_default(
 
     assert settings == {
         "api": {"url": "https://api.test/v1", "key": "test-key"},
-        "llm": {"model": "test/model"},
-        "stt": {"model": "test/stt"},
-        "tts": {"openrouter": {"model": "test/tts", "voice": "test-voice"}},
+        "llm": {"models": [{"model": "test/model", "providers": []}]},
+        "stt": {"models": [{"model": "test/stt"}]},
+        "tts": {"voices": [OPENROUTER_VOICE.model_dump(mode="json")]},
         "timezone": "Europe/Warsaw",
         "storage": {"root": str(tmp_path / "custom")},
     }
@@ -990,7 +1009,7 @@ def test_a_detected_setting_listed_in_the_settings_file_is_kept_when_it_matches_
     [
         ({}, frozenset()),
         ({"timezone": "Asia/Tokyo"}, frozenset({"timezone"})),
-        ({"llm": {"model": "gpt-x"}}, frozenset()),
+        ({"log_level": "debug"}, frozenset()),
         ({"storage": {"root": "/custom"}}, frozenset({"storage.root"})),
         ({"persona": {"path": "/p.md"}}, frozenset({"persona.path"})),
         ({"storage": "not-a-section"}, frozenset()),
