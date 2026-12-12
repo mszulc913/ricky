@@ -1,52 +1,12 @@
 import getpass
-import os
 import shlex
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from ricky.remote import RemoteError, ShellHost, _rsync_options
-
-SSH = [
-    "ssh",
-    "-o", "ControlMaster=auto",
-    "-o", "ControlPath=~/.ssh/ricky-%C",
-    "-o", "ControlPersist=60",
-]  # fmt: skip
-SSH_TRANSPORT = "ssh -o ControlMaster=auto -o 'ControlPath=~/.ssh/ricky-%C' -o ControlPersist=60"
-RECORDING_COMMAND = """#!/bin/sh
-{ basename "$0"; for arg in "$@"; do printf '%s\\n' "$arg"; done; printf -- '---\\n'; } >> "$CALLS"
-if [ -n "$STDIN_COPY" ]; then cat > "$STDIN_COPY"; fi
-printf '%s' "$OUTPUT"
-"""
-
-
-@dataclass
-class RecordedCommands:
-    calls: Path
-    stdin: Path
-
-    def argvs(self) -> list[list[str]]:
-        text = self.calls.read_text(encoding="utf-8")
-        return [call.splitlines() for call in text.split("---\n") if call]
-
-
-# The real ssh and rsync reach a robot; these stand-ins record how they were called.
-@pytest.fixture
-def recorded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RecordedCommands:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for name in ("ssh", "rsync"):
-        command = bin_dir / name
-        command.write_text(RECORDING_COMMAND, encoding="utf-8")
-        command.chmod(0o755)
-    recorded = RecordedCommands(calls=tmp_path / "calls", stdin=tmp_path / "stdin")
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("CALLS", str(recorded.calls))
-    monkeypatch.setenv("OUTPUT", "")
-    return recorded
+from tests.helpers import SSH, SSH_TRANSPORT, RecordedCommands
 
 
 def test_shell_host_rejects_a_target_that_looks_like_an_option() -> None:
@@ -115,9 +75,9 @@ def test_a_remote_command_runs_as_the_user_with_its_environment(
 def test_an_interactive_remote_command_gets_a_terminal(recorded: RecordedCommands) -> None:
     host = ShellHost("pollen@robot")
 
-    host.run_interactive(["ricky", "wake-record-here", "clips"])
+    host.run_interactive(["ricky", "wake-record", "--local", "clips"])
 
-    assert recorded.argvs() == [[*SSH, "-t", "pollen@robot", "ricky wake-record-here clips"]]
+    assert recorded.argvs() == [[*SSH, "-t", "pollen@robot", "ricky wake-record --local clips"]]
 
 
 def test_a_remote_write_streams_the_content_as_root(

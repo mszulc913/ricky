@@ -1,7 +1,8 @@
 import asyncio
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 
 import numpy as np
 from reachy_mini import ReachyMini
@@ -182,6 +183,19 @@ class ReachyAudioDevice(AudioDevice):
                     return
                 head_yaw = float(np.arctan2(head_pose[1, 0], head_pose[0, 0]))
                 self._doa = Doa(angle=angle, head_yaw=head_yaw, measured_at=now)
+
+
+@asynccontextmanager
+async def open_reachy_audio(
+    processor: Mapping[str, tuple[int | float, ...]],
+) -> AsyncIterator[AudioDevice]:
+    with ReachyMini(media_backend="local") as mini:
+        audio = ReachyAudioDevice(mini, processor)
+        try:
+            await audio.acquire()
+            yield audio
+        finally:
+            audio.close()
 
 
 def _tune_processor(mini: ReachyMini, processor: Mapping[str, tuple[int | float, ...]]) -> None:

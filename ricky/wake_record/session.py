@@ -3,8 +3,8 @@ import io
 import itertools
 import math
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from collections.abc import Callable, Collection, Sequence
+from contextlib import AbstractAsyncContextManager, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,13 +12,11 @@ from typing import Literal
 
 import numpy as np
 import soundfile
-from reachy_mini import ReachyMini
 
 from ricky.config.sections import SttConfig
 from ricky.config_types import ConfigView
 from ricky.durable import write_atomic
 from ricky.robot import PCM, SAMPLE_RATE, AudioDevice, AudioFrame
-from ricky.robot.reachy import ReachyAudioDevice
 from ricky.voice.segmenter import HeardFrame, Segmenter, Utterance
 from ricky.voice.vad import VAD
 from ricky.wake_record.console import (
@@ -74,19 +72,6 @@ async def record_wake_clips(
         console.restore()
     for label, count in sorted(tally.items()):
         console.say(f"{label}: {count}")
-
-
-@asynccontextmanager
-async def open_robot_microphone(
-    processor: Mapping[str, tuple[int | float, ...]],
-) -> AsyncIterator[AudioDevice]:
-    with ReachyMini(media_backend="local") as mini:
-        audio = ReachyAudioDevice(mini, processor)
-        try:
-            await audio.acquire()
-            yield audio
-        finally:
-            audio.close()
 
 
 class UtteranceRecorder:

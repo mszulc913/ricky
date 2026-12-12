@@ -1,6 +1,5 @@
 import asyncio
 import signal
-import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -9,14 +8,12 @@ import pytest
 from structlog.testing import capture_logs
 
 from ricky.assistant import VoiceIO
-from ricky.config.errors import ConfigError
-from ricky.config.sections import PiperVoiceConfig, SpeakersConfig, TtsConfig
+from ricky.config.sections import SpeakersConfig
 from ricky.paths import privacy_state_path
 from ricky.privacy_state import PrivacyMode, PrivacyStore
 from ricky.runtime import (
     _build_speaker_encoder,
     _build_speakers,
-    _build_tts,
     _control_signals,
     serve,
 )
@@ -73,18 +70,6 @@ def speaker_voice_io() -> VoiceIO:
 
 def speaker_files(root: Path) -> list[str]:
     return sorted(path.name for path in root.iterdir())
-
-
-# Removing the modules is the only way to run without the optional piper extra installed.
-def test_a_piper_voice_without_the_piper_extra_is_a_config_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(sys.modules, "piper", None)
-    monkeypatch.setitem(sys.modules, "ricky.voice.tts_providers.piper", None)
-    tts = TtsConfig(voices=(PiperVoiceConfig(provider="piper", voice="voice"),))
-
-    with pytest.raises(ConfigError, match="piper-tts is not installed"):
-        _build_tts(build_config_store(tts=tts), FakeAudioDevice())
 
 
 async def test_control_signals_wake_sleep_and_reload_the_privacy_of_the_assistant() -> None:

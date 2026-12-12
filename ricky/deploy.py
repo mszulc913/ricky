@@ -24,7 +24,14 @@ from ricky.config.sections import (
 from ricky.dashboard.network import dashboard_urls
 from ricky.logging import get_logger
 from ricky.remote import ROOT_USER, Host, RemoteError
-from ricky.service import DASHBOARD_SERVICE, RICKY_SERVICE, RICKY_VENV
+from ricky.service import (
+    DASHBOARD_SERVICE,
+    RICKY_BINARY,
+    RICKY_SERVICE,
+    RICKY_UNIT_FILE,
+    RICKY_VENV,
+    SYSTEMD_UNITS_DIR,
+)
 
 logger = get_logger()
 
@@ -34,13 +41,10 @@ _SYNCED_SOURCES = ("pyproject.toml", "uv.lock", ".python-version", "ricky")
 _SERVICE_USER = "pollen"
 _HOME = Path("/home") / _SERVICE_USER
 _UV = Path("/opt/uv/uv")
-_RICKY = RICKY_VENV / "bin" / "ricky"
 _SETTINGS_DIR = _HOME / ".config" / "ricky"
 _DATA_DIR = _HOME / ".local" / "share" / "ricky"
 _INSTALL_ROOT = Path("/opt/ricky")
-_SYSTEMD_UNITS_DIR = Path("/etc/systemd/system")
-_RICKY_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{RICKY_SERVICE}.service"
-_DASHBOARD_UNIT_FILE = _SYSTEMD_UNITS_DIR / f"{DASHBOARD_SERVICE}.service"
+_DASHBOARD_UNIT_FILE = SYSTEMD_UNITS_DIR / f"{DASHBOARD_SERVICE}.service"
 _FIXED_FILES = {
     "persona.path": _SETTINGS_DIR / "RICKY.md",
     "backup.rclone_config": _SETTINGS_DIR / "rclone.conf",
@@ -106,8 +110,8 @@ def deploy(
         _back_up_robot(host)
 
     logger.info("deploying ricky", host=host.name)
-    logger.info("installing ricky service", unit=str(_RICKY_UNIT_FILE))
-    host.write(_RICKY_UNIT_FILE, _render_ricky_unit(), mode=0o644, owner=ROOT_USER)
+    logger.info("installing ricky service", unit=str(RICKY_UNIT_FILE))
+    host.write(RICKY_UNIT_FILE, _render_ricky_unit(), mode=0o644, owner=ROOT_USER)
     services = [RICKY_SERVICE]
     if dashboard_enabled:
         _install_dashboard(host)
@@ -266,8 +270,8 @@ def _back_up_robot(host: Host) -> None:
                 "sh",
                 "-c",
                 (
-                    f"if [ -x {_RICKY} ] && {_RICKY} backup --help >/dev/null 2>&1; "
-                    f"then {_RICKY} backup || [ $? -eq {PARTIAL_BACKUP_EXIT_CODE} ]; fi"
+                    f"if [ -x {RICKY_BINARY} ] && {RICKY_BINARY} backup --help >/dev/null 2>&1; "
+                    f"then {RICKY_BINARY} backup || [ $? -eq {PARTIAL_BACKUP_EXIT_CODE} ]; fi"
                 ),
             ],
             user=_SERVICE_USER,

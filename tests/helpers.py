@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -287,3 +288,28 @@ def build_false_wake(started_at: datetime = RECORDING_STARTED_AT) -> FalseWake:
         started_at=started_at, duration=0.064, transcript="hey tricky", trace_id="c" * 32
     )
     return FalseWake.of(heard, score=0.61)
+
+
+SSH = [
+    "ssh",
+    "-o", "ControlMaster=auto",
+    "-o", "ControlPath=~/.ssh/ricky-%C",
+    "-o", "ControlPersist=60",
+]  # fmt: skip
+SSH_TRANSPORT = "ssh -o ControlMaster=auto -o 'ControlPath=~/.ssh/ricky-%C' -o ControlPersist=60"
+RECORDING_COMMAND = """#!/bin/sh
+{ basename "$0"; for arg in "$@"; do printf '%s\\n' "$arg"; done; printf -- '---\\n'; } >> "$CALLS"
+if [ -n "$STDIN_COPY" ]; then cat > "$STDIN_COPY"; fi
+if [ -n "$FAILING" ]; then case "$*" in *"$FAILING"*) exit "$FAILING_CODE";; esac; fi
+printf '%s' "$OUTPUT"
+"""
+
+
+@dataclass
+class RecordedCommands:
+    calls: Path
+    stdin: Path
+
+    def argvs(self) -> list[list[str]]:
+        text = self.calls.read_text(encoding="utf-8")
+        return [call.splitlines() for call in text.split("---\n") if call]
