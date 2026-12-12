@@ -434,6 +434,7 @@ class Interactions:
     wakes: int = 0
     keep_alives: int = 0
     interrupts: int = 0
+    unheard: int = 0
 
 
 class FakeConversation(Conversation):
@@ -451,6 +452,7 @@ class FakeConversation(Conversation):
         self.keep_alives: list[SpanContext] = []
         self.interrupts: list[SpanContext] = []
         self.wakes = 0
+        self.unheard = 0
 
     @property
     def interactions(self) -> Interactions:
@@ -459,6 +461,7 @@ class FakeConversation(Conversation):
             self.wakes,
             len(self.keep_alives),
             len(self.interrupts),
+            self.unheard,
         )
 
     @property
@@ -468,6 +471,10 @@ class FakeConversation(Conversation):
     def submit(self, text: str, *, voiceprint: Voiceprint | None = None) -> None:
         self.submissions.append((text, trace.get_current_span().get_span_context()))
         self.voiceprints.append(voiceprint)
+        self.current = ConversationState.LISTENING
+
+    def submit_unheard(self) -> None:
+        self.unheard += 1
         self.current = ConversationState.LISTENING
 
     def interrupt(self) -> None:

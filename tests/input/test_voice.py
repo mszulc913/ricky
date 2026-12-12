@@ -246,7 +246,7 @@ async def test_a_failed_transcription_in_a_session_logs_an_error_and_is_reported
     with capture_logs() as logs:
         await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.conversation.interactions == Interactions(keep_alives=2)
+    assert harness.conversation.interactions == Interactions(keep_alives=2, unheard=1)
     assert logged_errors(logs) == ["transcription failed"]
     assert harness.failures.reported == [TranscriptionFailed()]
 
@@ -582,7 +582,7 @@ async def test_a_heard_wake_word_with_a_failed_transcription_wakes_and_is_report
     with capture_logs() as logs:
         await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
 
-    assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2)
+    assert harness.conversation.interactions == Interactions(wakes=1, keep_alives=2, unheard=1)
     assert logged_errors(logs) == ["transcription failed"]
     assert harness.failures.reported == [TranscriptionFailed()]
 
