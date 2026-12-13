@@ -40,7 +40,7 @@ from ricky.llm.types import (
     TextDelta,
     TurnEvent,
 )
-from ricky.prompts import UNHEARD_SPEECH, silence_limit, silence_tick, wait_over
+from ricky.prompts import NOISE_INTERRUPTION, UNHEARD_SPEECH, silence_limit, silence_tick, wait_over
 from ricky.robot import Activity
 from ricky.speakers import Speakers
 from tests.fakes import FakeCompletion, FakeFailures, FakeMotionDevice
@@ -1355,6 +1355,35 @@ async def test_unheard_speech_restarts_the_silence() -> None:
     assert harness.agent.texts == [notice(UNHEARD_SPEECH)]
 
     await harness.conversation.aclose()
+
+
+async def test_a_reminder_cut_off_by_noise_is_resumed_with_the_reminder_in_the_history() -> None:
+    harness = build(blockers=[asyncio.Event()])
+    harness.conversation.notify(WAKE_UP)
+    await until(lambda: harness.renderer.calls == ["start"])
+    harness.conversation.interrupt()
+
+    async with harness.conversation:
+        harness.conversation.resume_after_noise()
+        await until(lambda: harness.renderer.calls == ["start", "cancelled", "start", "done"])
+        await harness.conversation.wait_until_responded()
+        state = harness.conversation.state
+        messages = harness.context.messages()
+
+    assert state is ConversationState.LISTENING
+    assert harness.agent.texts == [notice(WAKE_UP), notice(NOISE_INTERRUPTION)]
+    assert messages == (user_message(notice(WAKE_UP)), user_message(notice(NOISE_INTERRUPTION)))
+
+
+async def test_noise_after_ricky_fell_asleep_does_not_wake_it() -> None:
+    harness = build()
+
+    harness.conversation.resume_after_noise()
+    await asyncio.sleep(TIMEOUT)
+
+    assert harness.conversation.state is ConversationState.IDLE
+    assert not harness.motion.awake
+    assert harness.agent.texts == []
 
 
 async def test_a_notification_during_a_turn_does_not_interrupt_it_and_gets_its_own_turn() -> None:

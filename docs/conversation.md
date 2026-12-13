@@ -24,7 +24,7 @@ A due reminder wakes ricky, and ricky speaks first. ricky learns about finished 
 
 ## Interrupting
 
-To interrupt ricky, speak while it answers. ricky stops after `stt.barge_in_seconds` of your speech and answers you. ricky remembers only the part of its answer that you heard.
+To interrupt ricky, speak while it answers. ricky stops after `stt.barge_in_seconds` of your speech and answers you. If speech recognition finds no words, for example after a cough, ricky continues its answer. ricky remembers only the part of its answer that you heard.
 
 ## Ending
 

@@ -371,6 +371,39 @@ async def test_sustained_speech_interrupts_a_response() -> None:
     assert harness.stt.transcribed == [BARGE_IN_FRAMES + 1 + SILENCE_FRAMES]
 
 
+async def test_an_empty_transcript_after_a_barge_in_resumes_the_response() -> None:
+    harness = build(
+        frames=[speech_frame()] * 4, transcripts=[""], state=ConversationState.RESPONDING
+    )
+
+    await run_until(harness.voice, lambda: len(harness.stt.transcribed) == 1)
+
+    assert harness.conversation.interactions == Interactions(
+        keep_alives=1, interrupts=1, noise_resumes=1
+    )
+
+
+async def test_speech_heard_while_asleep_does_not_count_towards_a_barge_in() -> None:
+    asleep = BARGE_IN_FRAMES - 1
+    awake = BARGE_IN_FRAMES - 1
+    audio = GatedAudio([speech_frame()] * (asleep + awake), pause_after=asleep)
+    harness = build(audio=audio, wake_detector=FakeWakeDetector())
+    task = asyncio.create_task(harness.voice.run())
+    try:
+        await until(audio.paused.is_set)
+
+        harness.conversation.current = ConversationState.RESPONDING
+        audio.resume()
+        await until(lambda: audio.served > asleep + awake + SILENCE_FRAMES)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    assert harness.conversation.interactions == Interactions()
+    assert harness.stt.transcribed == []
+
+
 async def test_a_barge_in_recording_starts_at_the_first_spoken_frame() -> None:
     speech = [speech_frame()] * (BARGE_IN_FRAMES + 2)
     harness = build(

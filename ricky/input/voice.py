@@ -67,9 +67,11 @@ class VoiceInput:
                 is_listening_for_wake = (
                     self._recording is None and self._conversation.state is ConversationState.IDLE
                 )
-                if is_listening_for_wake and not self._was_listening_for_wake:
-                    self._wake_detector.reset()
-                    self._segmenter.reset()
+                if is_listening_for_wake != self._was_listening_for_wake:
+                    if is_listening_for_wake:
+                        self._wake_detector.reset()
+                    if self._recording is None:
+                        self._segmenter.reset()
                 self._was_listening_for_wake = is_listening_for_wake
 
                 utterance = self._segmenter.hear(frame, is_speech)
@@ -146,6 +148,8 @@ class VoiceInput:
                     self._conversation.submit_unheard()
                     return
                 if not transcript:
+                    if recording.barge_in:
+                        self._conversation.resume_after_noise()
                     return
                 remainder = (
                     self._wake_phrases.remainder(transcript) if recording.after_wake else None
@@ -183,7 +187,7 @@ class VoiceInput:
             return
 
         logger.debug("recording started")
-        self._recording = _Recording()
+        self._recording = _Recording(barge_in=barge_in)
         with self._recording.use_span():
             if barge_in:
                 logger.info("barge-in", speech_duration=self._segmenter.speech_duration)
@@ -191,9 +195,10 @@ class VoiceInput:
 
 
 class _Recording:
-    def __init__(self, *, after_wake: bool = False) -> None:
+    def __init__(self, *, after_wake: bool = False, barge_in: bool = False) -> None:
         self._span = tracer.start_span(UTTERANCE, kind=SpanKind.PRODUCER)
         self.after_wake = after_wake
+        self.barge_in = barge_in
         self.awaiting_sentence = after_wake
         self._voiceprint: asyncio.Task[Voiceprint | None] | None = None
 
