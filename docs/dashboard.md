@@ -1,6 +1,6 @@
 # Dashboard
 
-On the dashboard, you can see the wait to first sound, conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
+On the dashboard, you can see the wait to first sound, live conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, what the microphones hear right now, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
 
 ## Opening it
 
@@ -20,10 +20,10 @@ With the default wake engine, you can also play false wakes. A false wake is aud
 
 The Voices tab shows how well ricky [recognizes speakers](speakers.md), and lets you fix its mistakes.
 
-Only your checks measure the share of wrong names. People mostly speak up when a name is wrong, so their corrections do not show how often ricky is right. **to check** picks 10 random named messages.
+Only your checks measure the share of wrong names. People mostly speak up when a name is wrong, so their corrections do not show how often ricky is right. **To check** picks 10 random named messages.
 
 A name that you give on this tab is trusted: the voiceprints go into that person's profile at once. ricky uses each change from its next message.
 
-Click a person or an unknown voice to list its voices under the row, and click a name to move one voice to that person. **nobody** puts a voice back among the unknown voices. For a person, each voice shows its fit: its similarity to the rest of the profile. A low fit is probably someone else.
+A voiceprint is one sample in the profile of a person. An unknown voice is a group of similar messages that no person has yet. Click a person to list its voiceprints under the row, or click an unknown voice to list its messages. Click a name to move one of them to that person. **Nobody** puts a voiceprint back among the unknown voices. Each voiceprint shows its fit: its similarity to the rest of the profile. A low fit is probably someone else.
 
 Your browser computes the map, which can take some seconds on a phone.

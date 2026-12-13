@@ -138,6 +138,10 @@ class SpanStore:
         connection.execute(_SCHEMA)
         connection.execute(_LINKS_SCHEMA)
         connection.execute("CREATE INDEX IF NOT EXISTS spans_name_start ON spans (name, start_ns)")
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS spans_failed_start ON spans (start_ns) "
+            "WHERE status = 'error'"
+        )
         connection.commit()
         self._connection = connection
         return connection
@@ -166,20 +170,31 @@ class SpanReader:
             is not None
         )
 
-    def since(self, start_ns: int) -> list[Span]:
-        return self._spans(f"{_SELECT} WHERE start_ns >= ? ORDER BY start_ns", (start_ns,))
-
-    def latest(self, name: str) -> Span | None:
-        spans = self._spans(f"{_SELECT} WHERE name = ? ORDER BY start_ns DESC LIMIT 1", (name,))
-        return spans[0] if spans else None
-
-    def in_traces(self, trace_ids: Sequence[str]) -> list[Span]:
-        if not trace_ids:
-            return []
-        placeholders = ",".join("?" for _ in trace_ids)
+    def since(self, start_ns: int, kinds: Sequence[str] = ()) -> list[Span]:
+        named, names = _kind_filter(kinds)
         return self._spans(
-            f"{_SELECT} WHERE trace_id IN ({placeholders}) ORDER BY start_ns", tuple(trace_ids)
+            f"{_SELECT} WHERE start_ns >= ? AND {named} ORDER BY start_ns", (start_ns, *names)
         )
+
+    def latest(self, name: str, limit: int) -> list[Span]:
+        return self._spans(
+            f"{_SELECT} WHERE name = ? ORDER BY start_ns DESC LIMIT ?", (name, limit)
+        )
+
+    def failed_since(self, start_ns: int) -> list[Span]:
+        return self._spans(
+            f"{_SELECT} WHERE status = 'error' AND start_ns >= ? ORDER BY start_ns", (start_ns,)
+        )
+
+    def in_traces(self, trace_ids: Sequence[str], kinds: Sequence[str] = ()) -> list[Span]:
+        named, names = _kind_filter(kinds)
+        spans: list[Span] = []
+        for batch in _batches(trace_ids):
+            placeholders = ",".join("?" for _ in batch)
+            spans += self._spans(
+                f"{_SELECT} WHERE trace_id IN ({placeholders}) AND {named}", (*batch, *names)
+            )
+        return sorted(spans, key=lambda span: span.start_ns)
 
     def _spans(self, query: str, parameters: tuple[object, ...]) -> list[Span]:
         rows = self._connection.execute(query, parameters).fetchall()
@@ -190,8 +205,7 @@ class SpanReader:
         links: dict[tuple[str, str], list[SpanLink]] = defaultdict(list)
         if not self._has_links:
             return links
-        for start in range(0, len(trace_ids), _TRACE_IDS_PER_QUERY):
-            batch = trace_ids[start : start + _TRACE_IDS_PER_QUERY]
+        for batch in _batches(trace_ids):
             placeholders = ",".join("?" for _ in batch)
             rows = self._connection.execute(
                 "SELECT trace_id, span_id, linked_trace_id, linked_span_id, attributes "
@@ -220,6 +234,19 @@ def open_span_reader(path: Path) -> Iterator[SpanReader | None]:
         yield SpanReader(connection)
     finally:
         connection.close()
+
+
+def _kind_filter(kinds: Sequence[str]) -> tuple[str, tuple[str, ...]]:
+    if not kinds:
+        return "1", ()
+    placeholders = ",".join("?" for _ in kinds)
+    prefixes = " OR ".join("name GLOB ?" for _ in kinds)
+    return f"(name IN ({placeholders}) OR {prefixes})", (*kinds, *(f"{kind} *" for kind in kinds))
+
+
+def _batches(trace_ids: Sequence[str]) -> Iterator[Sequence[str]]:
+    for start in range(0, len(trace_ids), _TRACE_IDS_PER_QUERY):
+        yield trace_ids[start : start + _TRACE_IDS_PER_QUERY]
 
 
 def _row(span: Span) -> dict[str, object]:

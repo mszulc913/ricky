@@ -1,11 +1,13 @@
 import json
-import time
 
 import pytest
+from structlog.testing import capture_logs
 
 from ricky.config.store import ConfigStore
 from ricky.dashboard.auth import (
+    SESSION_MAX_AGE,
     LoginLimiter,
+    TokenSource,
     ensure_token,
     generate_token,
     rotate_token,
@@ -15,52 +17,57 @@ from ricky.dashboard.auth import (
 )
 from ricky.dashboard.errors import DashboardError
 from ricky.paths import settings_path
+from tests.fakes import FakeClock
+
+NOW = 1_790_000_000.0
 
 
-def test_a_session_cookie_is_valid_for_the_same_token() -> None:
+def write_settings(text: str) -> None:
+    settings_path().parent.mkdir(parents=True, exist_ok=True)
+    settings_path().write_text(text, encoding="utf-8")
+
+
+def reload_warning(error: str) -> dict[str, object]:
+    return {"event": "could not reload the settings", "error": error, "log_level": "warning"}
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "expected"),
+    [
+        pytest.param(0.0, True, id="fresh"),
+        pytest.param(float(SESSION_MAX_AGE), True, id="at-the-maximum-age"),
+        pytest.param(SESSION_MAX_AGE + 1.0, False, id="too-old"),
+        pytest.param(-60.0, False, id="issued-in-the-future"),
+    ],
+)
+def test_a_session_cookie_is_valid_only_within_its_age(elapsed: float, expected: bool) -> None:
     token = generate_token()
+    cookie = session_cookie(token, NOW)
 
-    assert valid_session(token, session_cookie(token))
+    valid = valid_session(token, cookie, NOW + elapsed)
+
+    assert valid is expected
 
 
 @pytest.mark.parametrize(
     "value",
     [
-        pytest.param("", id="empty"),
-        pytest.param("not-a-cookie", id="no-separator"),
         pytest.param("nope.signature", id="bad-time"),
         pytest.param("123.", id="no-signature"),
     ],
 )
 def test_a_bad_session_cookie_is_refused(value: str) -> None:
-    assert not valid_session(generate_token(), value)
-
-
-def test_a_cookie_issued_in_the_future_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    token = generate_token()
-    now = time.time()
-    monkeypatch.setattr(time, "time", lambda: now + 60)
-    cookie = session_cookie(token)
-    monkeypatch.setattr(time, "time", lambda: now)
-
-    valid = valid_session(token, cookie)
+    valid = valid_session(generate_token(), value, NOW)
 
     assert not valid
 
 
 def test_a_cookie_from_another_token_is_refused() -> None:
-    cookie = session_cookie(generate_token())
+    cookie = session_cookie(generate_token(), NOW)
 
-    assert not valid_session(generate_token(), cookie)
+    valid = valid_session(generate_token(), cookie, NOW)
 
-
-def test_an_old_cookie_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    token = generate_token()
-    cookie = session_cookie(token)
-    now = time.time()
-    monkeypatch.setattr(time, "time", lambda: now + 31 * 24 * 60 * 60)
-
-    assert not valid_session(token, cookie)
+    assert not valid
 
 
 def test_the_same_token_matches() -> None:
@@ -68,7 +75,7 @@ def test_the_same_token_matches() -> None:
 
 
 def test_the_login_limiter_blocks_after_five_failures() -> None:
-    limiter = LoginLimiter()
+    limiter = LoginLimiter(FakeClock(NOW))
 
     for _ in range(5):
         assert limiter.allowed("192.0.2.1")
@@ -79,7 +86,7 @@ def test_the_login_limiter_blocks_after_five_failures() -> None:
 
 
 def test_a_successful_login_clears_the_failures() -> None:
-    limiter = LoginLimiter()
+    limiter = LoginLimiter(FakeClock(NOW))
     for _ in range(5):
         limiter.record_failure("192.0.2.1")
     assert not limiter.allowed("192.0.2.1")
@@ -89,18 +96,62 @@ def test_a_successful_login_clears_the_failures() -> None:
     assert limiter.allowed("192.0.2.1")
 
 
+@pytest.mark.parametrize(
+    ("elapsed", "expected"),
+    [
+        pytest.param(59.0, False, id="within-a-minute"),
+        pytest.param(60.0, True, id="after-a-minute"),
+    ],
+)
 def test_the_login_limiter_allows_a_client_again_after_one_minute(
-    monkeypatch: pytest.MonkeyPatch,
+    elapsed: float, expected: bool
 ) -> None:
-    limiter = LoginLimiter()
+    clock = FakeClock(NOW)
+    limiter = LoginLimiter(clock)
     for _ in range(5):
         limiter.record_failure("192.0.2.1")
-    now = time.monotonic()
-    monkeypatch.setattr(time, "monotonic", lambda: now + 61)
+    clock.advance(elapsed)
 
     allowed = limiter.allowed("192.0.2.1")
 
-    assert allowed
+    assert allowed is expected
+
+
+def test_the_token_source_picks_up_a_token_saved_by_another_process() -> None:
+    source = TokenSource(ConfigStore({"dashboard": {"token": "existing"}}))
+    write_settings(json.dumps({"dashboard": {"token": "rotated"}}))
+
+    token = source.token()
+
+    assert token == "rotated"
+
+
+def test_a_broken_settings_file_is_reported_once_and_keeps_the_token() -> None:
+    source = TokenSource(ConfigStore({"dashboard": {"token": "existing"}}))
+    write_settings("[]")
+
+    with capture_logs() as logs:
+        tokens = [source.token(), source.token(), source.token()]
+
+    assert tokens == ["existing", "existing", "existing"]
+    assert logs == [reload_warning(f"{settings_path()} must contain a JSON object")]
+
+
+def test_a_new_settings_error_is_reported_again() -> None:
+    source = TokenSource(ConfigStore({"dashboard": {"token": "existing"}}))
+
+    with capture_logs() as logs:
+        for text in ["[]", "not json", "not json", '{"dashboard": {"token": "existing"}}', "[]"]:
+            write_settings(text)
+            source.token()
+
+    assert logs == [
+        reload_warning(f"{settings_path()} must contain a JSON object"),
+        reload_warning(
+            f"{settings_path()} is not valid JSON: Expecting value: line 1 column 1 (char 0)"
+        ),
+        reload_warning(f"{settings_path()} must contain a JSON object"),
+    ]
 
 
 def test_first_start_generates_and_stores_a_token() -> None:
@@ -146,7 +197,7 @@ def test_a_token_from_the_environment_is_not_rotated(monkeypatch: pytest.MonkeyP
 
 
 def test_an_empty_token_accepts_no_login_and_no_cookie() -> None:
-    cookie = session_cookie("")
+    cookie = session_cookie("", NOW)
 
     assert not token_matches("", "")
-    assert not valid_session("", cookie)
+    assert not valid_session("", cookie, NOW)

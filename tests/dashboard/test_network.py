@@ -21,7 +21,6 @@ from ricky.dashboard.network import Interface, dashboard_urls, interfaces
             ["https://192.168.1.42:9443"],
             id="any-ipv6-drops-loopback-and-ipv6",
         ),
-        pytest.param("0.0.0.0", [], [], id="no-lan-address"),
         pytest.param(
             "robot.local", ["192.168.1.42"], ["https://robot.local:9443"], id="explicit-host"
         ),

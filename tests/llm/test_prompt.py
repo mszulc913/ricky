@@ -2,7 +2,14 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ricky.llm.prompt import CUT_OFF_NOTE, SpokenPart, spoken_parts, utterance
+from ricky.llm.prompt import (
+    CUT_OFF_NOTE,
+    MessagePart,
+    SpokenPart,
+    message_parts,
+    spoken_parts,
+    utterance,
+)
 from ricky.prompts import system_notice
 from ricky.speakers import ProfileMatch
 
@@ -78,3 +85,56 @@ def test_an_utterance_tells_where_ricky_faces_and_where_the_voice_came_from() ->
     text = utterance("hi", utterance_id="u1", speaker="anna", facing=45, voice=-90)
 
     assert text == '<utterance id="u1" speaker="anna" you_face="45" from="-90">hi</utterance>'
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("buy milk", [MessagePart("text", "buy milk")], id="plain"),
+        pytest.param(
+            utterance(
+                "buy milk",
+                utterance_id="u-1",
+                speaker="unknown-3",
+                closest=ProfileMatch("anna", 0.34),
+                facing=45,
+                voice=-90,
+            ),
+            [
+                MessagePart(
+                    "utterance",
+                    "buy milk",
+                    {
+                        "id": "u-1",
+                        "speaker": "unknown-3",
+                        "closest": "anna 0.34",
+                        "you_face": "45",
+                        "from": "-90",
+                    },
+                )
+            ],
+            id="utterance",
+        ),
+        pytest.param(
+            f"{system_notice('Job.', NOON)}\n"
+            f"{utterance('buy milk', utterance_id='u-1', speaker='anna')}\n"
+            f"{utterance('and eggs', utterance_id='u-2', speaker='marcin')} {CUT_OFF_NOTE}",
+            [
+                MessagePart("system-notice", "Job.", {"at": "2026-11-29 12:00"}),
+                MessagePart("text", "\n"),
+                MessagePart("utterance", "buy milk", {"id": "u-1", "speaker": "anna"}),
+                MessagePart("text", "\n"),
+                MessagePart("utterance", "and eggs", {"id": "u-2", "speaker": "marcin"}),
+                MessagePart("text", " "),
+                MessagePart("system", "You were cut off here; the user did not get the rest."),
+            ],
+            id="notice, two speakers and a system note",
+        ),
+    ],
+)
+def test_a_message_splits_into_its_parts_with_their_attributes(
+    text: str, expected: list[MessagePart]
+) -> None:
+    result = message_parts(text)
+
+    assert result == expected

@@ -1,15 +1,18 @@
 import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
+from uuid import uuid4
 
 from ricky.failures import Failures, SystemPromptSectionFailed
 from ricky.fs import TempMount
 from ricky.llm.completion import CompletionStream
 from ricky.llm.prompt import CUT_OFF_NOTE
 from ricky.llm.storage import (
+    EntryID,
     MessageEntry,
     SessionEntry,
     SessionID,
@@ -41,6 +44,10 @@ class SessionListener(Protocol):
     def session_closed(self) -> None: ...
 
 
+class DraftFollower(Protocol):
+    def follow(self, draft: "Draft") -> AbstractAsyncContextManager[None]: ...
+
+
 class AgentContext:
     def __init__(
         self,
@@ -53,6 +60,7 @@ class AgentContext:
         listeners: Sequence[SessionListener] = (),
         storage: SessionStore | None = None,
         background: bool = False,
+        drafts: DraftFollower | None = None,
     ) -> None:
         counts = Counter(tool.name for tool in tools)
         duplicates = sorted(name for name, count in counts.items() if count > 1)
@@ -66,6 +74,7 @@ class AgentContext:
         self._spill = spill
         self._failures = failures
         self._listeners = tuple(listeners)
+        self._drafts = drafts
         self._session: _Session | None = None
 
     @property
@@ -98,6 +107,15 @@ class AgentContext:
             for listener in self._listeners:
                 listener.user_message(text)
         return Draft(self._session, incoming, self._tools, self._spill)
+
+    @asynccontextmanager
+    async def turn(self, incoming: IncomingMessage) -> AsyncIterator["Draft"]:
+        draft = self.begin_turn(incoming)
+        if self._drafts is None:
+            yield draft
+            return
+        async with self._drafts.follow(draft):
+            yield draft
 
     async def close_session(self) -> ClosedSession | None:
         session, self._session = self._session, None
@@ -133,6 +151,22 @@ class Draft:
     @property
     def tools(self) -> tuple[Tool, ...]:
         return self._tools
+
+    @property
+    def name(self) -> str:
+        return self._session_name
+
+    @property
+    def conversation_id(self) -> SessionID | None:
+        return self._session.stored_id
+
+    @property
+    def background(self) -> bool:
+        return self._session.background
+
+    def progress(self) -> list[MessageEntry]:
+        steps = [step.entry() if isinstance(step, _Reply) else step for step in self._steps]
+        return [self._inputs, *steps]
 
     def tool(self, name: str) -> Tool | None:
         return self._tools_by_name.get(name)
@@ -182,6 +216,7 @@ class Draft:
                             message=Message(role="assistant", content=content),
                             usage=stream.usage,
                             trace_id=step.trace_id,
+                            id=step.id,
                             timestamp=step.timestamp,
                         )
                     )
@@ -204,7 +239,7 @@ class _Session:
         self, head: Sequence[SessionEntry], store: SessionStore | None, *, background: bool
     ) -> None:
         self._store = store
-        self._background = background
+        self.background = background
         self._messages = [entry.message for entry in head if isinstance(entry, MessageEntry)]
         self._unsaved: list[SessionEntry] = list(head)
         self.stored_id: SessionID | None = None
@@ -221,7 +256,7 @@ class _Session:
             metadata = await self._store.create_session(
                 _shortened(session_name),
                 trace_id=current_trace_id(),
-                background=self._background,
+                background=self.background,
             )
             self.stored_id = metadata.id
         await self._store.append(self.stored_id, self._unsaved)
@@ -237,10 +272,20 @@ class _Reply:
     stream: CompletionStream
     trace_id: str | None = field(default_factory=current_trace_id)
     timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
+    id: EntryID = field(default_factory=lambda: EntryID(uuid4()))
 
     @property
     def message(self) -> Message:
         return self.stream.message
+
+    def entry(self) -> MessageEntry:
+        return MessageEntry(
+            message=self.message,
+            usage=self.stream.usage,
+            trace_id=self.trace_id,
+            id=self.id,
+            timestamp=self.timestamp,
+        )
 
 
 def _delivered_content(

@@ -19,7 +19,7 @@ from ricky.llm.types import (
     TurnEvent,
 )
 from ricky.logging import get_logger
-from ricky.tracing import EXECUTE_TOOL, TOOL_NAME
+from ricky.tracing import EXECUTE_TOOL, TOOL_NAME, TOOL_RESULT
 
 logger = get_logger()
 tracer = trace.get_tracer(__name__)
@@ -72,7 +72,7 @@ class Agent:
         ) as span:
             result = await self._invoke_tool(tool_call, tool)
             shown = draft.add_tool_result(tool_call, result.result, result.images)
-            span.set_attribute("gen_ai.tool.call.result", shown)
+            span.set_attribute(TOOL_RESULT, shown)
             if result.is_error:
                 span.set_status(Status(StatusCode.ERROR, result.result))
             return result

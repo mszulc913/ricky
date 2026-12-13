@@ -380,7 +380,8 @@ def _upgrade(connection: sqlite3.Connection, schema: str) -> None:
         current, statements = _UPGRADES[current]
         for statement in statements:
             connection.execute(statement)
-    connection.execute("UPDATE meta SET value = ? WHERE key = 'schema'", (current,))
+    if current != schema:
+        connection.execute("UPDATE meta SET value = ? WHERE key = 'schema'", (current,))
 
 
 def _drop_tables(connection: sqlite3.Connection) -> None:

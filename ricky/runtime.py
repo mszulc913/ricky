@@ -9,13 +9,14 @@ from ricky.assistant import Assistant, VoiceIO, build_assistant
 from ricky.config.options import check_config
 from ricky.config.store import ConfigStore
 from ricky.conversation.inbox import Inbox
+from ricky.drafts import DraftPublisher
 from ricky.failures import Failures
 from ricky.failures.reporter import FailureReporter
 from ricky.listening import ListeningPublisher
 from ricky.llm.completion import Completion
 from ricky.llm.completion_fallback import FallbackCompletion
 from ricky.logging import get_logger
-from ricky.paths import listening_socket_path, privacy_state_path
+from ricky.paths import drafts_socket_path, listening_socket_path, privacy_state_path
 from ricky.photos import PHOTOS, PhotoStore
 from ricky.privacy_state import PrivacyStore, PrivacySwitch
 from ricky.providers import build_completion, build_speech_to_text, build_voice
@@ -92,6 +93,7 @@ async def serve(
             privacy_store=PrivacyStore(privacy_state_path()),
             privacy_switch=privacy_switch,
             system_jobs=system_jobs,
+            drafts=stack.enter_context(DraftPublisher(drafts_socket_path())),
         )
         stack.enter_context(_control_signals(assistant))
         stop_event = asyncio.Event()

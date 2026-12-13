@@ -42,6 +42,10 @@ def listening_socket_path() -> Path:
     return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "listening.sock"
 
 
+def drafts_socket_path() -> Path:
+    return _xdg_root("XDG_STATE_HOME", ".local/state") / "ricky" / "drafts.sock"
+
+
 LOG_BACKUPS = 3
 
 

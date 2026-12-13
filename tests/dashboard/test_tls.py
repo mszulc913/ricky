@@ -124,3 +124,24 @@ def test_an_expired_certificate_is_replaced(tmp_path: Path) -> None:
     cert, _key = ensure_certificate(None, None, tmp_path, [])
 
     assert certificate_output(cert, "-checkend", "0") == "Certificate will not expire\n"
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_a_certificate_without_a_new_address_is_replaced(tmp_path: Path) -> None:
+    ensure_certificate(None, None, tmp_path, ["192.0.2.10"])
+
+    cert, _key = ensure_certificate(None, None, tmp_path, ["192.0.2.10", "192.0.2.20"])
+
+    assert [
+        certificate_matches(cert, "-checkhost", socket.gethostname()),
+        certificate_matches(cert, "-checkip", "192.0.2.10"),
+        certificate_matches(cert, "-checkip", "192.0.2.20"),
+    ] == [True, True, True]
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_a_failed_generation_raises(tmp_path: Path) -> None:
+    (tmp_path / "tls.key").mkdir()
+
+    with pytest.raises(DashboardError, match="could not generate the dashboard certificate"):
+        ensure_certificate(None, None, tmp_path, ADDRESSES)

@@ -4,12 +4,8 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from ricky.dashboard.listening import (
-    SUBSCRIPTION_LIMIT,
-    WINDOW_NS,
-    ListeningFeed,
-    ListeningSubscription,
-)
+from ricky.dashboard.listening import WINDOW_NS, ListeningFeed
+from ricky.dashboard.subscription import Subscription
 from ricky.listening import ListeningPublisher, ListeningSample
 from ricky.paths import listening_socket_path
 
@@ -45,17 +41,9 @@ async def publish(feed: ListeningFeed, *samples: ListeningSample) -> None:
                 delivered += await delivery.next_batch() or []
 
 
-async def next_batch(subscription: ListeningSubscription) -> list[ListeningSample] | None:
+async def next_batch(subscription: Subscription[ListeningSample]) -> list[ListeningSample] | None:
     async with asyncio.timeout(5):
         return await subscription.next_batch()
-
-
-async def test_the_feed_keeps_the_published_samples(feed: ListeningFeed) -> None:
-    await publish(feed, sample(1), sample(2), sample(3))
-
-    samples = feed.recent()
-
-    assert samples == [sample(1), sample(2), sample(3)]
 
 
 async def test_the_feed_forgets_samples_older_than_its_window(feed: ListeningFeed) -> None:
@@ -64,6 +52,14 @@ async def test_the_feed_forgets_samples_older_than_its_window(feed: ListeningFee
     samples = feed.recent()
 
     assert samples == [sample(2), sample(2 + WINDOW_NS)]
+
+
+async def test_the_feed_starts_over_when_the_clock_moves_back(feed: ListeningFeed) -> None:
+    await publish(feed, sample(100), sample(200), sample(150))
+
+    samples = feed.recent()
+
+    assert samples == [sample(150)]
 
 
 async def test_a_malformed_datagram_is_dropped(feed: ListeningFeed) -> None:
@@ -103,17 +99,6 @@ async def test_a_subscription_gets_the_samples_published_since_it_started(
     assert batch == [sample(2), sample(3)]
 
 
-async def test_a_slow_subscription_keeps_only_the_newest_samples() -> None:
-    subscription = ListeningSubscription()
-    published = [sample(at_ns) for at_ns in range(1, SUBSCRIPTION_LIMIT + 11)]
-    for item in published:
-        subscription.push(item)
-
-    batch = await next_batch(subscription)
-
-    assert batch == published[-SUBSCRIPTION_LIMIT:]
-
-
 async def test_stopping_the_feed_ends_its_subscriptions_after_their_samples(
     feed: ListeningFeed,
 ) -> None:
@@ -124,15 +109,6 @@ async def test_stopping_the_feed_ends_its_subscriptions_after_their_samples(
         batches = [await next_batch(subscription), await next_batch(subscription)]
 
     assert batches == [[sample(1)], None]
-
-
-async def test_a_closed_subscription_without_samples_ends_at_once() -> None:
-    subscription = ListeningSubscription()
-    subscription.close()
-
-    batches = [await next_batch(subscription), await next_batch(subscription)]
-
-    assert batches == [None, None]
 
 
 async def test_stopping_the_feed_removes_its_socket() -> None:

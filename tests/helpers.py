@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +31,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.util.types import AttributeValue
 from structlog.typing import EventDict
 
+import ricky.speakers
 from ricky.config.dump import config_dump
 from ricky.config.root import Config
 from ricky.config.sections import (
@@ -49,7 +50,15 @@ from ricky.config_types import ConfigView
 from ricky.llm.storage import SessionID, SessionStore, SummaryEntry
 from ricky.llm.types import TurnEvent
 from ricky.robot import SAMPLE_RATE, AudioFrame
-from ricky.speakers import GROUP_SIZE, SPEAKERS_DB, Outcome, Speakers, VoiceStore
+from ricky.speakers import (
+    GROUP_SIZE,
+    SPEAKERS_DB,
+    Outcome,
+    PooledUtterance,
+    Speaker,
+    Speakers,
+    VoiceStore,
+)
 from ricky.storage import Storage
 from ricky.voice.onnx import ModelDownloadError
 from ricky.voice.recordings import FalseWake, Recording
@@ -147,6 +156,13 @@ TIMEZONE: ConfigView[ZoneInfo] = build_config_store(timezone=ZoneInfo("Europe/Wa
 
 def speakers_db_path() -> Path:
     return Storage(build_config().storage.root).file(SPEAKERS_DB)
+
+
+def remember_person(root: Path, speaker: Speaker) -> None:
+    path = Storage(root).file(SPEAKERS_DB)
+    with closing(VoiceStore(path, model=ricky.speakers.SPEAKER_MODEL.name)) as store:
+        voice = np.ones(3, dtype=np.float32)
+        store.move(speaker, [PooledUtterance(f"{speaker.id}-voice", 0, voice)])
 
 
 def build_speakers() -> Speakers:

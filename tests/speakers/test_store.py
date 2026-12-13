@@ -157,6 +157,17 @@ def test_a_store_of_the_first_schema_starts_empty() -> None:
     assert store.speakers() == []
 
 
+def test_a_reader_opens_a_current_store_while_another_process_writes() -> None:
+    VoiceStore(speakers_db_path(), model="titanet").move(MARCIN, [pooled("a", 1)])
+    with closing(sqlite3.connect(speakers_db_path(), isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        reader = VoiceStore(speakers_db_path(), model="titanet", owner=False)
+
+        speakers = reader.speakers()
+
+    assert speakers == [MARCIN]
+
+
 def test_a_store_of_schema_2_is_upgraded_and_keeps_its_voices() -> None:
     write_schema_2()
 

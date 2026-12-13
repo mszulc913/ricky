@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ logger = get_logger()
 
 # The wall clock can jump (NTP at boot), so a long sleep is cut short to look again.
 _MAX_SLEEP_SECONDS = 60.0
+_REMINDER_NOTICE = re.compile(r"Reminder job (\d+) was due at ")
 
 
 class Scheduler:
@@ -55,10 +57,20 @@ class Scheduler:
         logger.info("scheduled job due", job_id=job.id, kind=job.kind)
         match job.kind:
             case JobKind.REMINDER:
-                self._notify(
-                    f"Reminder job {job.id} was due at {due_job.due:{MINUTE_FORMAT}}: "
-                    f"{job.text}\n{REMINDER_RULES}"
-                )
+                self._notify(reminder_notice(due_job))
                 self._history.record_delivery(str(job.id), RunKind.REMINDER, job.text)
             case JobKind.BACKGROUND:
                 self._background.spawn(due_job)
+
+
+def reminder_notice(due_job: DueJob) -> str:
+    job = due_job.job
+    return (
+        f"Reminder job {job.id} was due at {due_job.due:{MINUTE_FORMAT}}: "
+        f"{job.text}\n{REMINDER_RULES}"
+    )
+
+
+def reminder_job_id(notice: str) -> int | None:
+    match = _REMINDER_NOTICE.match(notice)
+    return None if match is None else int(match[1])

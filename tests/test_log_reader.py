@@ -110,6 +110,26 @@ def test_the_history_sees_a_file_change() -> None:
     )
 
 
+def test_the_history_follows_a_rotation() -> None:
+    current = log_path(RICKY_SERVICE)
+    write_log(Path(f"{current}.1"), record("oldest", at="2026-10-31T10:00:00+01:00"))
+    write_log(current, record("older", at="2026-10-31T10:00:01+01:00"))
+    log_history()
+    Path(f"{current}.1").rename(f"{current}.2")
+    current.rename(f"{current}.1")
+    write_log(current, record("newest", at="2026-10-31T10:00:02+01:00"))
+
+    scan = log_history()
+
+    assert scan == LogScan(
+        [
+            log_entry("assistant", "oldest", at="2026-10-31T10:00:00+01:00"),
+            log_entry("assistant", "older", at="2026-10-31T10:00:01+01:00"),
+            log_entry("assistant", "newest", at="2026-10-31T10:00:02+01:00"),
+        ]
+    )
+
+
 def test_the_tail_keeps_the_newest_entries_per_service() -> None:
     base = datetime.fromisoformat(AT)
     for service in (RICKY_SERVICE, DASHBOARD_SERVICE):
