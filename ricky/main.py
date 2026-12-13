@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ricky.app import RickyApp
+from ricky.audit import Finding
 from ricky.backup import (
     LATEST,
     PARTIAL_BACKUP_EXIT_CODE,
@@ -32,7 +33,7 @@ from ricky.dashboard.errors import DashboardError
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
 from ricky.input import stdin_lines
 from ricky.logging import get_logger, setup_logging
-from ricky.remote import RemoteError, ShellHost, require_ricky_command
+from ricky.remote import RemoteError, ShellHost, SshLogin, require_ricky_command
 from ricky.robot.host import ConsoleMotionDevice, HostAudioDevice
 from ricky.robot.reachy import open_reachy_audio
 from ricky.runtime import serve
@@ -173,6 +174,8 @@ def _deploy(args: argparse.Namespace, directory: Path) -> None:
         unpacked_backup=(
             None if args.restore is None else _fetch_backup(args, args.restore, directory)
         ),
+        login=None if args.local else SshLogin(args.target),
+        confirm_fix=_confirm_fix,
     )
     if urls:
         logger.info("dashboard ready", urls=urls, token=token)
@@ -219,6 +222,14 @@ def _confirm_overrides(overrides: Sequence[SettingOverride]) -> frozenset[str]:
         if input(question).strip().lower() in {"y", "yes"}:
             accepted.add(override.path)
     return frozenset(accepted)
+
+
+def _confirm_fix(finding: Finding) -> bool:
+    sys.stdout.write(f"\n{finding.risk}\n")
+    if finding.fix is None:
+        sys.stdout.write(f"{finding.action}.\n")
+        return False
+    return input(f"{finding.action}? [y/N] ").strip().lower() in {"y", "yes"}
 
 
 def _show_value(value: object | None, *, secret: bool) -> str:

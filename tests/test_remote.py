@@ -1,11 +1,12 @@
 import getpass
+import os
 import shlex
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from ricky.remote import RemoteError, ShellHost, _rsync_options
+from ricky.remote import RemoteError, ShellHost, SshLogin, _rsync_options
 from tests.helpers import SSH, SSH_TRANSPORT, RecordedCommands
 
 
@@ -161,3 +162,100 @@ def test_a_sync_deletes_a_removed_package_with_its_bytecode_and_keeps_live_bytec
         "voice/__pycache__/old.pyc",
         "voice/tts.py",
     ]
+
+
+SSH_PROBE = ["ssh", "-o", "ControlPath=none", "-o", "ConnectTimeout=10"]
+NO_METHODS = [
+    "-o", "BatchMode=yes",
+    "-o", "PubkeyAuthentication=no",
+    "-o", "PasswordAuthentication=no",
+    "-o", "KbdInteractiveAuthentication=no",
+    "-o", "HostbasedAuthentication=no",
+    "-o", "GSSAPIAuthentication=no",
+]  # fmt: skip
+KEY_ONLY = [
+    "-o", "PreferredAuthentications=publickey",
+    "-o", "PasswordAuthentication=no",
+    "-o", "KbdInteractiveAuthentication=no",
+]  # fmt: skip
+REFUSAL = "pollen@robot: Permission denied (publickey,password).\n"
+ASKPASS_SSH = """#!/bin/sh
+if [ "$("$SSH_ASKPASS" "pollen@robot's password: ")" = "$ROBOT_PASSWORD" ]; then exit 0; fi
+printf 'pollen@robot: Permission denied (publickey,password).\\n' >&2
+exit 255
+"""
+
+
+def refuse_logins(monkeypatch: pytest.MonkeyPatch, error: str = REFUSAL) -> None:
+    monkeypatch.setenv("FAILING", "pollen@robot")
+    monkeypatch.setenv("FAILING_CODE", "255")
+    monkeypatch.setenv("ERROR", error)
+
+
+def test_ssh_login_rejects_a_target_that_looks_like_an_option() -> None:
+    with pytest.raises(RemoteError) as error:
+        SshLogin("-oProxyCommand=touch /tmp/owned")
+
+    assert str(error.value) == "invalid SSH destination: -oProxyCommand=touch /tmp/owned"
+
+
+def test_ssh_login_reads_the_methods_that_the_robot_offers(
+    monkeypatch: pytest.MonkeyPatch, recorded: RecordedCommands
+) -> None:
+    refuse_logins(monkeypatch)
+
+    methods = SshLogin("pollen@robot").offered_methods()
+
+    assert methods == frozenset({"publickey", "password"})
+    assert recorded.argvs() == [[*SSH_PROBE, *NO_METHODS, "pollen@robot", "true"]]
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_ssh_login_tries_the_key_without_a_password(
+    monkeypatch: pytest.MonkeyPatch, recorded: RecordedCommands, refused: bool
+) -> None:
+    if refused:
+        refuse_logins(monkeypatch)
+
+    accepted = SshLogin("pollen@robot").accepts_key()
+
+    assert accepted is not refused
+    assert recorded.argvs() == [[*SSH_PROBE, *KEY_ONLY, "pollen@robot", "true"]]
+
+
+@pytest.mark.usefixtures("recorded")
+def test_ssh_login_reports_a_failure_that_is_not_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refuse_logins(monkeypatch, error="ssh: connect to host robot port 22: Connection refused\n")
+
+    with pytest.raises(RemoteError) as error:
+        SshLogin("pollen@robot").accepts_key()
+
+    assert str(error.value) == (
+        f"command failed (255): {shlex.join([*SSH_PROBE, *KEY_ONLY, 'pollen@robot', 'true'])}: "
+        "ssh: connect to host robot port 22: Connection refused"
+    )
+
+
+@pytest.mark.parametrize(("password", "accepted"), [("root", True), ("a-better-one", False)])
+def test_ssh_login_types_the_password_through_askpass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, password: str, accepted: bool
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ssh").write_text(ASKPASS_SSH, encoding="utf-8")
+    (bin_dir / "ssh").chmod(0o755)
+    # The real ssh reaches a robot; this one checks what askpass types against the robot password.
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("ROBOT_PASSWORD", password)
+
+    result = SshLogin("pollen@robot").accepts_password("root")
+
+    assert result is accepted
+
+
+def test_ssh_login_copies_the_key_with_ssh_copy_id(recorded: RecordedCommands) -> None:
+    SshLogin("pollen@robot").copy_key()
+
+    assert recorded.argvs() == [["ssh-copy-id", "pollen@robot"]]

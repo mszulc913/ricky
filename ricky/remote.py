@@ -1,8 +1,11 @@
+import os
+import re
 import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Protocol
 
 from ricky.logging import get_logger
@@ -19,6 +22,29 @@ _SSH = (
     "-o", "ControlPath=~/.ssh/ricky-%C",
     "-o", "ControlPersist=60",
 )  # fmt: skip
+_PROBE = (
+    "-o", "ControlPath=none",
+    "-o", "ConnectTimeout=10",
+)  # fmt: skip
+_NO_METHODS = (
+    "-o", "BatchMode=yes",
+    "-o", "PubkeyAuthentication=no",
+    "-o", "PasswordAuthentication=no",
+    "-o", "KbdInteractiveAuthentication=no",
+    "-o", "HostbasedAuthentication=no",
+    "-o", "GSSAPIAuthentication=no",
+)  # fmt: skip
+_KEY_ONLY = (
+    "-o", "PreferredAuthentications=publickey",
+    "-o", "PasswordAuthentication=no",
+    "-o", "KbdInteractiveAuthentication=no",
+)  # fmt: skip
+_PASSWORD_ONLY = (
+    "-o", "PubkeyAuthentication=no",
+    "-o", "PreferredAuthentications=password,keyboard-interactive",
+    "-o", "NumberOfPasswordPrompts=1",
+)  # fmt: skip
+_REFUSED = re.compile(r"Permission denied \(([^)]*)\)")
 
 
 class RemoteError(Exception): ...
@@ -53,13 +79,23 @@ class Host(Protocol):
     def fetch(self, source: Path, destination: Path) -> None: ...
 
 
+class Login(Protocol):
+    def offered_methods(self) -> frozenset[str]: ...
+
+    def accepts_key(self) -> bool: ...
+
+    def accepts_password(self, password: str) -> bool: ...
+
+    def copy_key(self) -> None: ...
+
+
 @dataclass(frozen=True)
 class ShellHost:
     target: str | None = None
 
     def __post_init__(self) -> None:
-        if self.target is not None and self.target.startswith("-"):
-            raise RemoteError(f"invalid SSH destination: {self.target}")
+        if self.target is not None:
+            _require_destination(self.target)
 
     @property
     def name(self) -> str:
@@ -129,6 +165,56 @@ class ShellHost:
         return [*_SSH, *(["-t"] if terminal else []), self.target, shlex.join(parts)]
 
 
+@dataclass(frozen=True)
+class SshLogin:
+    target: str
+
+    def __post_init__(self) -> None:
+        _require_destination(self.target)
+
+    def offered_methods(self) -> frozenset[str]:
+        offered = self._log_in(_NO_METHODS)
+        if offered is None:
+            return frozenset({"none"})
+        return offered
+
+    def accepts_key(self) -> bool:
+        return self._log_in(_KEY_ONLY) is None
+
+    def accepts_password(self, password: str) -> bool:
+        with TemporaryDirectory() as directory:
+            askpass = Path(directory) / "askpass"
+            askpass.write_text(
+                f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(password)}\n", encoding="utf-8"
+            )
+            askpass.chmod(0o700)
+            environment = {
+                **os.environ,
+                "SSH_ASKPASS": str(askpass),
+                "SSH_ASKPASS_REQUIRE": "force",
+            }
+            return self._log_in(_PASSWORD_ONLY, env=environment) is None
+
+    def copy_key(self) -> None:
+        _run_process(["ssh-copy-id", self.target])
+
+    def _log_in(
+        self, options: Sequence[str], env: Mapping[str, str] | None = None
+    ) -> frozenset[str] | None:
+        argv = ["ssh", *_PROBE, *options, self.target, "true"]
+        logger.debug("running", command=shlex.join(argv))
+        try:
+            result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, env=env)
+        except OSError as e:
+            raise RemoteError(f"could not run {shlex.join(argv)}: {e}") from e
+        if result.returncode == 0:
+            return None
+        refused = _REFUSED.search(result.stderr.decode(errors="replace"))
+        if refused is None:
+            raise _command_failed(argv, result.returncode, result.stderr)
+        return frozenset(refused.group(1).split(","))
+
+
 def require_ricky_command(host: Host, command: Sequence[str]) -> None:
     try:
         host.capture([str(RICKY_BINARY), *command, "--help"])
@@ -139,6 +225,11 @@ def require_ricky_command(host: Host, command: Sequence[str]) -> None:
             f"ricky on {host.name} cannot run `{shlex.join(command)}`; "
             "run `ricky deploy` to update it"
         ) from e
+
+
+def _require_destination(target: str) -> None:
+    if target.startswith("-"):
+        raise RemoteError(f"invalid SSH destination: {target}")
 
 
 def _rsync_options(owner: str) -> list[str]:
@@ -173,12 +264,17 @@ def _run_process(
     except FileNotFoundError as e:
         raise RemoteError(f"{argv[0]} not found") from e
     except subprocess.CalledProcessError as e:
-        detail = (e.stderr or b"").decode(errors="replace").strip()
-        raise CommandFailedError(
-            f"command failed ({e.returncode}): {shlex.join(argv)}"
-            + (f": {detail}" if detail else ""),
-            returncode=e.returncode,
-        ) from e
+        raise _command_failed(argv, e.returncode, e.stderr) from e
     except OSError as e:
         raise RemoteError(f"could not run {shlex.join(argv)}: {e}") from e
     return (result.stdout or b"").decode()
+
+
+def _command_failed(
+    argv: Sequence[str], returncode: int, stderr: bytes | None
+) -> CommandFailedError:
+    detail = (stderr or b"").decode(errors="replace").strip()
+    return CommandFailedError(
+        f"command failed ({returncode}): {shlex.join(argv)}" + (f": {detail}" if detail else ""),
+        returncode=returncode,
+    )

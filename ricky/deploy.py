@@ -7,6 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 
+from ricky.audit import ConfirmFix, audit, robot_checks
 from ricky.backup import DATA_DIRECTORY, PARTIAL_BACKUP_EXIT_CODE, SETTINGS_DIRECTORY
 from ricky.config.document import has_path, setting_paths, value_at
 from ricky.config.dump import config_dump, merge_settings
@@ -23,7 +24,7 @@ from ricky.config.sections import (
 )
 from ricky.dashboard.network import dashboard_urls
 from ricky.logging import get_logger
-from ricky.remote import ROOT_USER, Host, RemoteError
+from ricky.remote import ROOT_USER, Host, Login, RemoteError
 from ricky.service import (
     DASHBOARD_SERVICE,
     RICKY_BINARY,
@@ -76,6 +77,8 @@ def deploy(
     project_root: Path,
     back_up: bool = True,
     unpacked_backup: Path | None = None,
+    login: Login | None = None,
+    confirm_fix: ConfirmFix | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[str]:
     if config is not None and unpacked_backup is not None:
@@ -141,6 +144,10 @@ def deploy(
     logger.info("restarting services", services=services)
     host.run(["systemctl", "restart", *services], user=ROOT_USER)
     logger.info("deploy complete", services=services)
+    if confirm_fix is not None:
+        unresolved = audit(robot_checks(host, login, target_config.api), confirm_fix)
+        if unresolved:
+            logger.warning("security risks remain", checks=unresolved)
     if config is None or not dashboard_enabled:
         return []
     return _dashboard_urls(host, target_config.dashboard)
