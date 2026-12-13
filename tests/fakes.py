@@ -345,10 +345,12 @@ class FakeRobotHost:
         settings: str | None = None,
         addresses: str | None = "192.168.1.42 ",
         failing_command: str | None = None,
+        outputs: Mapping[tuple[str, ...], str] | None = None,
     ) -> None:
         self.settings = settings
         self.addresses = addresses
         self.failing_command = failing_command
+        self.outputs = outputs or {}
         self.captures: list[list[str]] = []
         self.runs: list[tuple[list[str], str | None, Mapping[str, str] | None]] = []
         self.interactive: list[list[str]] = []
@@ -379,7 +381,7 @@ class FakeRobotHost:
             case "sh" if "settings.json" in command[-1]:
                 return self.settings or ""
             case _:
-                return ""
+                return self.outputs.get(tuple(command), "")
 
     def write(self, destination: Path, content: bytes, *, mode: int, owner: str) -> None:
         self.writes[destination] = (content, mode, owner)

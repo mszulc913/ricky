@@ -12,9 +12,15 @@ from ricky.config.root import Config
 from ricky.config.store import open_config_store
 from ricky.deploy import SettingOverride
 from ricky.log_reader import log_tail
-from ricky.main import _confirm_overrides, _parse_args, _print_default_config, main
+from ricky.main import (
+    _confirm_fix,
+    _confirm_overrides,
+    _parse_args,
+    _print_default_config,
+    main,
+)
 from ricky.paths import settings_path
-from ricky.remote import ShellHost
+from ricky.remote import ShellHost, SshLogin
 from ricky.service import RICKY_BINARY
 from tests.helpers import SSH, RecordedCommands
 
@@ -254,6 +260,7 @@ def test_the_remote_command_refuses_a_command_that_does_not_run_on_the_robot(
                 "host": ShellHost("pollen@reachy-mini.local"),
                 "project_root": Path(),
                 "back_up": True,
+                "login": SshLogin("pollen@reachy-mini.local"),
             },
         ),
         (
@@ -263,6 +270,7 @@ def test_the_remote_command_refuses_a_command_that_does_not_run_on_the_robot(
                 "host": ShellHost("pollen@reachy-mini.local"),
                 "project_root": Path(),
                 "back_up": False,
+                "login": SshLogin("pollen@reachy-mini.local"),
             },
         ),
         (
@@ -272,6 +280,7 @@ def test_the_remote_command_refuses_a_command_that_does_not_run_on_the_robot(
                 "host": ShellHost(),
                 "project_root": Path(),
                 "back_up": True,
+                "login": None,
             },
         ),
         (
@@ -289,6 +298,7 @@ def test_the_remote_command_refuses_a_command_that_does_not_run_on_the_robot(
                 "host": ShellHost("pollen@reachy.local"),
                 "project_root": Path("/src/ricky"),
                 "back_up": True,
+                "login": SshLogin("pollen@reachy.local"),
             },
         ),
         (
@@ -306,6 +316,7 @@ def test_the_remote_command_refuses_a_command_that_does_not_run_on_the_robot(
                 "host": ShellHost("pollen@reachy.local"),
                 "project_root": Path("/src/ricky"),
                 "back_up": True,
+                "login": SshLogin("pollen@reachy.local"),
             },
         ),
     ],
@@ -334,6 +345,7 @@ def test_the_deploy_command_passes_its_flags_through(
         "pinned_detected": frozenset({"timezone"}) if copy_settings else frozenset(),
         **({"confirm": _confirm_overrides} if copy_settings else {"confirm": None}),
         "unpacked_backup": None,
+        "confirm_fix": _confirm_fix,
     }
 
 
@@ -360,6 +372,8 @@ def test_the_deploy_command_without_settings_ignores_a_broken_settings_file(
         "project_root": Path(),
         "back_up": True,
         "unpacked_backup": None,
+        "login": None,
+        "confirm_fix": _confirm_fix,
     }
 
 
@@ -389,6 +403,8 @@ def test_the_deploy_command_creates_and_ships_a_missing_dashboard_token(
         "project_root": Path(),
         "back_up": True,
         "unpacked_backup": None,
+        "login": None,
+        "confirm_fix": _confirm_fix,
     }
 
 

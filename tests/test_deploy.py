@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from ricky.audit import Finding
 from ricky.config.errors import ConfigError
 from ricky.config.root import Config
 from ricky.deploy import DeployError, SettingOverride, deploy, restore
@@ -93,6 +94,16 @@ ROBOT_BACKUP = (
     ],
     "pollen",
     None,
+)
+CURL = ("curl", "--silent", "--show-error", "--fail", "--max-time", "10")
+TOKEN_STATUS = (*CURL, "http://127.0.0.1:8000/api/hf-auth/status")
+DAEMON_STATUS = (*CURL, "http://127.0.0.1:8000/api/daemon/status")
+BLUETOOTH_STATE = (
+    "systemctl",
+    "show",
+    "--property=LoadState",
+    "--property=DropInPaths",
+    "reachy-mini-bluetooth",
 )
 DASHBOARD_REMOVAL = (
     [
@@ -258,6 +269,40 @@ def test_deploy_installs_both_services(project_root: Path) -> None:
         SETTINGS_DIRECTORIES,
         *SOURCE_INSTALL,
         (["systemctl", "restart", "ricky", "ricky-dashboard"], "root", None),
+    ]
+
+
+def test_deploy_audits_the_robot_after_the_restart(project_root: Path) -> None:
+    host = FakeRobotHost(
+        outputs={
+            BLUETOOTH_STATE: "LoadState=loaded\nDropInPaths=\n",
+            TOKEN_STATUS: '{"is_logged_in": false, "username": null}',
+            DAEMON_STATUS: '{"version": "1.14.0"}',
+        }
+    )
+    shown: list[str] = []
+
+    def accept(finding: Finding) -> bool:
+        shown.append(finding.action)
+        return True
+
+    deploy(host, config=deployable_config(), project_root=project_root, confirm_fix=accept)
+
+    assert shown == ["Turn off Bluetooth"]
+    assert host.runs == [
+        ROBOT_BACKUP,
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky", "ricky-dashboard"], "root", None),
+        SETTINGS_DIRECTORIES,
+        *SOURCE_INSTALL,
+        (["systemctl", "restart", "ricky", "ricky-dashboard"], "root", None),
+        (
+            ["mkdir", "-p", "/etc/systemd/system/reachy-mini-bluetooth.service.d"],
+            "root",
+            None,
+        ),
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "stop", "reachy-mini-bluetooth"], "root", None),
     ]
 
 

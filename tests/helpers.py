@@ -316,7 +316,9 @@ SSH_TRANSPORT = "ssh -o ControlMaster=auto -o 'ControlPath=~/.ssh/ricky-%C' -o C
 RECORDING_COMMAND = """#!/bin/sh
 { basename "$0"; for arg in "$@"; do printf '%s\\n' "$arg"; done; printf -- '---\\n'; } >> "$CALLS"
 if [ -n "$STDIN_COPY" ]; then cat > "$STDIN_COPY"; fi
-if [ -n "$FAILING" ]; then case "$*" in *"$FAILING"*) exit "$FAILING_CODE";; esac; fi
+if [ -n "$FAILING" ]; then
+    case "$*" in *"$FAILING"*) printf '%s' "$ERROR" >&2; exit "$FAILING_CODE";; esac
+fi
 printf '%s' "$OUTPUT"
 """
 

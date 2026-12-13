@@ -73,6 +73,24 @@ uv run ricky deploy --copy-settings
 
 The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `--target` or set `RICKY_TARGET`. ricky then starts with the robot. With `--copy-settings`, you choose which of your settings and files to copy. Without it, a deploy keeps the robot's settings.
 
+After the install, the deploy checks the robot for security risks, and asks before each fix. If you answer no, the next deploy asks again. The deploy can:
+
+- Change Pollen's default SSH password, copy your SSH key to the robot, and turn off SSH password login. If your password is not Pollen's default, password login stays on at `10.42.0.1`. The robot has this address when it loses its Wi-Fi and starts its own hotspot.
+- Turn off Bluetooth. With the PIN on the robot's label, anyone in range can move the robot to another Wi-Fi.
+- Delete the robot's Hugging Face token. With this token, anyone with your Hugging Face account can watch the camera, hear the microphone and install code on the robot from the internet.
+
+The deploy also warns about a Reachy Mini daemon older than 1.14.0, and about an OpenRouter key without a credit limit. With `--local`, the deploy skips the SSH checks.
+
+To turn Bluetooth on again, for example to set the Wi-Fi from Pollen's app, run on the robot:
+
+```bash
+sudo rm /etc/systemd/system/reachy-mini-bluetooth.service.d/ricky.conf
+sudo systemctl daemon-reload
+sudo systemctl start reachy-mini-bluetooth
+```
+
+To turn SSH password login on again, delete `/etc/ssh/sshd_config.d/ricky.conf` and run `sudo systemctl reload ssh`.
+
 To change the settings on the robot, run the setup there:
 
 ```bash

@@ -23,12 +23,12 @@ from tests.helpers import (
 )
 
 
-# The real ssh and rsync reach a robot; these stand-ins record how they were called.
+# The real ssh, ssh-copy-id and rsync reach a robot; these stand-ins record how they were called.
 @pytest.fixture
 def recorded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RecordedCommands:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("ssh", "rsync"):
+    for name in ("ssh", "ssh-copy-id", "rsync"):
         command = bin_dir / name
         command.write_text(RECORDING_COMMAND, encoding="utf-8")
         command.chmod(0o755)
