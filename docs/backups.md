@@ -40,13 +40,15 @@ uv run ricky deploy --copy-settings
 
 ricky makes the first backup when it starts. Run `ricky config` to see the other backup settings.
 
-To also upload the backups off the robot, add a remote for your storage to ricky's rclone config. rclone comes with ricky. It asks for the type of storage and how to log in:
+To also upload the backups off the robot, add a remote for your storage to ricky's rclone config. The robot keeps the token that rclone uses to log in. Anyone who gets into the robot can use this token, so let it reach only the backup folder. For a cloud drive, rclone's own app usually reaches all your files. Make your own app or key that reaches only one folder or bucket. The [rclone page of your storage](https://rclone.org/overview/) tells how.
+
+rclone comes with ricky. It asks for the type of storage and how to log in:
 
 ```bash
 uv run rclone config --config ~/.config/ricky/rclone.conf
 ```
 
-rclone says that the config file is not found until you save the first remote. Choose `n` to make a new remote. To use the defaults, press Enter at each question that you do not know, such as `client_id` and `client_secret`. For a cloud drive, rclone asks if it can use a web browser to log in. Answer `y`. If your browser does not open, open the link that rclone writes in the terminal. Then list the remote with the directory on the robot. A remote destination is the name of the remote, a colon, and a folder:
+rclone says that the config file is not found until you save the first remote. Choose `n` to make a new remote. If you made your own app, give its ID as `client_id` and its secret as `client_secret`. Press Enter at the other questions that you do not know. For a cloud drive, rclone asks if it can use a web browser to log in. Answer `y`. If your browser does not open, open the link that rclone writes in the terminal. Then list the remote with the directory on the robot. A remote destination is the name of the remote, a colon, and a folder:
 
 ```json
 "destinations": ["remote:ricky", "/home/pollen/.local/share/ricky/backups"]
