@@ -3,7 +3,7 @@ import { facts } from "./charts.js";
 import { esc, getJson, latestOnly, markBusy, on, pageRoot, startPage, updateView } from "./core.js";
 import { badge, compact, cost, duration, fromSeconds, levelAbove, levelBelow, moment, num, percent, shorten, timeOfDay } from "./format.js";
 import { icon } from "./icons.js";
-import { firstSpeaker, noticeParts, noticesMarkup, partsMarkup, speakerName, spokenParts, utteranceDetails } from "./parts.js";
+import { firstSpeaker, noticeParts, noticesMarkup, partsMarkup, speakerName, speechMarkup, spokenParts, utteranceDetails } from "./parts.js";
 import { step } from "./steps.js";
 import { failureMarks, placedFailures, stackBar, timelineMarkup } from "./timeline.js";
 
@@ -311,8 +311,7 @@ function assistantPart(entry, context) {
         .map((block, index) => reasoningStep(`thinking-${entry.id}-${index}`, block.content))
         .join("")
     : "";
-  const said = esc(entry.text || "").replace(/\[([a-z][a-z _-]*)\]\s*/gi, '<span class="emotion">$1</span>');
-  const answer = entry.text ? `<p>${said}</p>${turn ? timingDetails(entry, turn) : ""}` : "";
+  const answer = entry.text ? `<p>${speechMarkup(entry.text)}</p>${turn ? timingDetails(entry, turn) : ""}` : "";
   return thinking + answer + calls;
 }
 
@@ -322,11 +321,11 @@ function systemPromptMarkup(text) {
 }
 
 function toolSpecsMarkup(tools) {
-  return tools.map((tool) => step("specs", `tool-spec-${tool.name}`, tool.name, tool.description, `<p>${esc(tool.description)}</p><pre>${esc(JSON.stringify(tool.parameters, null, 2))}</pre>`)).join("");
+  return tools.map((tool) => step("specs", `tool-spec-${tool.name}`, tool.name, esc(tool.description), `<p>${esc(tool.description)}</p><pre>${esc(JSON.stringify(tool.parameters, null, 2))}</pre>`)).join("");
 }
 
 function reasoningStep(key, text) {
-  return step("reasoning", key, "Reasoning", shorten(text.replace(/\s+/g, " ").trim(), REASONING_PREVIEW_CHARS), `<p class="reasoning-text">${esc(text)}</p>`);
+  return step("reasoning", key, "Reasoning", esc(shorten(text.replace(/\s+/g, " ").trim(), REASONING_PREVIEW_CHARS)), `<p class="reasoning-text">${esc(text)}</p>`);
 }
 
 function messageShell(entry, body, kind, foot, label = "") {
@@ -383,12 +382,12 @@ function toolCallMessage(entry, block, result, cache) {
   const noArguments = input === "{}" || input === "[]";
   const output = result ? toolResultMarkup(block.id, result) : '<span class="muted">Waiting for the result</span>';
   const rows = `${noArguments ? "" : `<span class="io-label">In</span><pre data-scroll="tool-input-${esc(block.id)}">${esc(input)}</pre>`}<span class="io-label">Out</span><div>${output}</div>`;
-  return step("tool", `tool-${block.id}`, block.name, noArguments ? "" : block.arguments, `<div class="tool-io">${rows}</div>`, { entryId: entry.id, extra: status + cache });
+  return step("tool", `tool-${block.id}`, block.name, noArguments ? "" : esc(block.arguments), `<div class="tool-io">${rows}</div>`, { entryId: entry.id, extra: status + cache });
 }
 
 function toolResultMessage(entry) {
   const output = toolResultMarkup(entry.tool_call_id || entry.id, entry);
-  return step("tool", `tool-result-${entry.id}`, "Result", entry.text, `<div class="tool-io"><span class="io-label">Out</span><div>${output}</div></div>`, { entryId: entry.id });
+  return step("tool", `tool-result-${entry.id}`, "Result", esc(entry.text), `<div class="tool-io"><span class="io-label">Out</span><div>${output}</div></div>`, { entryId: entry.id });
 }
 
 function toolResultMarkup(toolCallId, result) {

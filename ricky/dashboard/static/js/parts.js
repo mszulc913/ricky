@@ -21,13 +21,17 @@ export function noticeParts(parts) {
   return parts.filter((part) => part.kind === "system-notice" || part.kind === "system");
 }
 
+export function speechMarkup(text) {
+  return esc(text).replace(/\[(?:[a-z]+=)?([a-z][a-z _-]*)\]\s*/gi, '<span class="emotion">$1</span>');
+}
+
 export function noticesMarkup(notices) {
   if (!notices.length) return "";
   const steps = notices.map((part) => {
     const text = part.text.trim();
     const at = part.attributes.at || "";
     const time = at.split(" ").pop();
-    return step("notice", `notice-${at}-${text.slice(0, 40)}`, "System", text, "", { extra: time ? `<time>${esc(time)}</time>` : "" });
+    return step("notice", `notice-${at}-${text.slice(0, 40)}`, "System", speechMarkup(text), "", { extra: time ? `<time>${esc(time)}</time>` : "" });
   });
   return `<div class="notices">${steps.join("")}</div>`;
 }
