@@ -512,6 +512,7 @@ class Interactions:
     keep_alives: int = 0
     interrupts: int = 0
     unheard: int = 0
+    noise_resumes: int = 0
 
 
 class FakeConversation(Conversation):
@@ -531,6 +532,7 @@ class FakeConversation(Conversation):
         self.interrupts: list[SpanContext] = []
         self.wakes = 0
         self.unheard = 0
+        self.noise_resumes = 0
         self.privacy_modes: list[PrivacyMode] = []
 
     @property
@@ -541,6 +543,7 @@ class FakeConversation(Conversation):
             len(self.keep_alives),
             len(self.interrupts),
             self.unheard,
+            self.noise_resumes,
         )
 
     @property
@@ -562,6 +565,10 @@ class FakeConversation(Conversation):
     def submit_unheard(self) -> None:
         self.unheard += 1
         self.current = ConversationState.LISTENING
+
+    def resume_after_noise(self) -> None:
+        self.noise_resumes += 1
+        self.current = ConversationState.RESPONDING
 
     def interrupt(self) -> None:
         self.interrupts.append(trace.get_current_span().get_span_context())

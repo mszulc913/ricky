@@ -235,7 +235,7 @@ class SttConfig(SettingsModel):
         ),
     )
     barge_in_seconds: float = Field(
-        default=0.3,
+        default=0.5,
         ge=0,
         description=(
             "Seconds of speech in the current utterance needed to interrupt the assistant "

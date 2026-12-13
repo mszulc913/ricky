@@ -83,6 +83,11 @@ UNHEARD_SPEECH = (
     "your answer: say that you did not catch it and ask them to say it again."
 )
 
+NOISE_INTERRUPTION = (
+    "A noise interrupted you; the human did not speak. Go on with what you were doing, and do "
+    "not mention the noise."
+)
+
 
 _EMOTION_TAGS_SECTION = """\
 <emotion>
