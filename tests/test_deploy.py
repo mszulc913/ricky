@@ -288,7 +288,10 @@ def test_deploy_audits_the_robot_after_the_restart(project_root: Path) -> None:
 
     deploy(host, config=deployable_config(), project_root=project_root, confirm_fix=accept)
 
-    assert shown == ["Turn off Bluetooth"]
+    assert shown == [
+        "Install nftables on the robot with sudo apt install nftables, then deploy again",
+        "Turn off Bluetooth",
+    ]
     assert host.runs == [
         ROBOT_BACKUP,
         (["systemctl", "daemon-reload"], "root", None),
