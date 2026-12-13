@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -119,6 +120,18 @@ class FailingOnceStore(JsonlSessionStore):
         await super().append(session_id, entries)
 
 
+# The real DraftPublisher shows what it follows only through a socket.
+class RecordingFollower:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Draft]] = []
+
+    @asynccontextmanager
+    async def follow(self, draft: Draft) -> AsyncIterator[None]:
+        self.events.append(("follow", draft))
+        yield
+        self.events.append(("stop", draft))
+
+
 class FailingOnceSection:
     name = "notes"
 
@@ -210,6 +223,73 @@ async def test_a_draft_shows_the_history_and_the_turn_so_far() -> None:
         Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"),
     )
     assert context.messages() == (SYSTEM_MESSAGE, USER_MESSAGE, ASSISTANT_MESSAGE)
+
+
+async def test_a_draft_progress_lists_the_input_the_reply_so_far_and_tool_results() -> None:
+    context = AgentContext(
+        sections=[StaticSystemPromptSection("system", SYSTEM_PROMPT)],
+        temp=TempMount(),
+        failures=FakeFailures(),
+    )
+    await record_turn(context, await streamed(TextDelta(content="hi")))
+    draft = await begin_turn(context, "weather?")
+    draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER, UsageEvent(USAGE)))
+    draft.add_tool_result(WEATHER, "sunny")
+    completion = FakeCompletion([[TextDelta(content="It is "), TextDelta(content="sunny.")]])
+
+    async with completion.stream(Request(messages=())) as stream:
+        draft.add_reply(stream)
+        await anext(aiter(stream))
+        progress = draft.progress()
+
+    assert [(entry.message, entry.usage) for entry in progress] == [
+        (Message(role="user", content=[Text(content="weather?")]), None),
+        (
+            Message(role="assistant", content=[Text(content="Let me check."), WEATHER]),
+            replace(USAGE, model="fake/model"),
+        ),
+        (Message(role="tool", content=[Text(content="sunny")], tool_call_id="call-1"), None),
+        (Message(role="assistant", content=[Text(content="It is ")]), None),
+    ]
+
+
+async def test_a_saved_turn_keeps_the_entries_its_progress_showed(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), storage=store)
+    draft = await begin_turn(context)
+    draft.add_reply(await streamed(TextDelta(content="Let me check."), WEATHER))
+    draft.add_tool_result(WEATHER, "sunny")
+    draft.add_reply(await streamed(TextDelta(content="It is sunny.")))
+    shown = draft.progress()
+
+    await draft.finish()
+
+    [metadata] = await store.sessions()
+    session = await store.session(metadata.id)
+    assert session.message_entries == shown
+
+
+async def test_a_turn_is_followed_while_it_runs() -> None:
+    follower = RecordingFollower()
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures(), drafts=follower)
+    await context.open_session()
+
+    async with context.turn(incoming()) as draft:
+        during = list(follower.events)
+
+    assert during == [("follow", draft)]
+    assert follower.events == [("follow", draft), ("stop", draft)]
+
+
+async def test_a_turn_without_a_follower_runs_as_usual() -> None:
+    context = AgentContext(sections=(), temp=TempMount(), failures=FakeFailures())
+    await context.open_session()
+
+    async with context.turn(incoming()) as draft:
+        draft.add_reply(await streamed(TextDelta(content="hi")))
+        await draft.finish()
+
+    assert context.messages() == (USER_MESSAGE, ASSISTANT_MESSAGE)
 
 
 async def test_closing_the_session_drops_the_transcript() -> None:

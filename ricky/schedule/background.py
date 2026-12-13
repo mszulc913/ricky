@@ -64,7 +64,8 @@ class BackgroundJobRunner:
             with self._history.record(str(job.id), RunKind.BACKGROUND, job.text) as active:
                 try:
                     await context.open_session()
-                    answer = await self._run_turn(context.begin_turn(incoming))
+                    async with context.turn(incoming) as draft:
+                        answer = await self._run_turn(draft)
                 finally:
                     closed = await context.close_session()
                     active.session_id = None if closed is None else closed.id

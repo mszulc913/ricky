@@ -90,9 +90,9 @@ def test_links_round_trip_with_their_span(tmp_path: Path) -> None:
     with open_span_reader(path) as reader:
         assert reader is not None
         found = reader.in_traces([TRACE])
-        latest = reader.latest("turn")
+        latest = reader.latest("turn", 1)
     assert found == [span(links=links), span("chat", span_id="4" * 16)]
-    assert latest == span(links=links)
+    assert latest == [span(links=links)]
 
 
 def test_a_database_written_before_links_existed_reads_spans_without_links(
@@ -169,24 +169,89 @@ def test_unreadable_attributes_read_as_empty(tmp_path: Path, attributes: str | N
     assert read.attributes == {}
 
 
-def test_the_latest_span_is_found_by_name(tmp_path: Path) -> None:
+def test_the_latest_spans_are_found_by_name_newest_first(tmp_path: Path) -> None:
     path = tmp_path / "telemetry.db"
     store = SpanStore(path)
     store.write(
         [
             span("turn", span_id="1" * 16, start_ns=SECOND),
             span("turn", span_id="2" * 16, start_ns=3 * SECOND),
-            span("chat test/model", span_id="3" * 16, start_ns=5 * SECOND),
+            span("turn", span_id="3" * 16, start_ns=4 * SECOND),
+            span("chat test/model", span_id="4" * 16, start_ns=5 * SECOND),
         ]
     )
     store.close()
 
     with open_span_reader(path) as reader:
         assert reader is not None
-        latest = reader.latest("turn")
-        missing = reader.latest("utterance")
+        latest = reader.latest("turn", 2)
+        missing = reader.latest("utterance", 2)
 
-    assert (latest, missing) == (span("turn", span_id="2" * 16, start_ns=3 * SECOND), None)
+    assert (latest, missing) == (
+        [
+            span("turn", span_id="3" * 16, start_ns=4 * SECOND),
+            span("turn", span_id="2" * 16, start_ns=3 * SECOND),
+        ],
+        [],
+    )
+
+
+def test_spans_since_a_time_are_filtered_by_the_first_word_of_their_name(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "telemetry.db"
+    store = SpanStore(path)
+    store.write(
+        [
+            span("turn", span_id="1" * 16, start_ns=SECOND),
+            span("turn", span_id="2" * 16, start_ns=3 * SECOND),
+            span("chat test/model", span_id="3" * 16, start_ns=4 * SECOND),
+            span("chatter", span_id="4" * 16, start_ns=5 * SECOND),
+            span("http get", span_id="5" * 16, start_ns=6 * SECOND),
+        ]
+    )
+    store.close()
+
+    with open_span_reader(path) as reader:
+        assert reader is not None
+        found = reader.since(2 * SECOND, ("turn", "chat"))
+
+    assert found == [
+        span("turn", span_id="2" * 16, start_ns=3 * SECOND),
+        span("chat test/model", span_id="3" * 16, start_ns=4 * SECOND),
+    ]
+
+
+def test_failed_spans_since_a_time_are_found(tmp_path: Path) -> None:
+    path = tmp_path / "telemetry.db"
+    store = SpanStore(path)
+    failed_early = Span(TRACE, "1" * 16, "chat a", SECOND, 2 * SECOND, status="error")
+    failed_late = Span(TRACE, "2" * 16, "chat b", 3 * SECOND, 4 * SECOND, status="error")
+    store.write([failed_early, failed_late, span("chat c", span_id="3" * 16, start_ns=5 * SECOND)])
+    store.close()
+
+    with open_span_reader(path) as reader:
+        assert reader is not None
+        found = reader.failed_since(2 * SECOND)
+
+    assert found == [failed_late]
+
+
+def test_spans_of_more_traces_than_one_query_takes_are_all_found(tmp_path: Path) -> None:
+    path = tmp_path / "telemetry.db"
+    store = SpanStore(path)
+    written = [
+        Span(f"{index:032x}", "1" * 16, "turn", index * SECOND, index * SECOND + 1)
+        for index in range(1, 1201)
+    ]
+    store.write(written)
+    store.close()
+
+    with open_span_reader(path) as reader:
+        assert reader is not None
+        found = reader.in_traces([item.trace_id for item in written])
+
+    assert found == written
 
 
 def test_a_missing_database_has_no_reader(tmp_path: Path) -> None:

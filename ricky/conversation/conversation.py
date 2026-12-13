@@ -332,22 +332,22 @@ class Conversation:
                 span.add_link(source.context, {INPUT_KIND: source.kind})
         span.set_attribute(TURN_REQUEST, taken.incoming.message.text)
 
-        draft = self._context.begin_turn(taken.incoming)
-        turn = asyncio.create_task(self._respond(draft, span))
-        self._turn = turn
-        limit = self._config.read().max_turn_duration
-        # wait(), not await: awaiting a turn that was cancelled would raise here
-        done, _ = await asyncio.wait({turn}, timeout=limit)
-        if not done:
-            turn.cancel()
-            await asyncio.wait({turn})
-        self._turn = None
+        async with self._context.turn(taken.incoming) as draft:
+            turn = asyncio.create_task(self._respond(draft, span))
+            self._turn = turn
+            limit = self._config.read().max_turn_duration
+            # wait(), not await: awaiting a turn that was cancelled would raise here
+            done, _ = await asyncio.wait({turn}, timeout=limit)
+            if not done:
+                turn.cancel()
+                await asyncio.wait({turn})
+            self._turn = None
 
-        try:
-            await draft.finish()
-        except Exception:
-            logger.exception("saving the turn failed")
-            self._failures.report(TurnSaveFailed())
+            try:
+                await draft.finish()
+            except Exception:
+                logger.exception("saving the turn failed")
+                self._failures.report(TurnSaveFailed())
         session_id = self._context.session_id
         if session_id is not None:
             span.set_attribute(CONVERSATION_ID, str(session_id))

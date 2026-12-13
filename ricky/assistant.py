@@ -22,7 +22,7 @@ from ricky.fs import TMP, FilesSection, FileSystem, FileView, Mount, TempMount
 from ricky.input import TextInput, VoiceInput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
-from ricky.llm.context import AgentContext
+from ricky.llm.context import AgentContext, DraftFollower
 from ricky.llm.history import SessionHistory
 from ricky.llm.sessions import SessionsMount
 from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
@@ -135,6 +135,7 @@ def build_assistant(
     photo_tool: TakePhoto | None = None,
     system_jobs: Sequence[SystemJob] = (),
     plugins: Sequence[Plugin] = PLUGINS,
+    drafts: DraftFollower | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Assistant:
     if voice_io is None and lines is None:
@@ -213,6 +214,7 @@ def build_assistant(
             listeners=loaded_plugins,
             storage=store,
             background=background,
+            drafts=drafts,
         )
 
     conversation_sections = [

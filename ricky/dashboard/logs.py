@@ -1,38 +1,39 @@
+from datetime import datetime
+
 from ricky.log_reader import LogEntry, LogsUnavailableError, log_history, log_tail
 
 _TAIL_ENTRIES = 200
-PROBLEM_LEVELS = frozenset({"warn", "error"})
+MIN_LEVELS = frozenset({"warn", "error"})
 
 
-def log_entries(levels: str | None = None) -> dict[str, object]:
+def log_entries(min_level: str | None = None) -> dict[str, object]:
     try:
-        match levels:
+        match min_level:
             case "warn" | "error":
                 scan = log_history()
-                entries = [entry for entry in scan.entries if entry.reaches(levels)]
+                entries = [entry for entry in scan.entries if entry.reaches(min_level)]
                 entries = entries[-_TAIL_ENTRIES:]
             case _:
                 scan = log_tail(_TAIL_ENTRIES)
                 entries = scan.entries
     except LogsUnavailableError as e:
-        return {"available": False, "entries": [], "failure": str(e)}
-    response: dict[str, object] = {
+        return {"available": False, "entries": [], "error": str(e)}
+    return {
         "available": True,
         "entries": [_row(entry) for entry in entries],
+        "error": scan.failure,
     }
-    if scan.failure is not None:
-        response["failure"] = scan.failure
-    return response
 
 
-def counts() -> dict[str, object]:
+def counts(since: datetime) -> dict[str, object]:
     try:
         scan = log_history()
     except LogsUnavailableError:
         return {"errors": 0, "warnings": 0, "available": False}
+    recent = [entry for entry in scan.entries if entry.moment >= since]
     return {
-        "errors": sum(entry.level == "error" for entry in scan.entries),
-        "warnings": sum(entry.level == "warn" for entry in scan.entries),
+        "errors": sum(entry.level == "error" for entry in recent),
+        "warnings": sum(entry.level == "warn" for entry in recent),
         "available": True,
     }
 
@@ -40,8 +41,7 @@ def counts() -> dict[str, object]:
 def _row(entry: LogEntry) -> dict[str, object]:
     return {
         "service": entry.service,
-        "at": entry.moment.timestamp(),
-        "time": entry.moment.astimezone().strftime("%H:%M:%S"),
+        "at_s": entry.moment.timestamp(),
         "level": entry.level,
         "message": entry.message(),
         "source": entry.source,

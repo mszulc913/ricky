@@ -16,6 +16,8 @@ from ricky.llm.types import IncomingMessage, Message, Text, TextDelta
 from ricky.prompts import BACKGROUND_RESULT_RULES, REMINDER_RULES
 from ricky.schedule import (
     BackgroundJobRunner,
+    DueJob,
+    Job,
     JobHistory,
     JobKind,
     JobRun,
@@ -24,6 +26,8 @@ from ricky.schedule import (
     RunStatus,
     Scheduler,
     job_runs,
+    reminder_job_id,
+    reminder_notice,
 )
 from ricky.tasks import BackgroundTasks
 from ricky.tracing import InputKind
@@ -206,3 +210,32 @@ async def test_an_unreadable_jobs_file_is_logged_and_retried_later(tmp_path: Pat
     assert [log["event"] for log in logs] == ["could not read scheduled jobs"]
     assert notified == []
     assert inbox.take() is None
+
+
+@pytest.mark.parametrize(
+    ("notice", "job_id"),
+    [
+        pytest.param(
+            reminder_notice(
+                DueJob(Job(id=42, text="Check the oven.", kind=JobKind.REMINDER, created=NOW), NOW)
+            ),
+            42,
+            id="reminder",
+        ),
+        pytest.param(
+            f"Background job 42 finished: The oven is off.\n{BACKGROUND_RESULT_RULES}",
+            None,
+            id="background-job-result",
+        ),
+        pytest.param(
+            "Background job 42 failed: Reminder job 4 was due at 2026-11-04 06:30: Check the oven.",
+            None,
+            id="reminder-words-inside-another-notice",
+        ),
+        pytest.param("The human has not spoken for 30 seconds.", None, id="silence"),
+    ],
+)
+def test_only_a_reminder_notice_names_a_job(notice: str, job_id: int | None) -> None:
+    found = reminder_job_id(notice)
+
+    assert found == job_id

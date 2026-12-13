@@ -14,7 +14,8 @@ from reachy_mini.motion.move import Move
 from reachy_mini.utils import create_head_pose
 
 from ricky.conversation import Conversation, ConversationState, UtteranceDirection
-from ricky.dashboard.system import Clock, Shell
+from ricky.dashboard.clock import Clock
+from ricky.dashboard.system import DiskUsage, Shell
 from ricky.failures import Failure
 from ricky.fs import File, Mount, PathNotFoundError
 from ricky.llm.completion import CompletionProvider, Request
@@ -654,12 +655,15 @@ class FakeShell(Shell):
         *,
         programs: Collection[str] = ("systemctl",),
         refusal: OSError | None = None,
+        disk: DiskUsage | None = None,
     ) -> None:
         self.result = result
         self.programs = set(programs)
         self.refusal = refusal
+        self.disk = disk
         self.commands: list[list[str]] = []
         self.signals: list[tuple[int, int]] = []
+        self.disk_paths: list[Path] = []
 
     def available(self, program: str) -> bool:
         return program in self.programs
@@ -672,6 +676,10 @@ class FakeShell(Shell):
         if self.refusal is not None:
             raise self.refusal
         self.signals.append((pid, signum))
+
+    def disk_usage(self, path: Path) -> DiskUsage | None:
+        self.disk_paths.append(path)
+        return self.disk
 
 
 class FakeClock(Clock):

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ type Level = Literal["info", "warn", "error"]
 
 _LEVEL_RANKS: dict[str, int] = {"info": 0, "warn": 1, "error": 2}
 _SERVICES = (("assistant", RICKY_SERVICE), ("dashboard", DASHBOARD_SERVICE))
+_HEAD_BYTES = 128
 _RESERVED = frozenset(
     {
         "event",
@@ -60,16 +62,7 @@ class LogScan:
 
 
 def log_history() -> LogScan:
-    global _CACHE
-    signature = _signature()
-    with _CACHE_LOCK:
-        cached = _CACHE
-    if cached is not None and cached.signature == signature:
-        return cached.scan
-    scan = _scan(backups=True)
-    with _CACHE_LOCK:
-        _CACHE = _CachedScan(signature, scan)
-    return scan
+    return _scan(backups=True)
 
 
 def log_tail(per_service: int) -> LogScan:
@@ -114,26 +107,16 @@ def _log_mount_sources() -> dict[PurePosixPath, Path]:
     }
 
 
-@dataclass(frozen=True)
-class _CachedScan:
-    signature: tuple[tuple[str, int, int], ...]
-    scan: LogScan
+@dataclass
+class _ParsedFile:
+    inode: int
+    head: bytes
+    offset: int = 0
+    entries: list[LogEntry] = field(default_factory=list)
 
 
-_CACHE: _CachedScan | None = None
-_CACHE_LOCK = threading.Lock()
-
-
-def _signature() -> tuple[tuple[str, int, int], ...]:
-    signature: list[tuple[str, int, int]] = []
-    for path in _log_files():
-        try:
-            stat = path.stat()
-        except OSError:
-            signature.append((str(path), -1, -1))
-        else:
-            signature.append((str(path), stat.st_mtime_ns, stat.st_size))
-    return tuple(signature)
+_PARSED: dict[Path, _ParsedFile] = {}
+_PARSED_LOCK = threading.Lock()
 
 
 def _log_files() -> list[Path]:
@@ -144,13 +127,16 @@ def _scan(*, backups: bool, tail: int | None = None) -> LogScan:
     entries: list[LogEntry] = []
     available = False
     failure: str | None = None
-    for label, service in _SERVICES:
-        found, service_available, service_failure = _service_entries(
-            label, service, backups=backups
-        )
-        entries.extend(found if tail is None else found[-tail:])
-        available = available or service_available
-        failure = failure or service_failure
+    with _PARSED_LOCK:
+        for label, service in _SERVICES:
+            found, service_available, service_failure = _service_entries(
+                label, service, backups=backups
+            )
+            entries.extend(found if tail is None else found[-tail:])
+            available = available or service_available
+            failure = failure or service_failure
+        for path in set(_PARSED) - set(_log_files()):
+            del _PARSED[path]
     if not available:
         raise LogsUnavailableError(failure or "log files are not available")
     entries.sort(key=lambda entry: entry.moment)
@@ -165,15 +151,38 @@ def _service_entries(
     failure: str | None = None
     for path in log_paths(service) if backups else [log_path(service)]:
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            found = _file_entries(label, path)
         except FileNotFoundError:
+            _PARSED.pop(path, None)
             continue
         except OSError as error:
+            _PARSED.pop(path, None)
             failure = failure or error.strerror or str(error)
             continue
         available = True
-        entries.extend(_parse(label, lines))
+        entries.extend(found)
     return entries, available, failure
+
+
+def _file_entries(label: str, path: Path) -> list[LogEntry]:
+    with path.open("rb") as file:
+        stat = os.fstat(file.fileno())
+        head = file.read(_HEAD_BYTES)
+        parsed = _PARSED.get(path)
+        if (
+            parsed is None
+            or parsed.inode != stat.st_ino
+            or stat.st_size < parsed.offset
+            or not head.startswith(parsed.head)
+        ):
+            parsed = _ParsedFile(stat.st_ino, head)
+            _PARSED[path] = parsed
+        file.seek(parsed.offset)
+        data = file.read()
+    complete = data[: data.rfind(b"\n") + 1]
+    parsed.entries.extend(_parse(label, complete.decode("utf-8", errors="replace").splitlines()))
+    parsed.offset += len(complete)
+    return parsed.entries
 
 
 def _parse(label: str, lines: list[str]) -> list[LogEntry]:

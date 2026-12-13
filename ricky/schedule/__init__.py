@@ -8,7 +8,7 @@ from ricky.schedule.history import (
     latest_run,
 )
 from ricky.schedule.jobs import JOBS, DueJob, Job, JobKind, JobRefusedError, Jobs, JobsFile
-from ricky.schedule.scheduler import Scheduler
+from ricky.schedule.scheduler import Scheduler, reminder_job_id, reminder_notice
 from ricky.schedule.system import SystemJob, SystemScheduler, next_fire
 
 __all__ = [
@@ -30,4 +30,6 @@ __all__ = [
     "job_runs",
     "latest_run",
     "next_fire",
+    "reminder_job_id",
+    "reminder_notice",
 ]

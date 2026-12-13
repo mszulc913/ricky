@@ -19,5 +19,16 @@ def usage_totals(usages: Iterable[Usage]) -> dict[str, float]:
     totals = empty_usage()
     for usage in usages:
         add_usage(totals, usage)
-    totals["total"] = totals["input"] + totals["output"]
-    return totals
+    return usage_report(totals)
+
+
+def usage_report(totals: dict[str, float]) -> dict[str, float]:
+    return {
+        **totals,
+        "total": totals["input"] + totals["output"],
+        "cache_hit_percent": cache_hit_percent(totals["cache_read"], totals["input"]),
+    }
+
+
+def cache_hit_percent(cache_read: float, prompt: float) -> float:
+    return round(100 * cache_read / prompt, 1) if prompt else 0.0

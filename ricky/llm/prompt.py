@@ -1,10 +1,10 @@
 import re
-from dataclasses import dataclass
-from typing import Protocol
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
-_SYSTEM_MARKUP = re.compile(r"<(system-notice|system)\b[^>]*>.*?</\1>", re.DOTALL)
-_UTTERANCE = re.compile(r"<utterance\b([^>]*)>(.*?)</utterance>", re.DOTALL)
-_SPEAKER = re.compile(r'\bspeaker="([^"]*)"')
+_MARKUP = re.compile(r"<(utterance|system-notice|system)\b([^>]*)>(.*?)</\1>", re.DOTALL)
+_ATTRIBUTE = re.compile(r'([\w-]+)="([^"]*)"')
 
 HISTORY_PREAMBLE = """\
 Your recent conversations with the human. Use them as context for this one.\
@@ -71,20 +71,50 @@ def utterance(
     return f"<utterance{rendered}>{text}</utterance>"
 
 
+type PartKind = Literal["text", "utterance", "system-notice", "system"]
+
+_TAGS: dict[str, PartKind] = {
+    "utterance": "utterance",
+    "system-notice": "system-notice",
+    "system": "system",
+}
+
+
+@dataclass(frozen=True)
+class MessagePart:
+    kind: PartKind
+    text: str
+    attributes: Mapping[str, str] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class SpokenPart:
     speaker: str | None
     text: str
 
 
-def spoken_parts(text: str) -> list[SpokenPart]:
-    spoken = _SYSTEM_MARKUP.sub("", text)
+def message_parts(text: str) -> list[MessagePart]:
     parts = []
     position = 0
-    for match in _UTTERANCE.finditer(spoken):
-        speaker = _SPEAKER.search(match[1])
-        parts.append(SpokenPart(None, spoken[position : match.start()]))
-        parts.append(SpokenPart(None if speaker is None else speaker[1], match[2]))
+    for match in _MARKUP.finditer(text):
+        parts.append(MessagePart("text", text[position : match.start()]))
+        parts.append(MessagePart(_TAGS[match[1]], match[3], dict(_ATTRIBUTE.findall(match[2]))))
         position = match.end()
-    parts.append(SpokenPart(None, spoken[position:]))
-    return [part for part in parts if part.text.strip()]
+    parts.append(MessagePart("text", text[position:]))
+    return [part for part in parts if part.text]
+
+
+def spoken_parts(text: str) -> list[SpokenPart]:
+    spoken: list[MessagePart] = []
+    for part in message_parts(text):
+        if part.kind not in ("text", "utterance"):
+            continue
+        if part.kind == "text" and spoken and spoken[-1].kind == "text":
+            spoken[-1] = MessagePart("text", spoken[-1].text + part.text)
+        else:
+            spoken.append(part)
+    return [
+        SpokenPart(part.attributes.get("speaker"), part.text)
+        for part in spoken
+        if part.text.strip()
+    ]

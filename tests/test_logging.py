@@ -267,13 +267,13 @@ def test_the_file_round_trips_through_the_dashboard() -> None:
         "entries": [
             {
                 "service": "assistant",
-                "at": moment.timestamp(),
-                "time": moment.astimezone().strftime("%H:%M:%S"),
+                "at_s": moment.timestamp(),
                 "level": "info",
                 "message": "hello answer=42",
                 "source": __name__,
             }
         ],
+        "error": None,
     }
 
 

@@ -1,23 +1,28 @@
 const ITERATIONS = 600;
+const WARM_ITERATIONS = 150;
 const EXAGGERATED_ITERATIONS = 200;
 const EXAGGERATION = 12;
 const REPORT_EVERY = 25;
 const PERPLEXITY_STEPS = 50;
+const WARM_SHARE = 0.5;
 
 self.onmessage = (event) => {
-  const { vectors, dimensions } = event.data;
+  const { vectors, dimensions, initial } = event.data;
   const count = vectors.length / dimensions;
   if (count < 2) {
     self.postMessage({ done: true, positions: new Float64Array(count * 2) });
     return;
   }
-  const affinities = neighborAffinities(unitRows(vectors, count, dimensions), count, dimensions);
-  const positions = startPositions(count);
+  const rows = unitRows(vectors, count, dimensions);
+  const affinities = neighborAffinities(rows, count, dimensions);
+  const warm = initial && knownShare(initial) >= WARM_SHARE;
+  const positions = warm ? warmPositions(initial, rows, count, dimensions) : startPositions(count);
+  const iterations = warm ? WARM_ITERATIONS : ITERATIONS;
   const velocity = new Float64Array(count * 2);
   const gains = new Float64Array(count * 2).fill(1);
   const learningRate = Math.max(count / EXAGGERATION / 4, 50);
-  for (let step = 0; step < ITERATIONS; step += 1) {
-    const exaggerated = step < EXAGGERATED_ITERATIONS;
+  for (let step = 0; step < iterations; step += 1) {
+    const exaggerated = !warm && step < EXAGGERATED_ITERATIONS;
     const gradient = gradientAt(positions, affinities, count, exaggerated ? EXAGGERATION : 1);
     const momentum = exaggerated ? 0.5 : 0.8;
     for (let index = 0; index < count * 2; index += 1) {
@@ -28,8 +33,37 @@ self.onmessage = (event) => {
     }
     if (step % REPORT_EVERY === 0) self.postMessage({ done: false, step, positions: positions.slice() });
   }
-  self.postMessage({ done: true, step: ITERATIONS, positions });
+  self.postMessage({ done: true, step: iterations, positions });
 };
+
+function knownShare(initial) {
+  let known = 0;
+  for (let index = 0; index < initial.length; index += 2) if (!Number.isNaN(initial[index])) known += 1;
+  return known / (initial.length / 2);
+}
+
+function warmPositions(initial, rows, count, dimensions) {
+  const positions = Float64Array.from(initial);
+  const known = [];
+  for (let index = 0; index < count; index += 1) if (!Number.isNaN(initial[index * 2])) known.push(index);
+  const jitter = startPositions(count);
+  for (let index = 0; index < count; index += 1) {
+    if (!Number.isNaN(initial[index * 2])) continue;
+    let nearest = known[0];
+    let best = -Infinity;
+    for (const other of known) {
+      let dot = 0;
+      for (let column = 0; column < dimensions; column += 1) dot += rows[index * dimensions + column] * rows[other * dimensions + column];
+      if (dot > best) {
+        best = dot;
+        nearest = other;
+      }
+    }
+    positions[index * 2] = initial[nearest * 2] + jitter[index * 2];
+    positions[index * 2 + 1] = initial[nearest * 2 + 1] + jitter[index * 2 + 1];
+  }
+  return positions;
+}
 
 function unitRows(vectors, count, dimensions) {
   const rows = new Float64Array(count * dimensions);

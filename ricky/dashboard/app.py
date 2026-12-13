@@ -1,51 +1,73 @@
 import asyncio
 import json
-import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import suppress
+from datetime import UTC, datetime
 from functools import partial
 from http.cookies import SimpleCookie
 from pathlib import Path
+from typing import Any
 
 from aiohttp import hdrs, web
 from aiohttp.typedefs import Handler
+from pydantic import BaseModel, ValidationError
 
-from ricky.config.errors import ConfigError
 from ricky.config.root import Config
 from ricky.config.sections import DashboardConfig
 from ricky.config.store import ConfigStore
-from ricky.dashboard import data, logs, pages, queries, system, voices
+from ricky.dashboard import conversations, data, logs, pages, queries, system, voices
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,
     LoginLimiter,
+    TokenSource,
     ensure_token,
     session_cookie,
     token_matches,
     valid_session,
 )
+from ricky.dashboard.clock import Clock, SystemClock
+from ricky.dashboard.conversations import (
+    ConversationFeed,
+    DraftEvent,
+    EntriesEvent,
+    FeedEvent,
+    RowEvent,
+    TurnsEvent,
+)
 from ricky.dashboard.errors import DashboardError
 from ricky.dashboard.listening import ListeningFeed
 from ricky.dashboard.network import dashboard_urls, local_addresses
-from ricky.dashboard.sessions import EntriesEvent, SessionEvent, SessionFeed
+from ricky.dashboard.subscription import Subscription
 from ricky.dashboard.tls import ensure_certificate, server_context
-from ricky.llm.storage import CONVERSATIONS
+from ricky.listening import ListeningSample
 from ricky.logging import get_logger
-from ricky.paths import dashboard_dir, listening_socket_path, telemetry_path
+from ricky.paths import dashboard_dir, drafts_socket_path, listening_socket_path
 from ricky.privacy_state import PrivacyMode
-from ricky.storage import Storage
 
 logger = get_logger()
 
+STREAM_CHECK_SECONDS = 1.0
 _COOKIE = "ricky_session"
 _STATIC = Path(__file__).parent / "static"
+_LOG_COUNT_SECONDS = 24 * 60 * 60
 _CONFIG_STORE = web.AppKey("config_store", ConfigStore)
+_TOKENS = web.AppKey("tokens", TokenSource)
+_CLOCK = web.AppKey("clock", Clock)
 _MACHINE = web.AppKey("machine", system.Machine)
 _METRICS = web.AppKey("metrics", system.MetricsHistory)
 _LISTENING = web.AppKey("listening", ListeningFeed)
-_SESSIONS = web.AppKey("sessions", SessionFeed)
+_CONVERSATIONS = web.AppKey("conversations", ConversationFeed)
 _REDIRECT = web.AppKey("redirect", web.AppRunner)
 _SESSION_TOKEN = web.RequestKey("session_token", str)
-_LISTENING_CLOCK_EVERY = 1.0
+_VOICE_ROUTES: tuple[tuple[str, type[BaseModel], Callable[[Config, Any], None]], ...] = (
+    ("name", voices.NameVoice, voices.name_voice),
+    ("assign", voices.AssignVoice, voices.assign_voice),
+    ("unassign", voices.UnassignVoice, voices.unassign_voice),
+    ("name-group", voices.NameVoice, voices.name_group),
+    ("assign-group", voices.AssignVoice, voices.assign_group),
+    ("rename", voices.RenamePerson, voices.rename_person),
+    ("forget", voices.ForgetPerson, voices.forget_person),
+)
 
 
 def run_dashboard(config_store: ConfigStore) -> None:
@@ -68,23 +90,25 @@ def run_dashboard(config_store: ConfigStore) -> None:
         port=config.port,
         ssl_context=server_context(cert, key),
         print=None,
+        access_log=None,
     )
 
 
-def create_app(config_store: ConfigStore, machine: system.Machine) -> web.Application:
-    app = web.Application(middlewares=[_errors, _auth])
+def create_app(
+    config_store: ConfigStore, machine: system.Machine, clock: Clock = SystemClock()
+) -> web.Application:
+    app = web.Application(middlewares=[_errors, _auth, _dashboard_header])
     app[_CONFIG_STORE] = config_store
+    app[_TOKENS] = TokenSource(config_store)
+    app[_CLOCK] = clock
     app[_MACHINE] = machine
     app[_METRICS] = system.MetricsHistory(machine)
     app[_LISTENING] = ListeningFeed(listening_socket_path())
-    app[_SESSIONS] = SessionFeed(
-        lambda: Storage(config_store.current.storage.root).directory(CONVERSATIONS)
+    app[_CONVERSATIONS] = ConversationFeed(
+        lambda: config_store.current, drafts_socket_path(), clock
     )
-    app.on_startup.append(_start_metrics)
-    app.on_startup.append(_start_listening)
-    app.on_startup.append(_start_sessions)
-    app.on_shutdown.append(_stop_sessions)
-    app.on_shutdown.append(_stop_listening)
+    app.on_startup.append(_start_feeds)
+    app.on_shutdown.append(_stop_feeds)
     app.on_cleanup.append(_stop_metrics)
     app.on_response_prepare.append(_add_security_headers)
     app.on_response_prepare.append(_refresh_session)
@@ -93,15 +117,16 @@ def create_app(config_store: ConfigStore, machine: system.Machine) -> web.Applic
     for page in pages.PAGES:
         app.router.add_get(f"/{page.name}", _page(page))
     app.router.add_get("/login", _login_page)
-    app.router.add_post("/login", _login(LoginLimiter()))
+    app.router.add_post("/login", _login(LoginLimiter(clock)))
     app.router.add_post("/logout", _logout)
     app.router.add_get("/api/status", _status)
-    app.router.add_get("/api/vitals", _vitals)
+    app.router.add_get("/api/vitals/current", _vitals_current)
+    app.router.add_get("/api/vitals/history", _vitals_history)
     app.router.add_get("/api/listening/stream", _listening_stream)
-    app.router.add_get("/api/conversations", _sessions)
-    app.router.add_get("/api/conversations/stream", _sessions_stream)
-    app.router.add_get("/api/conversations/{session_id}", _session)
-    app.router.add_get("/api/conversations/{session_id}/export", _export_session)
+    app.router.add_get("/api/conversations", _conversations)
+    app.router.add_get("/api/conversations/stream", _conversations_stream)
+    app.router.add_get("/api/conversations/{conversation_id}", _conversation)
+    app.router.add_get("/api/conversations/{conversation_id}/export", _export_conversation)
     for kind in data.RECORDING_KINDS:
         app.router.add_get(f"/api/{kind}", _recordings(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}", _recording(kind))
@@ -109,13 +134,8 @@ def create_app(config_store: ConfigStore, machine: system.Machine) -> web.Applic
     app.router.add_get("/api/photos/{photo_id}", _photo)
     app.router.add_get("/api/voices", _voices)
     app.router.add_get("/api/voices/map", _voice_map)
-    app.router.add_post("/api/voices/check", _voice_action(_check_voice))
-    app.router.add_post("/api/voices/name-group", _voice_action(_name_voice_group))
-    app.router.add_post("/api/voices/promote-group", _voice_action(_promote_voice_group))
-    app.router.add_post("/api/voices/rename", _voice_action(_rename_speaker))
-    app.router.add_post("/api/voices/forget", _voice_action(_forget_speaker))
-    app.router.add_post("/api/voices/assign", _voice_action(_assign_voice))
-    app.router.add_post("/api/voices/unassign", _voice_action(_unassign_voice))
+    for name, request_type, action in _VOICE_ROUTES:
+        app.router.add_post(f"/api/voices/{name}", _voice_action(request_type, action))
     app.router.add_get("/api/memory", _memory)
     app.router.add_get("/api/jobs", _jobs)
     app.router.add_get("/api/jobs/history", _job_history)
@@ -136,21 +156,30 @@ async def _errors(request: web.Request, handler: Handler) -> web.StreamResponse:
     try:
         return await handler(request)
     except DashboardError as error:
-        if request.path.startswith("/api/"):
-            return web.json_response({"error": str(error)}, status=400)
-        return web.Response(text=str(error), status=400)
+        return web.json_response({"error": str(error)}, status=400)
 
 
 @web.middleware
 async def _auth(request: web.Request, handler: Handler) -> web.StreamResponse:
     if request.path == "/login" or request.path.startswith("/static/"):
         return await handler(request)
-    token = _reload_token(request)
-    if not valid_session(token, request.cookies.get(_COOKIE, "")):
+    token = request.app[_TOKENS].token()
+    if not _signed_in(request, token):
         if request.path.startswith("/api/"):
             return web.json_response({"error": "login required"}, status=401)
         raise web.HTTPFound("/login")
     request[_SESSION_TOKEN] = token
+    return await handler(request)
+
+
+@web.middleware
+async def _dashboard_header(request: web.Request, handler: Handler) -> web.StreamResponse:
+    if (
+        request.method != hdrs.METH_GET
+        and request.path.startswith("/api/")
+        and request.headers.get("X-Dashboard") != "1"
+    ):
+        return web.json_response({"error": "missing request header"}, status=403)
     return await handler(request)
 
 
@@ -167,7 +196,7 @@ async def _refresh_session(request: web.Request, response: web.StreamResponse) -
     token = request.get(_SESSION_TOKEN)
     if token is None or _COOKIE in response.cookies:
         return
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request.app[_CLOCK].time())
 
 
 async def _root(_request: web.Request) -> web.StreamResponse:
@@ -178,7 +207,7 @@ def _page(page: pages.Page) -> Handler:
     async def handler(request: web.Request) -> web.StreamResponse:
         config = request.app[_CONFIG_STORE].current
         return web.Response(
-            text=pages.page(config, page, host=request.host),
+            text=pages.page_html(config, page),
             content_type="text/html",
         )
 
@@ -186,16 +215,16 @@ def _page(page: pages.Page) -> Handler:
 
 
 async def _login_page(_request: web.Request) -> web.StreamResponse:
-    return web.Response(text=pages.login(), content_type="text/html")
+    return web.Response(text=pages.login_html(), content_type="text/html")
 
 
 def _login(limiter: LoginLimiter) -> Handler:
     async def handler(request: web.Request) -> web.StreamResponse:
-        token = _reload_token(request)
+        token = request.app[_TOKENS].token()
         client = request.remote or "unknown"
         if not limiter.allowed(client):
             return web.Response(
-                text=pages.login(error="Too many attempts. Wait one minute."),
+                text=pages.login_html(error="Too many attempts. Wait one minute."),
                 content_type="text/html",
                 status=429,
             )
@@ -204,13 +233,13 @@ def _login(limiter: LoginLimiter) -> Handler:
         if not token_matches(token, candidate):
             limiter.record_failure(client)
             return web.Response(
-                text=pages.login(error="The token is not correct."),
+                text=pages.login_html(error="The token is not correct."),
                 content_type="text/html",
                 status=401,
             )
         limiter.reset(client)
         response = web.HTTPFound("/vitals")
-        _set_session_cookie(response, token)
+        _set_session_cookie(response, token, request.app[_CLOCK].time())
         raise response
 
     return handler
@@ -223,108 +252,84 @@ async def _logout(_request: web.Request) -> web.StreamResponse:
 
 
 async def _status(request: web.Request) -> web.Response:
-    state, counts = await asyncio.gather(
-        asyncio.to_thread(request.app[_MACHINE].state),
-        asyncio.to_thread(logs.counts),
+    machine = request.app[_MACHINE]
+    online, privacy = await asyncio.gather(
+        asyncio.to_thread(machine.online), asyncio.to_thread(machine.privacy)
     )
-    service = state.get("assistant_service")
-    online = isinstance(service, dict) and service.get("state") == "active"
+    return web.json_response({"online": online, "privacy": privacy})
+
+
+async def _vitals_current(request: web.Request) -> web.Response:
+    now = request.app[_CLOCK].time()
+    config = request.app[_CONFIG_STORE].current
+    result, log_counts, speaker_names = await asyncio.gather(
+        asyncio.to_thread(queries.current_vitals, int(now * 1_000_000_000)),
+        asyncio.to_thread(logs.counts, datetime.fromtimestamp(now - _LOG_COUNT_SECONDS, UTC)),
+        asyncio.to_thread(voices.speaker_names, config),
+    )
     return web.json_response(
         {
-            "online": online,
-            "assistant_service": service,
-            "privacy": state["privacy"],
-            "telemetry_available": telemetry_path().is_file(),
-            "logs": counts,
+            **result,
+            "wake_thresholds": {
+                "threshold": config.wake.threshold,
+                "trusted_threshold": config.wake.trusted_threshold,
+            },
+            "log_counts": log_counts,
+            "speaker_names": speaker_names,
         }
     )
 
 
-async def _vitals(request: web.Request) -> web.Response:
-    result = await asyncio.to_thread(queries.overview, time.time_ns())
-    wake_config = request.app[_CONFIG_STORE].current.wake
-    thresholds = {
-        "threshold": wake_config.threshold,
-        "trusted_threshold": wake_config.trusted_threshold,
-    }
-    return web.json_response({**result, "wake_thresholds": thresholds})
+async def _vitals_history(request: web.Request) -> web.Response:
+    now_ns = int(request.app[_CLOCK].time() * 1_000_000_000)
+    history, titles = await asyncio.gather(
+        asyncio.to_thread(queries.vitals_history, now_ns),
+        request.app[_CONVERSATIONS].titles(),
+    )
+    conversations = [
+        {**point, "title": titles.get(str(point["id"]))} for point in history["conversations"]
+    ]
+    return web.json_response({**history, "conversations": conversations})
 
 
 async def _listening_stream(request: web.Request) -> web.StreamResponse:
     feed = request.app[_LISTENING]
-    response = web.StreamResponse(
-        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"}
-    )
-    await response.prepare(request)
-    with feed.subscribe() as subscription, suppress(ConnectionResetError):
-        await _send_event(response, "samples", [sample.model_dump() for sample in feed.recent()])
-        clock_due = 0.0
-        while True:
-            if time.monotonic() >= clock_due:
-                if not valid_session(_reload_token(request), request.cookies.get(_COOKIE, "")):
-                    break
-                await _send_event(response, "clock", {"now_ns": time.time_ns()})
-                clock_due = time.monotonic() + _LISTENING_CLOCK_EVERY
-            try:
-                async with asyncio.timeout(clock_due - time.monotonic()):
-                    batch = await subscription.next_batch()
-            except TimeoutError:
-                continue
-            if batch is None:
-                break
-            await _send_event(response, "samples", [sample.model_dump() for sample in batch])
-    return response
+    with feed.subscribe() as subscription:
+        return await _serve_events(
+            request,
+            subscription,
+            _listening_events,
+            initial=_listening_events(feed.recent()),
+        )
 
 
-async def _sessions(request: web.Request) -> web.Response:
+async def _conversations(request: web.Request) -> web.Response:
+    rows = await request.app[_CONVERSATIONS].rows(request.query.get("q", ""))
+    return web.json_response({"conversations": rows})
+
+
+async def _conversations_stream(request: web.Request) -> web.StreamResponse:
+    with request.app[_CONVERSATIONS].subscribe() as subscription:
+        return await _serve_events(request, subscription, _feed_events)
+
+
+async def _conversation(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
-    rows = await data.sessions(config, request.query.get("q", ""))
-    return web.json_response({"sessions": rows})
-
-
-async def _sessions_stream(request: web.Request) -> web.StreamResponse:
-    feed = request.app[_SESSIONS]
-    response = web.StreamResponse(
-        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"}
+    detail = await asyncio.to_thread(
+        conversations.conversation_detail, config, request.match_info["conversation_id"]
     )
-    await response.prepare(request)
-    with feed.subscribe() as subscription, suppress(ConnectionResetError):
-        check_due = 0.0
-        while True:
-            if time.monotonic() >= check_due:
-                if not valid_session(_reload_token(request), request.cookies.get(_COOKIE, "")):
-                    break
-                check_due = time.monotonic() + 1.0
-            try:
-                async with asyncio.timeout(max(0.01, check_due - time.monotonic())):
-                    event = await subscription.next()
-            except TimeoutError:
-                continue
-            match event:
-                case None:
-                    break
-                case SessionEvent(session=session):
-                    await _send_event(response, "session", {"session": session})
-                case EntriesEvent(session_id=session_id, entries=entries):
-                    await _send_event(
-                        response, "entries", {"session_id": session_id, "entries": entries}
-                    )
-    return response
-
-
-async def _session(request: web.Request) -> web.Response:
-    config = request.app[_CONFIG_STORE].current
-    detail = await data.session_detail(config, request.match_info["session_id"])
     if detail is None:
-        return web.json_response({"error": "session not found"}, status=404)
+        return web.json_response({"error": "conversation not found"}, status=404)
     return web.json_response(detail)
 
 
-async def _export_session(request: web.Request) -> web.StreamResponse:
+async def _export_conversation(request: web.Request) -> web.StreamResponse:
     config = request.app[_CONFIG_STORE].current
-    path = data.session_file(config, request.match_info["session_id"])
+    path = await asyncio.to_thread(
+        conversations.conversation_file, config, request.match_info["conversation_id"]
+    )
     if path is None:
-        return web.json_response({"error": "session not found"}, status=404)
+        return web.json_response({"error": "conversation not found"}, status=404)
     return web.FileResponse(
         path,
         headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
@@ -354,7 +359,9 @@ def _recording(kind: data.RecordingKind) -> Handler:
 def _recording_audio(kind: data.RecordingKind) -> Handler:
     async def handler(request: web.Request) -> web.StreamResponse:
         config = request.app[_CONFIG_STORE].current
-        path = data.recording_file(config, kind, request.match_info["recording_id"])
+        path = await asyncio.to_thread(
+            data.recording_file, config, kind, request.match_info["recording_id"]
+        )
         if path is None:
             return web.json_response({"error": "recording not found"}, status=404)
         return web.FileResponse(path, headers={"Content-Type": "audio/wav"})
@@ -364,7 +371,7 @@ def _recording_audio(kind: data.RecordingKind) -> Handler:
 
 async def _photo(request: web.Request) -> web.StreamResponse:
     config = request.app[_CONFIG_STORE].current
-    path = data.photo_file(config, request.match_info["photo_id"])
+    path = await asyncio.to_thread(data.photo_file, config, request.match_info["photo_id"])
     if path is None:
         return web.json_response({"error": "photo not found"}, status=404)
     return web.FileResponse(path, headers={"Content-Type": "image/jpeg"})
@@ -380,55 +387,18 @@ async def _voice_map(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(voices.voice_map, config))
 
 
-def _voice_action(action: Callable[[Config, dict[str, object]], None]) -> Handler:
+def _voice_action[R: BaseModel](
+    request_type: type[R], action: Callable[[Config, R], None]
+) -> Handler:
     async def handler(request: web.Request) -> web.Response:
-        if request.headers.get("X-Dashboard") != "1":
-            return web.Response(text="missing request header", status=403)
         try:
-            body = await request.json()
-        except json.JSONDecodeError as error:
-            raise DashboardError("the request body is not JSON") from error
-        if not isinstance(body, dict):
-            raise DashboardError("the request body is not a JSON object")
+            body = request_type.model_validate_json(await request.read())
+        except ValidationError as error:
+            raise DashboardError(_invalid_body(error)) from error
         await asyncio.to_thread(action, request.app[_CONFIG_STORE].current, body)
         return web.Response(status=204)
 
     return handler
-
-
-def _check_voice(config: Config, body: dict[str, object]) -> None:
-    voices.check(config, _text(body, "key"), _text(body, "name"))
-
-
-def _name_voice_group(config: Config, body: dict[str, object]) -> None:
-    voices.name_group(config, _text(body, "key"), _text(body, "name"))
-
-
-def _promote_voice_group(config: Config, body: dict[str, object]) -> None:
-    voices.promote_group(config, _text(body, "key"), _text(body, "speaker_id"))
-
-
-def _rename_speaker(config: Config, body: dict[str, object]) -> None:
-    voices.rename(config, _text(body, "speaker_id"), _text(body, "name"))
-
-
-def _forget_speaker(config: Config, body: dict[str, object]) -> None:
-    voices.forget(config, _text(body, "speaker_id"))
-
-
-def _assign_voice(config: Config, body: dict[str, object]) -> None:
-    voices.assign(config, _text(body, "key"), _text(body, "speaker_id"))
-
-
-def _unassign_voice(config: Config, body: dict[str, object]) -> None:
-    voices.unassign(config, _text(body, "key"))
-
-
-def _text(body: dict[str, object], field: str) -> str:
-    value = body.get(field)
-    if not isinstance(value, str):
-        raise DashboardError(f"{field} must be a string")
-    return value
 
 
 async def _memory(request: web.Request) -> web.Response:
@@ -449,51 +419,118 @@ async def _job_history(request: web.Request) -> web.Response:
 
 async def _config(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
-    return web.json_response({"options": data.settings(config)})
+    return web.json_response({"options": await asyncio.to_thread(data.config_values, config)})
 
 
 async def _system(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     machine = request.app[_MACHINE]
     metrics = request.app[_METRICS]
-    levels = request.query.get("levels")
-    levels = levels if levels in logs.PROBLEM_LEVELS else None
-    health, state, log_entries = await asyncio.gather(
+    level = request.query.get("level")
+    min_level = level if level in logs.MIN_LEVELS else None
+    health, services, log_entries = await asyncio.gather(
         asyncio.to_thread(machine.health, config, metrics.latest()),
-        asyncio.to_thread(machine.state),
-        asyncio.to_thread(logs.log_entries, levels),
+        asyncio.to_thread(machine.services),
+        asyncio.to_thread(logs.log_entries, min_level),
     )
     return web.json_response(
-        {"health": health, "history": metrics.report(), "system": state, "logs": log_entries}
+        {
+            "health": health,
+            "history": metrics.snapshot(),
+            "services": services,
+            "logs": log_entries,
+        }
     )
 
 
 def _action(action: Callable[[], None]) -> Handler:
-    async def handler(request: web.Request) -> web.Response:
-        if request.headers.get("X-Dashboard") != "1":
-            return web.Response(text="missing request header", status=403)
+    async def handler(_request: web.Request) -> web.Response:
         await asyncio.to_thread(action)
         return web.Response(status=204)
 
     return handler
 
 
-def _reload_token(request: web.Request) -> str:
-    config_store = request.app[_CONFIG_STORE]
-    try:
-        config_store.reload()
-    except ConfigError as error:
-        logger.warning("could not reload the settings", error=str(error))
-    return config_store.current.dashboard.token
+async def _serve_events[T](
+    request: web.Request,
+    subscription: Subscription[T],
+    encode: Callable[[list[T]], Iterable[tuple[str, object]]],
+    *,
+    initial: Iterable[tuple[str, object]] = (),
+) -> web.StreamResponse:
+    clock = request.app[_CLOCK]
+    response = web.StreamResponse(
+        headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"}
+    )
+    await response.prepare(request)
+    with suppress(ConnectionResetError):
+        for name, payload in initial:
+            await _send_event(response, name, payload)
+        check_due = clock.monotonic()
+        while True:
+            if clock.monotonic() >= check_due:
+                if not _signed_in(request, request.app[_TOKENS].token()):
+                    break
+                await _send_event(response, "clock", {"now_ns": int(clock.time() * 1e9)})
+                check_due = clock.monotonic() + STREAM_CHECK_SECONDS
+            try:
+                async with asyncio.timeout(max(0.01, check_due - clock.monotonic())):
+                    batch = await subscription.next_batch()
+            except TimeoutError:
+                continue
+            if batch is None:
+                break
+            for name, payload in encode(batch):
+                await _send_event(response, name, payload)
+    return response
 
 
-async def _send_event(response: web.StreamResponse, event: str, data: object) -> None:
-    await response.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
+def _listening_events(batch: list[ListeningSample]) -> list[tuple[str, object]]:
+    return [("samples", [sample.model_dump() for sample in batch])]
 
 
-def _set_session_cookie(response: web.StreamResponse, token: str) -> None:
+def _feed_events(batch: list[FeedEvent]) -> Iterator[tuple[str, object]]:
+    for event in batch:
+        match event:
+            case RowEvent(row=row):
+                yield "conversation", row
+            case EntriesEvent(conversation_id=conversation_id, entries=entries):
+                yield "entries", {"conversation_id": conversation_id, "entries": entries}
+            case TurnsEvent(
+                conversation_id=conversation_id, turns=turns, recording_ids=recording_ids
+            ):
+                yield (
+                    "turns",
+                    {
+                        "conversation_id": conversation_id,
+                        "turns": turns,
+                        "recording_ids": recording_ids,
+                    },
+                )
+            case DraftEvent(draft=draft):
+                yield "draft", draft
+
+
+async def _send_event(response: web.StreamResponse, name: str, payload: object) -> None:
+    await response.write(f"event: {name}\ndata: {json.dumps(payload)}\n\n".encode())
+
+
+def _signed_in(request: web.Request, token: str) -> bool:
+    cookie = request.cookies.get(_COOKIE, "")
+    return valid_session(token, cookie, request.app[_CLOCK].time())
+
+
+def _invalid_body(error: ValidationError) -> str:
+    problems = [
+        f"{'.'.join(str(part) for part in item['loc']) or 'body'}: {item['msg']}"
+        for item in error.errors()
+    ]
+    return f"the request body is not valid ({'; '.join(problems)})"
+
+
+def _set_session_cookie(response: web.StreamResponse, token: str, now: float) -> None:
     cookie = SimpleCookie()
-    cookie[_COOKIE] = session_cookie(token)
+    cookie[_COOKIE] = session_cookie(token, now)
     morsel = cookie[_COOKIE]
     morsel["max-age"] = str(SESSION_MAX_AGE)
     morsel["httponly"] = True
@@ -503,28 +540,19 @@ def _set_session_cookie(response: web.StreamResponse, token: str) -> None:
     response.headers.add(hdrs.SET_COOKIE, morsel.OutputString())
 
 
-async def _start_metrics(app: web.Application) -> None:
+async def _start_feeds(app: web.Application) -> None:
     app[_METRICS].start()
+    await app[_LISTENING].start()
+    await app[_CONVERSATIONS].start()
+
+
+async def _stop_feeds(app: web.Application) -> None:
+    await app[_CONVERSATIONS].stop()
+    app[_LISTENING].stop()
 
 
 async def _stop_metrics(app: web.Application) -> None:
     await app[_METRICS].stop()
-
-
-async def _start_listening(app: web.Application) -> None:
-    await app[_LISTENING].start()
-
-
-async def _stop_listening(app: web.Application) -> None:
-    app[_LISTENING].stop()
-
-
-async def _start_sessions(app: web.Application) -> None:
-    await app[_SESSIONS].start()
-
-
-async def _stop_sessions(app: web.Application) -> None:
-    await app[_SESSIONS].stop()
 
 
 def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:
@@ -543,7 +571,8 @@ def _serve_redirects(app: web.Application, config: DashboardConfig) -> None:
         app[_REDIRECT] = runner
 
     async def stop(app: web.Application) -> None:
-        if (runner := app.get(_REDIRECT)) is not None:
+        runner = app.get(_REDIRECT)
+        if runner is not None:
             await runner.cleanup()
 
     app.on_startup.append(start)

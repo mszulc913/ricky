@@ -1,17 +1,17 @@
 import asyncio
+import math
 import os
 import shutil
 import subprocess
-import time
 from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from ricky.config.root import Config
+from ricky.dashboard.clock import Clock, SystemClock
 from ricky.dashboard.errors import DashboardError
-from ricky.dashboard.network import host_addresses, interfaces
 from ricky.logging import get_logger
 from ricky.paths import privacy_state_path
 from ricky.privacy_state import PrivacyMode, PrivacyStore
@@ -22,7 +22,14 @@ logger = get_logger()
 _REACHY_SERVICE = "reachy-mini-daemon.service"
 _SAMPLE_SECONDS = 30
 _WINDOW_SECONDS = 24 * 60 * 60
+_HISTORY_POINTS = 80
 _COMMAND_TIMEOUT_SECONDS = 5
+
+
+class DiskUsage(NamedTuple):
+    total: int
+    used: int
+    free: int
 
 
 class Shell(Protocol):
@@ -32,13 +39,7 @@ class Shell(Protocol):
 
     def signal(self, pid: int, signum: int) -> None: ...
 
-
-class Clock(Protocol):
-    def time(self) -> float: ...
-
-    def monotonic(self) -> float: ...
-
-    async def sleep(self, seconds: float) -> None: ...
+    def disk_usage(self, path: Path) -> DiskUsage | None: ...
 
 
 class LocalShell:
@@ -55,21 +56,16 @@ class LocalShell:
     def signal(self, pid: int, signum: int) -> None:
         os.kill(pid, signum)
 
-
-class SystemClock:
-    def time(self) -> float:
-        return time.time()
-
-    def monotonic(self) -> float:
-        return time.monotonic()
-
-    async def sleep(self, seconds: float) -> None:
-        await asyncio.sleep(seconds)
+    def disk_usage(self, path: Path) -> DiskUsage | None:
+        with suppress(OSError):
+            usage = shutil.disk_usage(path if path.exists() else Path("/"))
+            return DiskUsage(usage.total, usage.used, usage.free)
+        return None
 
 
 @dataclass(frozen=True)
-class _Sample:
-    at: float
+class MetricsSample:
+    at_s: float
     cpu_percent: float | None
     memory_used: int
     memory_total: int
@@ -90,45 +86,33 @@ class Machine:
         self._process = _ProcessSampler(root / "proc", clock)
         self._privacy = PrivacyStore(privacy_state_path())
 
-    def health(self, config: Config, sample: _Sample | None) -> dict[str, object]:
+    def health(self, config: Config, sample: MetricsSample | None) -> dict[str, object]:
+        usage = self._shell.disk_usage(config.storage.root)
         return {
             "cpu_percent": None if sample is None else sample.cpu_percent,
-            "load": [round(value, 2) for value in os.getloadavg()],
+            "load": self._load(),
             "memory": self.memory(),
-            "disk": {
-                "data": _disk(config.storage.root),
-                "config": _disk(Path(config.persona.path).parent),
-            },
+            "disk": None if usage is None else usage._asdict(),
             "temperature_c": self.temperature(),
             "uptime_seconds": self._uptime(),
-            "assistant_process": self._assistant_process(),
             "interfaces": self._interfaces(),
-            "reachy": self.service_state(_REACHY_SERVICE),
         }
 
-    def state(self) -> dict[str, object]:
-        systemctl_available = self._shell.available("systemctl")
+    def services(self) -> dict[str, object]:
+        assistant, reachy = self._units()
+        process = self._process_usage(_pid(assistant))
         return {
-            "systemctl_available": systemctl_available,
-            "assistant_service": (
-                self.service_state(RICKY_SERVICE) if systemctl_available else None
-            ),
-            "privacy": self._privacy.read(),
+            "assistant": {**_unit_state(assistant), "process": process},
+            "reachy": _unit_state(reachy),
+            "privacy": self.privacy(),
         }
 
-    def service_state(self, service: str) -> dict[str, object]:
-        if not self._shell.available("systemctl"):
-            return {"state": "unavailable"}
-        result = self._shell.run(
-            ["systemctl", "show", "-p", "ActiveState", "-p", "SubState", "--value", service]
-        )
-        if result is None:
-            return {"state": "unknown"}
-        values = result.stdout.splitlines()
-        return {
-            "state": values[0] if values else "unknown",
-            "substate": values[1] if values else "",
-        }
+    def online(self) -> bool:
+        assistant, _reachy = self._units()
+        return assistant.get("ActiveState") == "active"
+
+    def privacy(self) -> PrivacyMode:
+        return self._privacy.read()
 
     def restart_assistant(self) -> None:
         result = self._shell.run(["sudo", "-n", "systemctl", "restart", RICKY_SERVICE])
@@ -147,7 +131,8 @@ class Machine:
             self._privacy.write(mode)
         except OSError as error:
             raise DashboardError(f"could not save the privacy mode: {error.strerror}") from error
-        pid = self._assistant_pid()
+        assistant, _reachy = self._units()
+        pid = _pid(assistant)
         if pid is not None:
             self._signal(pid, PRIVACY_SIGNAL)
 
@@ -184,8 +169,35 @@ class Machine:
     def cpu_percent(self) -> float | None:
         return self._cpu.read()
 
+    def _units(self) -> tuple[dict[str, str], dict[str, str]]:
+        if not self._shell.available("systemctl"):
+            return {"ActiveState": "unavailable"}, {"ActiveState": "unavailable"}
+        result = self._shell.run(
+            [
+                "systemctl",
+                "show",
+                "-p",
+                "ActiveState",
+                "-p",
+                "SubState",
+                "-p",
+                "MainPID",
+                RICKY_SERVICE,
+                _REACHY_SERVICE,
+            ]
+        )
+        if result is None:
+            return {"ActiveState": "unknown"}, {"ActiveState": "unknown"}
+        units = [
+            dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+            for block in result.stdout.strip().split("\n\n")
+        ]
+        units += [{}] * (2 - len(units))
+        return units[0], units[1]
+
     def _signal_assistant(self, signum: int) -> None:
-        pid = self._assistant_pid()
+        assistant, _reachy = self._units()
+        pid = _pid(assistant)
         if pid is None:
             raise DashboardError("the assistant is not running")
         self._signal(pid, signum)
@@ -196,15 +208,21 @@ class Machine:
         except OSError as error:
             raise DashboardError(error.strerror or str(error)) from error
 
+    def _load(self) -> list[float] | None:
+        with suppress(OSError, ValueError):
+            loadavg = (self._root / "proc" / "loadavg").read_text(encoding="utf-8").split()
+            return [float(value) for value in loadavg[:3]]
+        return None
+
     def _uptime(self) -> float | None:
         with suppress(OSError, ValueError):
             uptime = self._root / "proc" / "uptime"
             return float(uptime.read_text(encoding="utf-8").split()[0])
         return None
 
-    def _assistant_process(self) -> dict[str, object] | None:
-        pid = self._assistant_pid()
+    def _process_usage(self, pid: int | None) -> dict[str, object] | None:
         if pid is None:
+            self._process.read(None)
             return None
         rss = None
         with suppress(OSError):
@@ -212,23 +230,23 @@ class Machine:
             for line in status.read_text(encoding="utf-8").splitlines():
                 if line.startswith("VmRSS:"):
                     rss = int(line.split()[1]) * 1024
-        return {"pid": pid, "rss": rss, "cpu_percent": self._process.read(pid)}
-
-    def _assistant_pid(self) -> int | None:
-        if not self._shell.available("systemctl"):
-            return None
-        result = self._shell.run(["systemctl", "show", "-p", "MainPID", "--value", RICKY_SERVICE])
-        if result is None or not result.stdout.strip().isdigit():
-            return None
-        pid = int(result.stdout.strip())
-        return pid or None
+        return {"pid": pid, "rss_bytes": rss, "cpu_percent": self._process.read(pid)}
 
     def _interfaces(self) -> list[dict[str, str]]:
         if not self._shell.available("ip"):
-            return [{"name": "host", "address": address, "mac": ""} for address in host_addresses()]
+            return []
+        result = self._shell.run(["ip", "-o", "-4", "addr", "show"])
+        if result is None:
+            return []
+        rows = [line.split() for line in result.stdout.splitlines()]
         return [
-            {"name": interface.name, "address": interface.address, "mac": self._mac(interface.name)}
-            for interface in interfaces()
+            {
+                "name": parts[1].rstrip(":"),
+                "address": parts[3].split("/")[0],
+                "mac": self._mac(parts[1].rstrip(":")),
+            }
+            for parts in rows
+            if len(parts) > 3 and parts[2] == "inet"
         ]
 
     def _mac(self, name: str) -> str:
@@ -245,7 +263,7 @@ class MetricsHistory:
         self._machine = machine
         self._interval = interval
         self._window = window
-        self._samples: deque[_Sample] = deque()
+        self._samples: deque[MetricsSample] = deque()
         self._task: asyncio.Task[None] | None = None
 
     def record(self) -> None:
@@ -256,29 +274,38 @@ class MetricsHistory:
         except (OSError, ValueError):
             cpu_percent = None
         self._samples.append(
-            _Sample(now, cpu_percent, memory["used"], memory["total"], self._machine.temperature())
+            MetricsSample(
+                now, cpu_percent, memory["used"], memory["total"], self._machine.temperature()
+            )
         )
-        while self._samples and now - self._samples[0].at > self._window:
+        while self._samples and now - self._samples[0].at_s > self._window:
             self._samples.popleft()
 
-    def latest(self) -> _Sample | None:
+    def latest(self) -> MetricsSample | None:
         return self._samples[-1] if self._samples else None
 
-    def report(self) -> dict[str, object]:
-        until = self._samples[-1].at if self._samples else self._machine.clock.time()
+    def snapshot(self, points: int = _HISTORY_POINTS) -> dict[str, object]:
+        until = self._samples[-1].at_s if self._samples else self._machine.clock.time()
+        step = max(1, math.ceil(len(self._samples) / points))
+        kept = [
+            sample
+            for index, sample in enumerate(self._samples)
+            if (len(self._samples) - 1 - index) % step == 0
+        ]
+        first = self._samples[0].at_s if self._samples else until
         return {
-            "interval": self._interval,
-            "window": self._window,
-            "until": round(until, 1),
+            "interval_s": self._interval * step,
+            "span_s": max((points - 1) * self._interval * step, until - first),
+            "until_s": round(until, 1),
             "samples": [
                 {
-                    "at": round(sample.at, 1),
+                    "at_s": round(sample.at_s, 1),
                     "cpu_percent": sample.cpu_percent,
                     "memory_used": sample.memory_used,
                     "memory_total": sample.memory_total,
                     "temperature_c": sample.temperature_c,
                 }
-                for sample in self._samples
+                for sample in kept
             ],
         }
 
@@ -352,8 +379,10 @@ class _ProcessSampler:
         return round(100 * (ticks - previous[0]) / ticks_per_second / elapsed, 1)
 
 
-def _disk(path: Path) -> dict[str, int]:
-    with suppress(OSError):
-        usage = shutil.disk_usage(path if path.exists() else Path("/"))
-        return {"total": usage.total, "used": usage.used, "free": usage.free}
-    return {"total": 0, "used": 0, "free": 0}
+def _unit_state(unit: dict[str, str]) -> dict[str, str]:
+    return {"state": unit.get("ActiveState", "unknown"), "substate": unit.get("SubState", "")}
+
+
+def _pid(unit: dict[str, str]) -> int | None:
+    pid = unit.get("MainPID", "")
+    return int(pid) or None if pid.isdigit() else None

@@ -56,7 +56,7 @@ The voice input calls `follow_voice(direction)` on each speech frame after 0.5 s
 A tool awaits a rotation. The command carries a `concurrent.futures.Future`, and the tick resolves it:
 
 ```python
-rotation = await motion.rotate(90)   # Rotation(start=0, end=90), after the body stops
+rotation = await motion.rotate(90)  # Rotation(start=0, end=90), after the body stops
 ```
 
 A rotation sets the facing hold. The conversation wraps each answer in `motion.facing_hold()`, and the hold ends with the answer. A new rotation, sleep or close fails the waiting future with `RotationInterruptedError`. A rotation while ricky sleeps fails with `RobotAsleepError`.

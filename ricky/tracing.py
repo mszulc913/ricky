@@ -39,6 +39,7 @@ WAKE_SCORE = "ricky.wake.score"
 WAKE_OUTCOME = "ricky.wake.outcome"
 ERROR_MESSAGE = "ricky.error.message"
 TOOL_NAME = "gen_ai.tool.name"
+TOOL_RESULT = "gen_ai.tool.call.result"
 
 CONVERSATION_ID = "gen_ai.conversation.id"
 REQUEST_MODEL = "gen_ai.request.model"
