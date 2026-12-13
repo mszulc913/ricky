@@ -8,6 +8,8 @@ from aiohttp.test_utils import TestServer
 
 from ricky.audit import (
     BLUETOOTH_DROP_IN,
+    FIREWALL_RULES,
+    FIREWALL_UNIT,
     SSHD_DROP_IN,
     AuditError,
     Check,
@@ -17,6 +19,7 @@ from ricky.audit import (
     credit_limit_check,
     daemon_version_check,
     default_password_check,
+    firewall_check,
     hugging_face_check,
     password_login_check,
     robot_checks,
@@ -37,6 +40,57 @@ BLUETOOTH_STATE = (
     "reachy-mini-bluetooth",
 )
 SSHD_RELOAD = (["systemctl", "reload", "ssh"], "root", None)
+NFT_FOUND = ("sh", "-c", "if [ -x /usr/sbin/nft ]; then echo found; fi")
+INSTALLED_RULES = (
+    "sh",
+    "-c",
+    "if [ -e /etc/ricky/firewall.nft ]; then cat /etc/ricky/firewall.nft; fi",
+)
+INSTALLED_UNIT = (
+    "sh",
+    "-c",
+    (
+        "if [ -e /etc/systemd/system/ricky-firewall.service ]; "
+        "then cat /etc/systemd/system/ricky-firewall.service; fi"
+    ),
+)
+FIREWALL_STATE = (
+    "sh",
+    "-c",
+    "systemctl is-enabled ricky-firewall; systemctl is-active ricky-firewall; true",
+)
+FIREWALL_RISK = (
+    "Every device on your Wi-Fi can use the Reachy Mini daemon: install code, move the motors, "
+    "and watch the camera and hear the microphone, also in privacy mode."
+)
+RULES = """table inet ricky
+delete table inet ricky
+
+table inet ricky {
+\tchain input {
+\t\ttype filter hook input priority filter; policy accept;
+\t\tiif "lo" accept
+\t\ttcp dport { 8000, 8443 } drop
+\t}
+}
+"""
+UNIT = """[Unit]
+Description=ricky firewall for the Reachy Mini daemon ports
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+After=nftables.service
+Conflicts=shutdown.target
+DefaultDependencies=no
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/ricky/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet ricky
+
+[Install]
+WantedBy=sysinit.target
+"""
 PASSWORD_RISK = "SSH on the robot accepts passwords. Anyone on your Wi-Fi can try to guess one."
 OPENROUTER = ApiConfig(url="https://openrouter.ai/api/v1", key="sk-or-test")
 
@@ -163,6 +217,7 @@ def test_the_audit_goes_on_after_a_check_or_a_fix_fails() -> None:
                 "default password",
                 "ssh key",
                 "ssh password login",
+                "firewall",
                 "bluetooth",
                 "hugging face relay",
                 "daemon version",
@@ -172,17 +227,23 @@ def test_the_audit_goes_on_after_a_check_or_a_fix_fails() -> None:
         (
             False,
             OPENROUTER,
-            ["bluetooth", "hugging face relay", "daemon version", "openrouter credit limit"],
+            [
+                "firewall",
+                "bluetooth",
+                "hugging face relay",
+                "daemon version",
+                "openrouter credit limit",
+            ],
         ),
         (
             False,
             ApiConfig(url="https://openrouter.ai/api/v1", key=""),
-            ["bluetooth", "hugging face relay", "daemon version"],
+            ["firewall", "bluetooth", "hugging face relay", "daemon version"],
         ),
         (
             False,
             ApiConfig(url="https://api.example/v1", key="sekret"),
-            ["bluetooth", "hugging face relay", "daemon version"],
+            ["firewall", "bluetooth", "hugging face relay", "daemon version"],
         ),
     ],
 )
@@ -340,6 +401,83 @@ def test_turning_off_password_login_fails_when_ssh_still_takes_passwords() -> No
     assert str(error.value) == (
         "SSH still accepts passwords; check that /etc/ssh/sshd_config includes "
         "/etc/ssh/sshd_config.d/ricky.conf"
+    )
+
+
+def test_the_firewall_check_offers_to_block_the_daemon_ports() -> None:
+    host = FakeRobotHost(outputs={NFT_FOUND: "found\n", FIREWALL_STATE: "inactive\n"})
+    finding = firewall_check(host).inspect()
+    assert finding is not None
+
+    assert finding.fix is not None
+    finding.fix()
+
+    assert (finding.risk, finding.action) == (
+        FIREWALL_RISK,
+        (
+            "Block the daemon ports 8000 and 8443 for other devices; "
+            "Pollen's app then stops working over the Wi-Fi"
+        ),
+    )
+    assert host.writes == {
+        FIREWALL_RULES: (RULES.encode(), 0o644, "root"),
+        FIREWALL_UNIT: (UNIT.encode(), 0o644, "root"),
+    }
+    assert host.runs == [
+        (["mkdir", "-p", "/etc/ricky"], "root", None),
+        (["systemctl", "daemon-reload"], "root", None),
+        (["systemctl", "enable", "ricky-firewall"], "root", None),
+        (["systemctl", "restart", "ricky-firewall"], "root", None),
+    ]
+
+
+def test_the_firewall_check_passes_when_the_firewall_runs() -> None:
+    host = FakeRobotHost(
+        outputs={
+            NFT_FOUND: "found\n",
+            INSTALLED_RULES: RULES,
+            INSTALLED_UNIT: UNIT,
+            FIREWALL_STATE: "enabled\nactive\n",
+        }
+    )
+
+    finding = firewall_check(host).inspect()
+
+    assert finding is None
+
+
+@pytest.mark.parametrize(
+    ("rules", "state"),
+    [
+        (RULES.replace("8000, 8443", "8000"), "enabled\nactive\n"),
+        (RULES, "enabled\nfailed\n"),
+        (RULES, "disabled\ninactive\n"),
+    ],
+)
+def test_the_firewall_check_offers_to_fix_old_or_stopped_rules(rules: str, state: str) -> None:
+    host = FakeRobotHost(
+        outputs={
+            NFT_FOUND: "found\n",
+            INSTALLED_RULES: rules,
+            INSTALLED_UNIT: UNIT,
+            FIREWALL_STATE: state,
+        }
+    )
+
+    finding = firewall_check(host).inspect()
+
+    assert finding is not None
+    assert finding.fix is not None
+
+
+def test_the_firewall_check_asks_for_nftables_when_it_is_missing() -> None:
+    host = FakeRobotHost()
+
+    finding = firewall_check(host).inspect()
+
+    assert finding == Finding(
+        FIREWALL_RISK,
+        "Install nftables on the robot with sudo apt install nftables, then deploy again",
     )
 
 

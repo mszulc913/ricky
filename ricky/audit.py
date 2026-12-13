@@ -10,9 +10,11 @@ import aiohttp
 from pydantic import BaseModel, ValidationError
 
 from ricky.config.sections import ApiConfig
+from ricky.deploy_assets import asset, render_asset
 from ricky.http import api_base
 from ricky.logging import get_logger
 from ricky.remote import ROOT_USER, Host, Login, RemoteError
+from ricky.service import SYSTEMD_UNITS_DIR
 from ricky.setup.catalog import OPENROUTER_URL
 
 logger = get_logger()
@@ -21,6 +23,10 @@ DEFAULT_PASSWORD = "root"
 HOTSPOT_ADDRESS = "10.42.0.1"
 PASSWORD_METHODS = frozenset({"password", "keyboard-interactive"})
 SSHD_DROP_IN = Path("/etc/ssh/sshd_config.d/ricky.conf")
+NFT = Path("/usr/sbin/nft")
+FIREWALL_SERVICE = "ricky-firewall"
+FIREWALL_UNIT = SYSTEMD_UNITS_DIR / f"{FIREWALL_SERVICE}.service"
+FIREWALL_RULES = Path("/etc/ricky/firewall.nft")
 BLUETOOTH_SERVICE = "reachy-mini-bluetooth"
 BLUETOOTH_DROP_IN = Path(f"/etc/systemd/system/{BLUETOOTH_SERVICE}.service.d/ricky.conf")
 MINIMUM_DAEMON_VERSION = (1, 14, 0)
@@ -90,6 +96,7 @@ def robot_checks(host: Host, login: Login | None, api: ApiConfig) -> list[Check]
     credit = [credit_limit_check(api)] if api.key and on_openrouter else []
     return [
         *ssh,
+        firewall_check(host),
         bluetooth_check(host),
         hugging_face_check(host),
         daemon_version_check(host),
@@ -107,6 +114,10 @@ def ssh_key_check(login: Login) -> Check:
 
 def password_login_check(host: Host, login: Login) -> Check:
     return Check("ssh password login", partial(_password_login, host, login))
+
+
+def firewall_check(host: Host) -> Check:
+    return Check("firewall", partial(_firewall, host))
 
 
 def bluetooth_check(host: Host) -> Check:
@@ -192,6 +203,57 @@ def _sshd_drop_in(*, hotspot: bool) -> bytes:
             "Match all",
         ]
     return "".join(f"{line}\n" for line in lines).encode()
+
+
+def _firewall(host: Host) -> Finding | None:
+    risk = (
+        "Every device on your Wi-Fi can use the Reachy Mini daemon: install code, move the "
+        "motors, and watch the camera and hear the microphone, also in privacy mode."
+    )
+    if not host.capture(["sh", "-c", f"if [ -x {NFT} ]; then echo found; fi"]).strip():
+        return Finding(
+            risk, "Install nftables on the robot with sudo apt install nftables, then deploy again"
+        )
+    rules, unit = _firewall_files()
+    installed = [_file_content(host, FIREWALL_RULES), _file_content(host, FIREWALL_UNIT)]
+    state = host.capture(
+        [
+            "sh",
+            "-c",
+            (
+                f"systemctl is-enabled {FIREWALL_SERVICE}; "
+                f"systemctl is-active {FIREWALL_SERVICE}; true"
+            ),
+        ]
+    ).split()
+    if installed == [rules.decode(), unit.decode()] and state == ["enabled", "active"]:
+        return None
+    return Finding(
+        risk,
+        (
+            "Block the daemon ports 8000 and 8443 for other devices; "
+            "Pollen's app then stops working over the Wi-Fi"
+        ),
+        fix=partial(_install_firewall, host),
+    )
+
+
+def _install_firewall(host: Host) -> None:
+    rules, unit = _firewall_files()
+    host.run(["mkdir", "-p", str(FIREWALL_RULES.parent)], user=ROOT_USER)
+    host.write(FIREWALL_RULES, rules, mode=0o644, owner=ROOT_USER)
+    host.write(FIREWALL_UNIT, unit, mode=0o644, owner=ROOT_USER)
+    host.run(["systemctl", "daemon-reload"], user=ROOT_USER)
+    host.run(["systemctl", "enable", FIREWALL_SERVICE], user=ROOT_USER)
+    host.run(["systemctl", "restart", FIREWALL_SERVICE], user=ROOT_USER)
+
+
+def _firewall_files() -> tuple[bytes, bytes]:
+    return asset("ricky-firewall.nft"), render_asset("ricky-firewall.service", rules=FIREWALL_RULES)
+
+
+def _file_content(host: Host, path: Path) -> str:
+    return host.capture(["sh", "-c", f"if [ -e {path} ]; then cat {path}; fi"])
 
 
 def _bluetooth(host: Host) -> Finding | None:

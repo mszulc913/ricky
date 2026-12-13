@@ -1,0 +1,10 @@
+table inet ricky
+delete table inet ricky
+
+table inet ricky {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		iif "lo" accept
+		tcp dport { 8000, 8443 } drop
+	}
+}

@@ -3,9 +3,7 @@ import shlex
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib.resources import files
 from pathlib import Path
-from string import Template
 
 from ricky.audit import ConfirmFix, audit, robot_checks
 from ricky.backup import DATA_DIRECTORY, PARTIAL_BACKUP_EXIT_CODE, SETTINGS_DIRECTORY
@@ -23,6 +21,7 @@ from ricky.config.sections import (
     WakeConfig,
 )
 from ricky.dashboard.network import dashboard_urls
+from ricky.deploy_assets import render_asset
 from ricky.logging import get_logger
 from ricky.remote import ROOT_USER, Host, Login, RemoteError
 from ricky.service import (
@@ -36,7 +35,6 @@ from ricky.service import (
 
 logger = get_logger()
 
-_ASSETS_PACKAGE = "ricky.deploy_assets"
 _SYNCED_SOURCES = ("pyproject.toml", "uv.lock", ".python-version", "ricky")
 
 _SERVICE_USER = "pollen"
@@ -369,7 +367,7 @@ def _remove_dashboard(host: Host) -> None:
 
 
 def _render_ricky_unit() -> bytes:
-    return _render_asset(
+    return render_asset(
         "ricky.service",
         user=_SERVICE_USER,
         install_root=_INSTALL_ROOT,
@@ -378,7 +376,7 @@ def _render_ricky_unit() -> bytes:
 
 
 def _render_dashboard_unit() -> bytes:
-    return _render_asset(
+    return render_asset(
         "ricky-dashboard.service",
         user=_SERVICE_USER,
         install_root=_INSTALL_ROOT,
@@ -495,11 +493,3 @@ def _install_sources(host: Host, sources: Sequence[Path], *, extras: Sequence[st
 
 def _create_directories(host: Host, paths: Sequence[Path], *, owner: str) -> None:
     host.run(["install", "-d", "-o", owner, "-g", owner, *map(str, paths)], user=ROOT_USER)
-
-
-def _asset(name: str) -> bytes:
-    return (files(_ASSETS_PACKAGE) / name).read_bytes()
-
-
-def _render_asset(name: str, **values: object) -> bytes:
-    return Template(_asset(name).decode()).substitute(values).encode()
