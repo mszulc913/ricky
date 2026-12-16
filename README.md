@@ -8,17 +8,21 @@ A home buddy living on a [Reachy Mini](https://pollen-robotics.com/reachy-mini/)
 
 ## What ricky does
 
-Say "hey ricky", and ricky wakes. A wake word model on the robot listens while ricky sleeps. The robot's microphones find the direction of your voice, and ricky turns toward you.
-
-A voice activity model on the robot finds the end of each sentence. A speech-to-text model on OpenRouter writes down the sentence. ricky also knows who spoke it, from a voice that it [learned](docs/speakers.md). The chat model answers, and a text-to-speech voice speaks the answer. Speak while ricky answers to interrupt it.
+Say "hey ricky". It wakes, turns toward your voice, and listens.
 
 > **Anna:** Hey ricky, remind me to take the pizza out in ten minutes.
 >
 > **ricky:** OK Anna, I will tell you at 18:40.
 
-ricky remembers facts and recent conversations, and wakes by itself for a reminder. It searches the web and checks the weather. Ask ricky to look at something, and it turns its body there and takes a photo with the robot camera. It changes some of its own settings: say "speak Polish", and ricky speaks Polish from then on. Ask ricky how it is, and it reads its own logs.
-
-To keep a room private, put ricky in privacy mode. While it sleeps, lift its left antenna, or click **privacy on** in the dashboard header. ricky plays a falling tone and holds its right antenna up. In privacy mode, the robot camera and microphones are off, and ricky does not speak. Reminders and background jobs still run, and ricky speaks the waiting reminders when privacy mode ends. To end it, lift the left antenna again, or click **privacy off**. Privacy mode stays on after a restart.
+- Knows who's talking, [by voice](docs/speakers.md).
+- Remembers facts and recent chats.
+- Schedules reminders for you.
+- Searches the web.
+- Sees through camera.
+- Changes its own settings: say "speak Polish", and it does.
+- Reads its own logs when you ask how it's doing.
+- Stops talking when you talk over it.
+- Has a privacy mode: camera and mics off, no talking. While it sleeps, lift its left antenna or click **privacy on** in the dashboard. Lift it again or click **privacy off** to end it.
 
 ## Setup
 
@@ -34,7 +38,7 @@ Choose the API, the language, the chat models, the speech-to-text models and the
 uv run ricky setup
 ```
 
-The setup lists the OpenRouter models, and you can listen to a voice before you choose it. Before it saves, it sends a short request to each new model and shows the changes. It writes them to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`). When settings exist, a menu shows them, and you change only the parts that you select. Choose chat models that accept images, because ricky sends them the camera photos.
+The setup lists the OpenRouter models, and you can listen to a voice before you choose it. It writes your choices to `~/.config/ricky/settings.json` (`$XDG_CONFIG_HOME/ricky/settings.json`).
 
 You can also write the settings yourself:
 
@@ -59,7 +63,7 @@ You can also write the settings yourself:
 }
 ```
 
-ricky uses the first entry of `llm.models`, `stt.models` and `tts.voices`. When it fails, ricky tries the next entry. `providers` limits a chat model to these OpenRouter providers, in this order.
+ricky uses the first entry of `llm.models`, `stt.models` and `tts.voices`, and the rest as fallbacks.
 
 Run `ricky config` to see all settings. You can also override some with environment variables, such as `RICKY_API_KEY`.
 
@@ -71,7 +75,7 @@ Install ricky on the robot and start it:
 uv run ricky deploy --copy-settings
 ```
 
-The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `--target` or set `RICKY_TARGET`. ricky then starts with the robot. With `--copy-settings`, you choose which of your settings and files to copy. Without it, a deploy keeps the robot's settings.
+The robot needs `uv`. If your robot is not at `pollen@reachy-mini.local`, add `--target` or set `RICKY_TARGET`. ricky then starts with the robot. With `--copy-settings`, you choose which of your settings and files to copy.
 
 After the install, the deploy checks the robot for [security](docs/security.md) risks, such as SSH password login, Bluetooth and open daemon ports. It asks before each fix.
 
@@ -81,11 +85,11 @@ To change the settings on the robot, run the setup there:
 uv run ricky remote setup
 ```
 
-`ricky remote` runs `setup`, `config`, `dashboard` or `backup` on the robot over SSH. When you listen to a voice, ricky stops on the robot. After the save, the setup starts ricky again, or asks to restart it.
+`ricky remote` runs `setup`, `config`, `dashboard` or `backup` on the robot over SSH.
 
 ## Dashboard
 
-`ricky deploy` also installs a dashboard on the robot. Use it to see how fast ricky answers, your conversations, recordings, the voices it knows, memory, and the health of the robot. [Open the dashboard](docs/dashboard.md) from any device on your network.
+`ricky deploy` also installs a dashboard on the robot. See live conversations, how fast ricky answers, what it remembers, the voices it knows, and how the robot is doing. [Open it](docs/dashboard.md) from any device on your network.
 
 ![The Vitals page of the ricky dashboard](docs/images/dashboard.png)
 
@@ -93,7 +97,7 @@ uv run ricky remote setup
 
 To personalize ricky, put a `RICKY.md` file next to `settings.json`. Write ricky's character, facts about your household, or how ricky must behave. ricky adds the file to the system prompt at the start of each conversation.
 
-Your file replaces the default persona in [`ricky/RICKY.md`](ricky/RICKY.md), so start from a copy of it. An empty file gives ricky no persona.
+Your file replaces the default persona in [`ricky/RICKY.md`](ricky/RICKY.md), so start from a copy of it.
 
 ## Guides
 
@@ -114,11 +118,11 @@ ricky keeps your data in the `storage.root` directory (default `~/.local/share/r
 | Path | Content | Kept |
 |---|---|---|
 | `conversations` | The transcript of each conversation | Always |
-| `memory` | What ricky remembers | Until ricky or you delete it |
+| `memory` | Writable memory | Until ricky or you delete it |
 | `jobs` | Scheduled jobs | Until a one-time job runs, or until ricky cancels the job |
 | `recordings` | Your speech, only when `stt.recordings.enabled` is true | Up to `stt.recordings.max_megabytes` |
 | `photos` | The photos that ricky took with the robot camera | Up to `photos.max_megabytes` |
-| `speakers.db` | [Voiceprints](docs/speakers.md) of the people that ricky knows and of the voices that it heard. A voiceprint is a vector of 192 numbers, not audio | Unknown voices: the 1000 newest. The rest: until a new speaker model |
+| `speakers.db` | [Voiceprints](docs/speakers.md) of the people that ricky knows and of the voices that it heard. A voiceprint is a vector of 192 numbers, not audio | Unknown voices: the 1000 newest |
 
 ricky keeps its own state in `$XDG_STATE_HOME/ricky` (default `~/.local/state/ricky`):
 
@@ -127,16 +131,15 @@ ricky keeps its own state in `$XDG_STATE_HOME/ricky` (default `~/.local/state/ri
 | `telemetry.db` | Spans for the dashboard | 14 days |
 | `logs` | Logs | The last 4 MB |
 | `job-history.jsonl` | When each reminder and background job ran, and its result | 90 days |
-| `privacy` | Whether privacy mode is on | Always |
 
-ricky also keeps these files:
+ricky sends your data to:
 
-| Path | Content | Kept |
-|---|---|---|
-| `~/.local/share/ricky-before-restore-<time>` | The files that a [restore](docs/backups.md) replaced | Until you delete it |
-| `~/.cache/ricky` | Voice activity, wake word, speaker and Piper models, downloaded at first start | Always |
+- **OpenRouter**: your speech, the conversation, your persona, memory, photos, and each answer to speak. Only [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr) get it, and a model without one fails. To allow all providers, set `api.zero_data_retention` to false.
+- **[Plugins](docs/plugins.md)**: the queries of their tools, to the services in their settings, such as a web search provider.
 
-ricky sends to OpenRouter what you say in a conversation, the conversation with your persona, its memory and its photos, and each answer to speak. OpenRouter sends these requests only to [providers that keep no data](https://openrouter.ai/docs/guides/features/zdr), and a model without such a provider fails. To allow all providers, set `api.zero_data_retention` to false. While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. In privacy mode, no audio goes out. The web tools send their queries to `plugins.web.search_provider` and `plugins.web.fetch_provider`, and the weather tool sends its queries to [MeteoGate](https://meteogate.eu/). ricky sends telemetry only to the [endpoints that you set](docs/telemetry.md), and encrypted [backups](docs/backups.md) only to the destinations that you set.
+Choose only providers that you trust.
+
+While ricky sleeps, the [wake word engine](docs/wake-word.md) decides which audio goes to OpenRouter. In privacy mode, no audio goes out.
 
 ## Development
 
