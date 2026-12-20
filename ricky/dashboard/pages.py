@@ -141,7 +141,6 @@ def page_html(config: Config, current: Page) -> str:
     <header class="page-head">
       <h1>{escape(current.title)}</h1>
       <div class="toolbar">
-        <span class="refresh-state" id="refresh-state" hidden><span class="spinner"></span></span>
         <div id="page-tools"></div>
         <a class="error-chip" id="error-chip" href="/system?level=warn#logs" hidden></a>
         <span class="bad" id="privacy-error" hidden></span>

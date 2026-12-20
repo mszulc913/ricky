@@ -314,10 +314,6 @@ main {
   display: none;
 }
 
-.refresh-state[hidden] {
-  display: none;
-}
-
 .content-stack {
   display: flex;
   flex-direction: column;
