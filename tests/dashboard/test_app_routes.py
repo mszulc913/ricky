@@ -763,7 +763,10 @@ async def test_the_config_lists_every_option_and_hides_the_secrets(client: TestC
             "type": "string",
             "value": "<set>",
             "description": "Shared password for the dashboard login.",
-            "editable": False,
+            "input": "text",
+            "optional": False,
+            "choices": None,
+            "read_only_reason": "it is a secret; edit settings.json on the robot",
         },
         {
             "path": "api.key",
@@ -772,7 +775,10 @@ async def test_the_config_lists_every_option_and_hides_the_secrets(client: TestC
             "type": "string",
             "value": "<empty>",
             "description": "API key for that service.",
-            "editable": False,
+            "input": "text",
+            "optional": False,
+            "choices": None,
+            "read_only_reason": "it is a secret; edit settings.json on the robot",
         },
         {
             "path": "timezone",
@@ -784,7 +790,10 @@ async def test_the_config_lists_every_option_and_hides_the_secrets(client: TestC
                 "IANA time zone such as Europe/Warsaw. Null autodetects one from TZ, "
                 "/etc/localtime or /etc/timezone and falls back to UTC."
             ),
-            "editable": True,
+            "input": "text",
+            "optional": False,
+            "choices": None,
+            "read_only_reason": None,
         },
     ]
 

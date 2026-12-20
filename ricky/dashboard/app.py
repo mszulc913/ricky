@@ -15,7 +15,18 @@ from pydantic import BaseModel, ValidationError
 from ricky.config.root import Config
 from ricky.config.sections import DashboardConfig
 from ricky.config.store import ConfigStore
-from ricky.dashboard import conversations, data, logs, pages, queries, system, voices
+from ricky.dashboard import (
+    backups,
+    conversations,
+    data,
+    logs,
+    memory,
+    pages,
+    queries,
+    settings,
+    system,
+    voices,
+)
 from ricky.dashboard.auth import (
     SESSION_MAX_AGE,
     LoginLimiter,
@@ -28,13 +39,15 @@ from ricky.dashboard.auth import (
 from ricky.dashboard.clock import Clock, SystemClock
 from ricky.dashboard.conversations import (
     ConversationFeed,
+    DeletedEvent,
     DraftEvent,
     EntriesEvent,
     FeedEvent,
     RowEvent,
     TurnsEvent,
 )
-from ricky.dashboard.errors import DashboardError
+from ricky.dashboard.errors import DashboardError, NotFoundError
+from ricky.dashboard.files import ModelFiles
 from ricky.dashboard.listening import ListeningFeed
 from ricky.dashboard.network import dashboard_urls, local_addresses
 from ricky.dashboard.subscription import Subscription
@@ -57,6 +70,7 @@ _MACHINE = web.AppKey("machine", system.Machine)
 _METRICS = web.AppKey("metrics", system.MetricsHistory)
 _LISTENING = web.AppKey("listening", ListeningFeed)
 _CONVERSATIONS = web.AppKey("conversations", ConversationFeed)
+_FILES = web.AppKey("files", ModelFiles)
 _REDIRECT = web.AppKey("redirect", web.AppRunner)
 _SESSION_TOKEN = web.RequestKey("session_token", str)
 _VOICE_ROUTES: tuple[tuple[str, type[BaseModel], Callable[[Config, Any], None]], ...] = (
@@ -107,6 +121,7 @@ def create_app(
     app[_CONVERSATIONS] = ConversationFeed(
         lambda: config_store.current, drafts_socket_path(), clock
     )
+    app[_FILES] = ModelFiles(config_store)
     app.on_startup.append(_start_feeds)
     app.on_shutdown.append(_stop_feeds)
     app.on_cleanup.append(_stop_metrics)
@@ -126,10 +141,12 @@ def create_app(
     app.router.add_get("/api/conversations", _conversations)
     app.router.add_get("/api/conversations/stream", _conversations_stream)
     app.router.add_get("/api/conversations/{conversation_id}", _conversation)
+    app.router.add_delete("/api/conversations/{conversation_id}", _delete_conversation)
     app.router.add_get("/api/conversations/{conversation_id}/export", _export_conversation)
     for kind in data.RECORDING_KINDS:
         app.router.add_get(f"/api/{kind}", _recordings(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}", _recording(kind))
+        app.router.add_delete(f"/api/{kind}/{{recording_id}}", _delete_recording(kind))
         app.router.add_get(f"/api/{kind}/{{recording_id}}/audio", _recording_audio(kind))
     app.router.add_get("/api/photos/{photo_id}", _photo)
     app.router.add_get("/api/voices", _voices)
@@ -137,9 +154,23 @@ def create_app(
     for name, request_type, action in _VOICE_ROUTES:
         app.router.add_post(f"/api/voices/{name}", _voice_action(request_type, action))
     app.router.add_get("/api/memory", _memory)
+    app.router.add_put("/api/memory/pinned", _replace_pinned)
+    app.router.add_post("/api/memory/topics", _create_topic)
+    app.router.add_put("/api/memory/topics/{topic}", _replace_topic)
+    app.router.add_delete("/api/memory/topics/{topic}", _delete_topic)
+    app.router.add_post("/api/memory/notes", _add_note)
+    app.router.add_put(r"/api/memory/notes/{note_id:\d+}", _update_note)
+    app.router.add_delete(r"/api/memory/notes/{note_id:\d+}", _complete_note)
     app.router.add_get("/api/jobs", _jobs)
+    app.router.add_delete(r"/api/jobs/{job_id:\d+}", _cancel_job)
     app.router.add_get("/api/jobs/history", _job_history)
+    app.router.add_get("/api/files", _files)
+    app.router.add_get("/api/files/search", _search_files)
+    app.router.add_get("/api/backups", _backups)
+    app.router.add_get("/api/backups/files", _backup_files)
+    app.router.add_post("/api/backups/run", _back_up_now)
     app.router.add_get("/api/config", _config)
+    app.router.add_put("/api/config/{path}", _change_setting)
     app.router.add_get("/api/system", _system)
     app.router.add_post("/api/system/restart", _action(machine.restart_assistant))
     app.router.add_post("/api/system/sleep", _action(machine.sleep_assistant))
@@ -155,6 +186,8 @@ def create_app(
 async def _errors(request: web.Request, handler: Handler) -> web.StreamResponse:
     try:
         return await handler(request)
+    except NotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
     except DashboardError as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -323,6 +356,12 @@ async def _conversation(request: web.Request) -> web.Response:
     return web.json_response(detail)
 
 
+async def _delete_conversation(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    await conversations.delete_conversation(config, request.match_info["conversation_id"])
+    return web.Response(status=204)
+
+
 async def _export_conversation(request: web.Request) -> web.StreamResponse:
     config = request.app[_CONFIG_STORE].current
     path = await asyncio.to_thread(
@@ -352,6 +391,16 @@ def _recording(kind: data.RecordingKind) -> Handler:
         if found is None:
             return web.json_response({"error": "recording not found"}, status=404)
         return web.json_response(found)
+
+    return handler
+
+
+def _delete_recording(kind: data.RecordingKind) -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        config = request.app[_CONFIG_STORE].current
+        recording_id = request.match_info["recording_id"]
+        await asyncio.to_thread(data.delete_recording, config, kind, recording_id)
+        return web.Response(status=204)
 
     return handler
 
@@ -391,10 +440,7 @@ def _voice_action[R: BaseModel](
     request_type: type[R], action: Callable[[Config, R], None]
 ) -> Handler:
     async def handler(request: web.Request) -> web.Response:
-        try:
-            body = request_type.model_validate_json(await request.read())
-        except ValidationError as error:
-            raise DashboardError(_invalid_body(error)) from error
+        body = await _body(request, request_type)
         await asyncio.to_thread(action, request.app[_CONFIG_STORE].current, body)
         return web.Response(status=204)
 
@@ -403,12 +449,64 @@ def _voice_action[R: BaseModel](
 
 async def _memory(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
-    return web.json_response(await asyncio.to_thread(data.memory, config))
+    return web.json_response(await asyncio.to_thread(memory.memory, config))
+
+
+async def _replace_pinned(request: web.Request) -> web.Response:
+    body = await _body(request, memory.TextReplacement)
+    await asyncio.to_thread(memory.replace_pinned, request.app[_CONFIG_STORE].current, body)
+    return web.Response(status=204)
+
+
+async def _create_topic(request: web.Request) -> web.Response:
+    body = await _body(request, memory.NewTopic)
+    await asyncio.to_thread(memory.create_topic, request.app[_CONFIG_STORE].current, body)
+    return web.Response(status=204)
+
+
+async def _replace_topic(request: web.Request) -> web.Response:
+    body = await _body(request, memory.TextReplacement)
+    config = request.app[_CONFIG_STORE].current
+    await asyncio.to_thread(memory.replace_topic, config, request.match_info["topic"], body)
+    return web.Response(status=204)
+
+
+async def _delete_topic(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    await asyncio.to_thread(memory.delete_topic, config, request.match_info["topic"])
+    return web.Response(status=204)
+
+
+async def _add_note(request: web.Request) -> web.Response:
+    body = await _body(request, memory.NoteFields)
+    await asyncio.to_thread(memory.add_note, request.app[_CONFIG_STORE].current, body)
+    return web.Response(status=204)
+
+
+async def _update_note(request: web.Request) -> web.Response:
+    body = await _body(request, memory.NoteFields)
+    config = request.app[_CONFIG_STORE].current
+    note_id = int(request.match_info["note_id"])
+    await asyncio.to_thread(memory.update_note, config, note_id, body)
+    return web.Response(status=204)
+
+
+async def _complete_note(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    note_id = int(request.match_info["note_id"])
+    await asyncio.to_thread(memory.complete_note, config, note_id)
+    return web.Response(status=204)
 
 
 async def _jobs(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
     return web.json_response(await asyncio.to_thread(data.jobs, config))
+
+
+async def _cancel_job(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    await asyncio.to_thread(data.cancel_job, config, int(request.match_info["job_id"]))
+    return web.Response(status=204)
 
 
 async def _job_history(request: web.Request) -> web.Response:
@@ -417,9 +515,45 @@ async def _job_history(request: web.Request) -> web.Response:
     return web.json_response(history)
 
 
+async def _files(request: web.Request) -> web.Response:
+    listing = await request.app[_FILES].listing(request.query.get("path", "/"))
+    return web.json_response(listing)
+
+
+async def _search_files(request: web.Request) -> web.Response:
+    pattern = request.query.get("pattern", "")
+    if not pattern:
+        raise DashboardError("give a pattern to search for")
+    found = await request.app[_FILES].search(pattern, request.query.get("path", "/"))
+    return web.json_response(found)
+
+
+async def _backups(request: web.Request) -> web.Response:
+    store = request.app[_CONFIG_STORE]
+    return web.json_response(await asyncio.to_thread(backups.backup_status, store))
+
+
+async def _backup_files(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    return web.json_response(await backups.backup_files(config))
+
+
+async def _back_up_now(request: web.Request) -> web.Response:
+    config = request.app[_CONFIG_STORE].current
+    await asyncio.to_thread(backups.request_backup, config, request.app[_MACHINE])
+    return web.Response(status=204)
+
+
 async def _config(request: web.Request) -> web.Response:
     config = request.app[_CONFIG_STORE].current
-    return web.json_response({"options": await asyncio.to_thread(data.config_values, config)})
+    return web.json_response({"options": await asyncio.to_thread(settings.config_values, config)})
+
+
+async def _change_setting(request: web.Request) -> web.Response:
+    body = await _body(request, settings.SettingChange)
+    store = request.app[_CONFIG_STORE]
+    await asyncio.to_thread(settings.change_setting, store, request.match_info["path"], body)
+    return web.Response(status=204)
 
 
 async def _system(request: web.Request) -> web.Response:
@@ -509,10 +643,19 @@ def _feed_events(batch: list[FeedEvent]) -> Iterator[tuple[str, object]]:
                 )
             case DraftEvent(draft=draft):
                 yield "draft", draft
+            case DeletedEvent(conversation_id=conversation_id):
+                yield "deleted", {"conversation_id": conversation_id}
 
 
 async def _send_event(response: web.StreamResponse, name: str, payload: object) -> None:
     await response.write(f"event: {name}\ndata: {json.dumps(payload)}\n\n".encode())
+
+
+async def _body[R: BaseModel](request: web.Request, request_type: type[R]) -> R:
+    try:
+        return request_type.model_validate_json(await request.read())
+    except ValidationError as error:
+        raise DashboardError(_invalid_body(error)) from error
 
 
 def _signed_in(request: web.Request, token: str) -> bool:

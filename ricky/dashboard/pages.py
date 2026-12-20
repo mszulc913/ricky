@@ -59,6 +59,16 @@ PAGES = (
         icon='<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
     ),
     Page(
+        name="files",
+        title="Files",
+        icon='<path d="M3 6h6l2 2h10v11H3z"/>',
+    ),
+    Page(
+        name="backups",
+        title="Backups",
+        icon='<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>',
+    ),
+    Page(
         name="system",
         title="System",
         icon='<path d="M4 7h16v10H4z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/>',
@@ -131,7 +141,6 @@ def page_html(config: Config, current: Page) -> str:
     <header class="page-head">
       <h1>{escape(current.title)}</h1>
       <div class="toolbar">
-        <span class="refresh-state" id="refresh-state" hidden><span class="spinner"></span></span>
         <div id="page-tools"></div>
         <a class="error-chip" id="error-chip" href="/system?level=warn#logs" hidden></a>
         <span class="bad" id="privacy-error" hidden></span>

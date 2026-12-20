@@ -45,6 +45,10 @@ class PhotoStore:
         path = self._path(identifier)
         return path if path.is_file() else None
 
+    def delete(self, identifier: str) -> None:
+        if _ID.fullmatch(identifier):
+            self._path(identifier).unlink(missing_ok=True)
+
     def _prune(self, *, keep: Path) -> None:
         sizes = {path: path.stat().st_size for path in self._photo_paths()}
         total = sum(sizes.values())

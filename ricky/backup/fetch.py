@@ -27,10 +27,10 @@ async def fetch_backup(
         raise BackupError("no backup source: pass --from or set backup.destinations")
     rclone = Rclone(config.rclone_config)
     if name == LATEST:
-        names = await rclone.backup_names(source)
-        if not names:
+        backups = await rclone.backups(source)
+        if not backups:
             raise BackupError(f"no backups at {source}")
-        name = names[-1]
+        name = backups[-1].name
     encrypted = directory / name
     logger.info("downloading backup", source=source, backup=name)
     await rclone.download(source, name, encrypted)

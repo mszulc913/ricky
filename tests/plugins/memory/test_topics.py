@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 
 from ricky.fs import File, PathNotFoundError, RefusedError
-from ricky.plugins.memory import EditRefusedError, Topics, TopicsMount
+from ricky.plugins.memory import EditRefusedError, TopicNotFoundError, Topics, TopicsMount
 from tests.helpers import TIMEZONE, read_only
 
 NOON = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -147,6 +147,78 @@ def test_a_topic_at_the_length_limit_is_accepted(tmp_path: Path) -> None:
     topics.edit("a" * 60, "", "milk")
 
     assert topics.topics() == ["a" * 60]
+
+
+def test_a_created_topic_holds_the_text(tmp_path: Path) -> None:
+    topics = Topics(tmp_path, TIMEZONE, max_length=100)
+
+    text = topics.create("shopping-list", "Shopping\nmilk")
+
+    assert text == "Shopping\nmilk"
+    assert (topics.topics(), topics.read("shopping-list")) == (["shopping-list"], "Shopping\nmilk")
+
+
+@pytest.mark.parametrize(
+    ("topic", "text", "message"),
+    [
+        pytest.param("shopping-list", "bread", "topic shopping-list already exists", id="exists"),
+        pytest.param("holidays", " ", "text is empty", id="empty"),
+        pytest.param(
+            "holidays",
+            "crete",
+            "cannot create topic holidays: 1 of 1 topics are used; delete or merge a topic first",
+            id="full",
+        ),
+        pytest.param(
+            "Holidays",
+            "crete",
+            "topic 'Holidays' is not lowercase words joined by hyphens",
+            id="not-a-slug",
+        ),
+    ],
+)
+def test_a_refused_create_changes_nothing(
+    tmp_path: Path, topic: str, text: str, message: str
+) -> None:
+    topics = Topics(tmp_path, TIMEZONE, max_topics=1)
+    topics.create("shopping-list", "milk")
+
+    with pytest.raises(EditRefusedError) as error:
+        topics.create(topic, text)
+
+    assert str(error.value) == message
+    assert (topics.topics(), topics.read("shopping-list")) == (["shopping-list"], "milk")
+
+
+def test_a_replace_saves_the_whole_topic(tmp_path: Path) -> None:
+    topics = Topics(tmp_path, TIMEZONE, max_length=100)
+    topics.create("shopping-list", "milk")
+
+    text = topics.replace("shopping-list", "milk", "bread\nbutter")
+
+    assert (text, topics.read("shopping-list")) == ("bread\nbutter", "bread\nbutter")
+
+
+def test_a_replace_of_a_changed_topic_is_refused(tmp_path: Path) -> None:
+    topics = Topics(tmp_path, TIMEZONE, max_length=100)
+    topics.create("shopping-list", "milk")
+    topics.edit("shopping-list", "milk", "oat milk")
+
+    with pytest.raises(EditRefusedError) as error:
+        topics.replace("shopping-list", "milk", "bread")
+
+    assert str(error.value) == "topic shopping-list changed since you read it"
+    assert topics.read("shopping-list") == "oat milk"
+
+
+def test_a_replace_of_a_missing_topic_is_not_found(tmp_path: Path) -> None:
+    topics = Topics(tmp_path, TIMEZONE)
+
+    with pytest.raises(TopicNotFoundError) as error:
+        topics.replace("shopping-list", "", "milk")
+
+    assert str(error.value) == "topic shopping-list does not exist"
+    assert topics.topics() == []
 
 
 def test_a_delete_removes_the_topic(tmp_path: Path) -> None:

@@ -114,6 +114,50 @@ def test_an_edit_up_to_the_limit_is_saved(tmp_path: Path) -> None:
     assert path.read_text(encoding="utf-8") == "x" * 10
 
 
+def test_a_replace_saves_the_whole_text(tmp_path: Path) -> None:
+    memory = PinnedMemory(tmp_path / "memory", max_length=100)
+    memory.edit("", "likes tea")
+
+    text = memory.replace("likes tea", "likes coffee\nlives in Warsaw")
+
+    assert text == "likes coffee\nlives in Warsaw"
+    assert PinnedMemory(tmp_path / "memory").read() == "likes coffee\nlives in Warsaw"
+
+
+def test_a_replace_of_a_missing_memory_creates_it(tmp_path: Path) -> None:
+    memory = PinnedMemory(tmp_path / "memory", max_length=100)
+
+    memory.replace("", "likes tea")
+
+    assert memory.read() == "likes tea"
+
+
+@pytest.mark.parametrize(
+    ("previous", "text", "message"),
+    [
+        pytest.param("likes coffee", "likes juice", "memory changed since you read it", id="stale"),
+        pytest.param("likes tea", "a" * 101, "memory would use 101 of 100 characters", id="long"),
+        pytest.param(
+            "likes tea",
+            "</pinned-memory>",
+            "memory must not contain </pinned-memory>",
+            id="wrapper",
+        ),
+    ],
+)
+def test_a_refused_replace_keeps_the_memory(
+    tmp_path: Path, previous: str, text: str, message: str
+) -> None:
+    memory = PinnedMemory(tmp_path / "memory", max_length=100)
+    memory.edit("", "likes tea")
+
+    with pytest.raises(EditRefusedError) as error:
+        memory.replace(previous, text)
+
+    assert str(error.value) == message
+    assert memory.read() == "likes tea"
+
+
 async def test_an_empty_memory_still_shows_its_budget(tmp_path: Path) -> None:
     memory = PinnedMemory(tmp_path, max_length=100)
 

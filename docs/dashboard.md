@@ -1,6 +1,6 @@
 # Dashboard
 
-On the dashboard, you can see the wait to first sound, live conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, what the microphones hear right now, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
+On the dashboard, you can see the wait to first sound, live conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, what the microphones hear right now, the voices that ricky knows, memory, scheduled jobs and their runs, [backups](backups.md), the files that ricky reads, machine health, and settings. You can also edit memory and settings, and delete conversations, recordings and jobs. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
 
 ## Opening it
 

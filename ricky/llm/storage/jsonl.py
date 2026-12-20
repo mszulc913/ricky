@@ -1,4 +1,7 @@
-from collections.abc import AsyncIterator, Sequence
+import fcntl
+import os
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,9 +18,11 @@ from ricky.llm.storage.base import (
     SessionEntry,
     SessionID,
     SessionMetadata,
+    SessionStillOpenError,
     SessionStore,
     SummaryEntry,
     ToolsEntry,
+    UnknownSessionError,
 )
 from ricky.logging import get_logger
 
@@ -40,7 +45,7 @@ CONVERSATIONS = "conversations"
 class JsonlSessionStore(SessionStore):
     def __init__(self, root: Path) -> None:
         self.root = root
-        self._open: set[SessionID] = set()
+        self._locks: dict[SessionID, int] = {}
 
     async def create_session(
         self, name: str, *, trace_id: str | None = None, background: bool = False
@@ -48,18 +53,36 @@ class JsonlSessionStore(SessionStore):
         self.root.mkdir(parents=True, exist_ok=True)
 
         header = _SessionHeader(name=name, trace_id=trace_id, background=background)
-        append_durable(
-            self.session_path(header.session_id),
-            _RecordAdapter.dump_json(header, exclude_none=True) + b"\n",
-        )
-        self._open.add(header.session_id)
+        path = self.session_path(header.session_id)
+        append_durable(path, _RecordAdapter.dump_json(header, exclude_none=True) + b"\n")
+        descriptor = os.open(path, os.O_RDONLY)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        self._locks[header.session_id] = descriptor
         return header.metadata
 
     async def close_session(self, session_id: SessionID) -> None:
-        self._open.discard(session_id)
+        descriptor = self._locks.pop(session_id, None)
+        if descriptor is not None:
+            os.close(descriptor)
 
     def is_open(self, session_id: SessionID) -> bool:
-        return session_id in self._open
+        if session_id in self._locks:
+            return True
+        try:
+            with _locked(self.session_path(session_id), fcntl.LOCK_SH):
+                return False
+        except FileNotFoundError:
+            return False
+        except SessionStillOpenError:
+            return True
+
+    async def delete_session(self, session_id: SessionID) -> None:
+        path = self.session_path(session_id)
+        try:
+            with _locked(path, fcntl.LOCK_EX):
+                path.unlink()
+        except FileNotFoundError:
+            raise UnknownSessionError(f"unknown session '{session_id}'") from None
 
     async def sessions(self) -> list[SessionMetadata]:
         if not self.root.is_dir():
@@ -76,7 +99,7 @@ class JsonlSessionStore(SessionStore):
     async def session(self, session_id: SessionID) -> Session:
         path = self.session_path(session_id)
         if not path.is_file():
-            raise ValueError(f"unknown session '{session_id}'")
+            raise UnknownSessionError(f"unknown session '{session_id}'")
         records, _ = read_records(path, _RecordAdapter)
         return _parse_session(records)
 
@@ -102,7 +125,7 @@ class JsonlSessionStore(SessionStore):
     ) -> None:
         path = self.session_path(session_id)
         if self._read_header(path) is None:
-            raise ValueError(f"unknown session '{session_id}'")
+            raise UnknownSessionError(f"unknown session '{session_id}'")
         batch = entries if isinstance(entries, Sequence) else [entries]
         append_durable(path, b"".join(_RecordAdapter.dump_json(entry) + b"\n" for entry in batch))
 
@@ -134,6 +157,19 @@ class _SessionHeader:
             trace_id=self.trace_id,
             background=self.background,
         )
+
+
+@contextmanager
+def _locked(path: Path, operation: int) -> Iterator[None]:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(descriptor, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SessionStillOpenError(f"session '{path.stem}' is open") from None
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def _parse_header(path: Path) -> tuple[_SessionHeader, int] | None:

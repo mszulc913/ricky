@@ -1,6 +1,6 @@
 import { recordingLinks } from "./audio.js";
 import { facts } from "./charts.js";
-import { esc, getJson, latestOnly, markBusy, on, pageRoot, startPage, updateView } from "./core.js";
+import { esc, getJson, latestOnly, markBusy, on, pageRoot, sendJson, startPage, updateView } from "./core.js";
 import { badge, compact, cost, duration, fromSeconds, levelAbove, levelBelow, moment, num, percent, shorten, timeOfDay } from "./format.js";
 import { icon } from "./icons.js";
 import { firstSpeaker, noticeParts, noticesMarkup, partsMarkup, speakerName, speechMarkup, spokenParts, utteranceDetails } from "./parts.js";
@@ -202,7 +202,10 @@ function contextPanelMarkup(detail) {
 function headMarkup(row) {
   return `<div class="detail-head">
       <div class="detail-title"><h2>${esc(row.summary?.title || row.name)}</h2></div>
-      <a class="action" href="/api/conversations/${encodeURIComponent(row.id)}/export" title="${esc(row.id)}">Export</a>
+      <span class="actions">
+        <a class="action" href="/api/conversations/${encodeURIComponent(row.id)}/export" title="${esc(row.id)}">Export</a>
+        <button type="button" class="action danger" data-delete-conversation="${esc(row.id)}">Delete</button>
+      </span>
     </div>
     ${facts([
       ["Started", moment(row.started_at)],
@@ -453,6 +456,19 @@ function applyDraft(draft) {
   if (!state.selected && !draft.conversation_id) select(`${DRAFT_PREFIX}${draft.draft_id}`);
 }
 
+function removeConversation(id) {
+  if (!state.rows.delete(id)) return;
+  if (state.selected === id) {
+    state.selected = null;
+    state.detail = null;
+    history.replaceState(null, "", location.pathname);
+    const next = sortedRows()[0]?.id;
+    if (next) select(next);
+    else updateView(detailRoot(), `<div class="empty">Select a conversation.</div>`);
+  }
+  renderList();
+}
+
 function applyClock(nowNs) {
   state.serverOffsetMs = nowNs / 1e6 - Date.now();
   const live = new Set([...state.rows.values()].filter(isLive).map((row) => row.id));
@@ -482,6 +498,7 @@ function openStream() {
   handle("entries", (payload) => applyEntries(payload.conversation_id, payload.entries));
   handle("turns", (payload) => applyTurns(payload.conversation_id, payload.turns, payload.recording_ids));
   handle("draft", applyDraft);
+  handle("deleted", (payload) => removeConversation(payload.conversation_id));
   stream.addEventListener("error", () => {
     if (stream.readyState !== EventSource.CLOSED) return;
     state.stream = null;
@@ -560,6 +577,15 @@ on(
   },
   true,
 );
+
+on(pageRoot, "click", "[data-delete-conversation]", (_event, button) => {
+  const id = button.dataset.deleteConversation;
+  if (!window.confirm("Delete this conversation? Its photos and recordings go too.")) return;
+  markBusy(detailRoot(), async () => {
+    await sendJson("DELETE", `/api/conversations/${encodeURIComponent(id)}`);
+    removeConversation(id);
+  }).catch((error) => window.alert(error.message));
+});
 
 on(pageRoot, "click", "#new-messages", () => {
   window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });

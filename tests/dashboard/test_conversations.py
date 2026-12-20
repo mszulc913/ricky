@@ -4,6 +4,7 @@ import socket
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,14 +17,17 @@ from ricky.dashboard.conversations import (
     WATCH_SECONDS,
     WATCHER_NAME,
     ConversationFeed,
+    DeletedEvent,
     DraftEvent,
     EntriesEvent,
     FeedEvent,
     RowEvent,
     TurnsEvent,
     conversation_detail,
+    delete_conversation,
     entry_json,
 )
+from ricky.dashboard.errors import DashboardError, NotFoundError
 from ricky.dashboard.subscription import Subscription
 from ricky.drafts import DraftSnapshot
 from ricky.llm.prompt import utterance
@@ -35,14 +39,16 @@ from ricky.llm.storage import (
     SummaryEntry,
     ToolsEntry,
 )
-from ricky.llm.types import Message, Text, ToolCall, ToolSpec, Usage
+from ricky.llm.types import Image, Message, Text, ToolCall, ToolSpec, Usage
 from ricky.paths import drafts_socket_path, telemetry_path
+from ricky.photos import PhotoStore
 from ricky.prompts import system_notice
 from ricky.schedule import DueJob, Job, JobKind, reminder_notice
 from ricky.span_store import Span, SpanLink, SpanStore
 from ricky.speakers import Speaker
 from ricky.tracing import CHAT, ERROR_MESSAGE, REQUEST_MODEL, TURN
-from tests.fakes import FakeClock
+from ricky.voice.recordings import Recording, RecordingStore
+from tests.fakes import FakeClock, speech_frame
 from tests.helpers import (
     RECORDING_STARTED_AT,
     build_recording,
@@ -740,6 +746,98 @@ def test_a_missing_conversation_has_no_detail(conversation_id: str) -> None:
     detail = conversation_detail(Config(), conversation_id)
 
     assert detail is None
+
+
+async def test_a_deleted_conversation_is_reported_to_the_subscribers() -> None:
+    config = Config()
+    metadata, store = await stored_conversation(config, transcript())
+    feed = ConversationFeed(lambda: config, drafts_socket_path(), FakeClock(time.time()))
+
+    async with running(feed):
+        with feed.subscribe() as subscription:
+            await feed.rows()
+            store.session_path(metadata.id).unlink()
+            await feed.poll(full=True)
+            events = await received(subscription, 1)
+
+    assert events == [DeletedEvent(str(metadata.id))]
+
+
+@dataclass(frozen=True)
+class LinkedConversation:
+    metadata: SessionMetadata
+    store: JsonlSessionStore
+    photos: PhotoStore
+    photo_id: str
+    recordings: RecordingStore[Recording]
+    recording: Recording
+
+
+async def linked_conversation(config: Config) -> LinkedConversation:
+    photos = PhotoStore(config.storage.root / "photos", max_bytes=1_000_000)
+    photo_id = photos.save(b"taken")
+    photo_result = Message(
+        role="tool",
+        content=[Text(content="Photo taken."), Image(id=photo_id)],
+        tool_call_id="call-1",
+    )
+    metadata, store = await stored_conversation(
+        config,
+        [
+            MessageEntry(message=USER, timestamp=START, trace_id=TRACE),
+            MessageEntry(message=photo_result, timestamp=START, trace_id=TRACE),
+        ],
+    )
+    spoken = SpanLink("d" * 32, "1" * 16, {"ricky.input.kind": "user"})
+    write_spans([Span(TRACE, "4" * 16, TURN, 3_000, 4_000, links=(spoken,))])
+    recordings = RecordingStore.heard(config.stt.recordings, config.storage.root / "recordings")
+    recording = build_recording(trace_id="d" * 32)
+    recordings.save(recording, [speech_frame()])
+    return LinkedConversation(metadata, store, photos, photo_id, recordings, recording)
+
+
+async def test_deleting_a_conversation_drops_its_photos_and_recordings_only() -> None:
+    config = Config()
+    linked = await linked_conversation(config)
+    await linked.store.close_session(linked.metadata.id)
+    other_photo = linked.photos.save(b"other")
+    other_recording = build_recording(
+        RECORDING_STARTED_AT + timedelta(seconds=1), trace_id="e" * 32
+    )
+    linked.recordings.save(other_recording, [speech_frame()])
+
+    await delete_conversation(config, str(linked.metadata.id))
+
+    assert linked.store.session_path(linked.metadata.id).exists() is False
+    assert (linked.photos.photo(linked.photo_id), linked.photos.photo(other_photo)) == (
+        None,
+        b"other",
+    )
+    assert linked.recordings.recent(limit=10) == [other_recording]
+
+
+async def test_an_open_conversation_is_not_deleted_and_keeps_its_photos_and_recordings() -> None:
+    config = Config()
+    linked = await linked_conversation(config)
+
+    with pytest.raises(DashboardError, match="the conversation is still going on"):
+        await delete_conversation(config, str(linked.metadata.id))
+
+    assert linked.store.session_path(linked.metadata.id).exists() is True
+    assert linked.photos.photo(linked.photo_id) == b"taken"
+    assert linked.recordings.recent(limit=10) == [linked.recording]
+
+
+@pytest.mark.parametrize(
+    "conversation_id",
+    [
+        pytest.param("00000000-0000-0000-0000-000000000000", id="unknown"),
+        pytest.param("x", id="bad"),
+    ],
+)
+async def test_a_missing_conversation_is_not_deleted(conversation_id: str) -> None:
+    with pytest.raises(NotFoundError, match="conversation not found"):
+        await delete_conversation(Config(), conversation_id)
 
 
 async def test_the_first_scan_reports_nothing_and_an_appended_entry_reports_its_changes() -> None:

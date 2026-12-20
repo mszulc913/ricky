@@ -1,13 +1,10 @@
 const STATUS_MS = 10000;
-const REFRESH_HIDE_DELAY_MS = 350;
 
 export const pageRoot = document.getElementById("page");
 export const pageTools = document.getElementById("page-tools");
 const privacyToggle = document.getElementById("privacy-toggle");
 const privacyError = document.getElementById("privacy-error");
 
-let pendingRequests = 0;
-let refreshTimer;
 let renderPage = async () => {};
 
 export function esc(value) {
@@ -20,23 +17,22 @@ export function esc(value) {
 }
 
 export async function getJson(path) {
-  showRefreshing(true);
-  try {
-    const response = await fetch(path, { headers: { Accept: "application/json" } });
-    if (response.status === 401) {
-      window.location.href = "/login";
-      throw new Error("login required");
-    }
-    if (!response.ok) throw new Error(errorText(await response.text()));
-    return await response.json();
-  } finally {
-    showRefreshing(false);
+  const response = await fetch(path, { headers: { Accept: "application/json" } });
+  if (response.status === 401) {
+    window.location.href = "/login";
+    throw new Error("login required");
   }
+  if (!response.ok) throw new Error(errorText(await response.text()));
+  return await response.json();
 }
 
 export async function postJson(path, body = null) {
+  await sendJson("POST", path, body);
+}
+
+export async function sendJson(method, path, body = null) {
   const response = await fetch(path, {
-    method: "POST",
+    method,
     headers: { "X-Dashboard": "1", ...(body === null ? {} : { "Content-Type": "application/json" }) },
     body: body === null ? null : JSON.stringify(body),
   });
@@ -159,23 +155,6 @@ function errorText(body) {
     return JSON.parse(body).error || body;
   } catch {
     return body;
-  }
-}
-
-function showRefreshing(active) {
-  const indicator = document.getElementById("refresh-state");
-  if (!indicator) return;
-  if (active) {
-    pendingRequests += 1;
-    clearTimeout(refreshTimer);
-    indicator.hidden = false;
-    return;
-  }
-  pendingRequests = Math.max(0, pendingRequests - 1);
-  if (pendingRequests === 0) {
-    refreshTimer = setTimeout(() => {
-      if (pendingRequests === 0) indicator.hidden = true;
-    }, REFRESH_HIDE_DELAY_MS);
   }
 }
 

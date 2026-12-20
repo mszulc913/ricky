@@ -128,6 +128,68 @@ async def test_a_job_runs_when_its_schedule_passed_since_the_last_run(
     assert job.runs == runs
 
 
+async def test_a_requested_job_runs_once_before_its_schedule(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    write_last_run(path, NOON_WARSAW - timedelta(hours=2))
+    job = FakeSystemJob()
+    scheduler = build_scheduler([job], path, Clock(NOON_WARSAW - timedelta(minutes=1)))
+    scheduler.request("backup")
+
+    await scheduler.tick()
+    await scheduler.tick()
+
+    assert job.runs == 1
+
+
+async def test_a_request_wakes_the_scheduler_at_once(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    write_last_run(path, NOON_WARSAW - timedelta(hours=2))
+    job = FakeSystemJob()
+    scheduler = build_scheduler([job], path, Clock(NOON_WARSAW - timedelta(hours=1)))
+    running = asyncio.create_task(scheduler.run())
+    await asyncio.sleep(0)
+
+    scheduler.request("backup")
+    await until(lambda: job.runs == 1)
+    running.cancel()
+    with suppress(asyncio.CancelledError):
+        await running
+
+    assert job.runs == 1
+
+
+async def test_a_request_for_a_job_that_runs_now_is_dropped(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    blocked = asyncio.Event()
+    job = FakeSystemJob(blocked=blocked)
+    scheduler = build_scheduler([job], path, Clock())
+    ticking = asyncio.create_task(scheduler.tick())
+    await until(lambda: job.runs == 1)
+
+    with capture_logs() as logs:
+        scheduler.request("backup")
+    blocked.set()
+    await ticking
+    await scheduler.tick()
+
+    assert job.runs == 1
+    assert logs == [{"event": "system job runs already", "job": "backup", "log_level": "info"}]
+
+
+async def test_a_request_for_an_unknown_job_runs_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "job-history.jsonl"
+    write_last_run(path, NOON_WARSAW - timedelta(hours=2))
+    job = FakeSystemJob()
+    scheduler = build_scheduler([job], path, Clock(NOON_WARSAW - timedelta(minutes=1)))
+
+    with capture_logs() as logs:
+        scheduler.request("cleanup")
+    await scheduler.tick()
+
+    assert job.runs == 0
+    assert logs == [{"event": "no such system job", "job": "cleanup", "log_level": "warning"}]
+
+
 async def test_the_scheduler_sleeps_at_most_a_minute(tmp_path: Path) -> None:
     path = tmp_path / "job-history.jsonl"
     write_last_run(path, NOON_WARSAW - timedelta(hours=3))

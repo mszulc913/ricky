@@ -106,6 +106,87 @@ def test_a_completion_of_a_missing_note_is_refused(tmp_path: Path) -> None:
     assert notes.notes() == [Note(id=1, text="first", created=WARSAW_TODAY)]
 
 
+def test_an_update_changes_only_that_note(tmp_path: Path) -> None:
+    notes = build_notes(tmp_path)
+    notes.add("first")
+    notes.add("second")
+
+    note = notes.update(1, "first, later", due=date(2026, 11, 6), expires=date(2026, 11, 8))
+
+    assert note == Note(
+        id=1,
+        text="first, later",
+        created=WARSAW_TODAY,
+        due=date(2026, 11, 6),
+        expires=date(2026, 11, 8),
+    )
+    assert build_notes(tmp_path).notes() == [note, Note(id=2, text="second", created=WARSAW_TODAY)]
+
+
+def test_an_update_keeps_a_due_day_that_has_passed(tmp_path: Path) -> None:
+    (tmp_path / "notes.json").write_text(
+        '{"next_id": 2, "notes": [{"id": 1, "text": "call the vet", '
+        '"created": "2026-11-01", "due": "2026-11-02"}]}',
+        encoding="utf-8",
+    )
+
+    note = build_notes(tmp_path).update(1, "call the vet today", due=date(2026, 11, 2))
+
+    assert note == Note(
+        id=1, text="call the vet today", created=date(2026, 11, 1), due=date(2026, 11, 2)
+    )
+    assert build_notes(tmp_path).notes() == [note]
+
+
+@pytest.mark.parametrize(
+    ("note_id", "text", "due", "expires", "message"),
+    [
+        pytest.param(2, "second", None, None, "note 2 does not exist", id="missing"),
+        pytest.param(1, "", None, None, "text is empty", id="empty"),
+        pytest.param(
+            1,
+            "first",
+            date(2026, 11, 3),
+            None,
+            "due 2026-11-03 is in the past",
+            id="new-past-due",
+        ),
+        pytest.param(
+            1,
+            "first",
+            None,
+            date(2026, 11, 3),
+            "expires 2026-11-03 is in the past",
+            id="new-past-expiry",
+        ),
+        pytest.param(
+            1,
+            "first",
+            date(2026, 11, 9),
+            date(2026, 11, 8),
+            "due 2026-11-09 is after expires 2026-11-08",
+            id="due-after-expiry",
+        ),
+    ],
+)
+def test_a_refused_update_keeps_the_note(
+    tmp_path: Path,
+    note_id: int,
+    text: str,
+    due: date | None,
+    expires: date | None,
+    message: str,
+) -> None:
+    notes = build_notes(tmp_path)
+    kept = notes.add("first", due=date(2026, 11, 6))
+
+    with pytest.raises(EditRefusedError) as error:
+        notes.update(note_id, text, due=due, expires=expires)
+
+    assert str(error.value) == message
+    assert notes.notes() == [kept]
+
+
 def test_a_note_is_shown_through_its_expiry_day(tmp_path: Path) -> None:
     build_notes(tmp_path).add("today only", expires=WARSAW_TODAY)
 

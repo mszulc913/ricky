@@ -32,7 +32,18 @@ class Document:
 
     def edit(self, text_to_replace: str, new_text: str) -> str:
         current = self.read()
-        text = apply_edit(current, text_to_replace, new_text)
+        return self._save(current, apply_edit(current, text_to_replace, new_text))
+
+    def replace(self, previous: str, text: str) -> str:
+        current = self.read()
+        if current != previous:
+            raise EditRefusedError(f"{self._label} changed since you read it")
+        return self._save(current, text)
+
+    def delete(self) -> None:
+        self.path.unlink()
+
+    def _save(self, current: str, text: str) -> str:
         if found := [item for item in self._forbidden_substrings if item in text]:
             raise EditRefusedError(f"{self._label} must not contain {', '.join(found)}")
         if len(text) > self._max_length and len(text) > len(current):
@@ -42,6 +53,3 @@ class Document:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(self.path, text.encode("utf-8"))
         return text
-
-    def delete(self) -> None:
-        self.path.unlink()

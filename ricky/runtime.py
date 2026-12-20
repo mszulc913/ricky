@@ -6,6 +6,7 @@ from functools import partial
 from pathlib import Path
 
 from ricky.assistant import Assistant, VoiceIO, build_assistant
+from ricky.backup import BACKUP_JOB_NAME
 from ricky.config.options import check_config
 from ricky.config.store import ConfigStore
 from ricky.conversation.inbox import Inbox
@@ -22,7 +23,7 @@ from ricky.privacy_state import PrivacyStore, PrivacySwitch
 from ricky.providers import build_completion, build_speech_to_text, build_voice
 from ricky.robot import AudioDevice, Camera, MotionDevice
 from ricky.schedule import SystemJob
-from ricky.service import PRIVACY_SIGNAL, SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.service import BACKUP_SIGNAL, PRIVACY_SIGNAL, SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.sounds import Sound, Sounds
 from ricky.speakers import SPEAKER_MODEL, SPEAKERS_DB, Speakers, VoiceStore
 from ricky.storage import Storage
@@ -144,11 +145,15 @@ def _control_signals(assistant: Assistant) -> Iterator[None]:
     def reload_privacy() -> None:
         spawn(assistant.privacy.reload())
 
-    installed: list[signal.Signals] = []
+    def back_up() -> None:
+        assistant.request_system_job(BACKUP_JOB_NAME)
+
+    installed: list[int] = []
     for signum, handler in (
         (WAKE_SIGNAL, wake),
         (SLEEP_SIGNAL, sleep),
         (PRIVACY_SIGNAL, reload_privacy),
+        (BACKUP_SIGNAL, back_up),
     ):
         try:
             loop.add_signal_handler(signum, handler)

@@ -37,6 +37,9 @@ class PinnedMemory:
     def edit(self, text_to_replace: str, new_text: str) -> str:
         return self._document.edit(text_to_replace, new_text)
 
+    def replace(self, previous: str, text: str) -> str:
+        return self._document.replace(previous, text)
+
     def usage(self, text: str) -> str:
         return self._document.usage(text)
 

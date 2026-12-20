@@ -1,4 +1,5 @@
 import tarfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pyrage
@@ -12,6 +13,7 @@ from ricky.backup import (
     unpack_backup,
     write_backup,
 )
+from ricky.backup.archive import backup_time
 
 IDENTITY = x25519.Identity.generate()
 RECIPIENT = str(IDENTITY.to_public())
@@ -183,3 +185,21 @@ def test_a_restore_refuses_a_path_out_of_the_backup(tmp_path: Path) -> None:
 
     assert str(error.value).startswith(f"could not unpack {backup}: ")
     assert list(tmp_path.rglob("evil")) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "made"),
+    [
+        pytest.param(
+            "ricky-20261128T110000Z.tar.gz.age",
+            datetime(2026, 11, 28, 11, 0, tzinfo=UTC),
+            id="backup",
+        ),
+        pytest.param("ricky-latest.tar.gz.age", None, id="no-time"),
+        pytest.param("holiday.jpg", None, id="other-file"),
+    ],
+)
+def test_the_time_of_a_backup_comes_from_its_name(name: str, made: datetime | None) -> None:
+    found = backup_time(name)
+
+    assert found == made

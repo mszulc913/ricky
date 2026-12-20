@@ -95,7 +95,7 @@ class FileSystem:
     def __init__(self, mounts: Mapping[str, Mount], *, grep_seconds: float = _GREP_SECONDS) -> None:
         self._mounts: dict[PurePosixPath, Mount] = {}
         for point, mount in mounts.items():
-            parsed = _parse_path(point)
+            parsed = parse_path(point)
             if parsed in self._mounts:
                 raise ValueError(f"two mounts at {parsed}")
             self._mounts[parsed] = mount
@@ -106,7 +106,7 @@ class FileSystem:
         self._grep_seconds = grep_seconds
 
     async def list_directory(self, path: str = "/") -> list[Entry]:
-        target = _parse_path(path)
+        target = parse_path(path)
         located = await self._files_under(target)
         if any(item.file.path == target for item in located):
             raise PathIsAFileError(target)
@@ -122,23 +122,26 @@ class FileSystem:
         by_name = sorted(entries, key=lambda entry: entry.name)
         return sorted(by_name, key=lambda entry: entry.modified or _OLDEST, reverse=True)
 
+    def mount_at(self, path: str) -> Mount | None:
+        return self._mounts.get(parse_path(path))
+
     async def read(self, path: str) -> str:
-        return await self._on_file(_parse_path(path), lambda mount, file: mount.read(file))
+        return await self._on_file(parse_path(path), lambda mount, file: mount.read(file))
 
     async def edit(self, path: str, text_to_replace: str, new_text: str) -> str:
         return await self._on_file(
-            _parse_path(path), lambda mount, file: mount.edit(file, text_to_replace, new_text)
+            parse_path(path), lambda mount, file: mount.edit(file, text_to_replace, new_text)
         )
 
     async def delete(self, path: str) -> None:
-        await self._on_file(_parse_path(path), lambda mount, file: mount.delete(file))
+        await self._on_file(parse_path(path), lambda mount, file: mount.delete(file))
 
     async def grep(self, pattern: str, path: str = "/", *, ignore_case: bool = True) -> Search:
         try:
             compiled = regex.compile(pattern, regex.IGNORECASE if ignore_case else 0)
         except regex.error as e:
             raise InvalidPatternError(pattern, str(e)) from None
-        target = _parse_path(path)
+        target = parse_path(path)
         located = await self._files_under(target, search=True)
         if not located and not self._is_mount_point_or_above(target):
             raise PathNotFoundError(target)
@@ -189,19 +192,19 @@ class FileSystem:
         )
 
 
+def parse_path(path: str) -> PurePosixPath:
+    parts = [part for part in path.strip().split("/") if part not in ("", ".")]
+    if ".." in parts:
+        raise RefusedError(PurePosixPath(path), "'..' is not allowed")
+    return _ROOT.joinpath(*parts)
+
+
 def _entry(path: PurePosixPath, files: Sequence[File]) -> Entry:
     if len(files) == 1 and files[0].path == path:
         file = files[0]
         return Entry(path.name, False, file.lines, file.modified, file.summary)
     times = [file.modified for file in files if file.modified is not None]
     return Entry(path.name, True, modified=max(times, default=None), file_count=len(files))
-
-
-def _parse_path(path: str) -> PurePosixPath:
-    parts = [part for part in path.strip().split("/") if part not in ("", ".")]
-    if ".." in parts:
-        raise RefusedError(PurePosixPath(path), "'..' is not allowed")
-    return _ROOT.joinpath(*parts)
 
 
 def _hits(pattern: regex.Pattern[str], lines: Sequence[str], deadline: float) -> list[Hit]:

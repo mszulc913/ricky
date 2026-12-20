@@ -90,6 +90,24 @@ async def test_a_parent_step_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
+    ("path", "found"),
+    [
+        pytest.param("/talk", True, id="mount-point"),
+        pytest.param("talk/", True, id="normalized"),
+        pytest.param("/talk/2026", False, id="inside"),
+        pytest.param("/", False, id="above"),
+    ],
+)
+def test_the_mount_at_a_path_is_only_the_mount_at_that_point(path: str, found: bool) -> None:
+    mount = FakeMount(TALK)
+    filesystem = FileSystem({"/talk": mount})
+
+    at = filesystem.mount_at(path)
+
+    assert at is (mount if found else None)
+
+
+@pytest.mark.parametrize(
     ("points", "message"),
     [
         (["/memory", "/memory/topics"], "mount /memory/topics overlaps mount /memory"),

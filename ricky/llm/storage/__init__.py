@@ -5,9 +5,11 @@ from ricky.llm.storage.base import (
     SessionEntry,
     SessionID,
     SessionMetadata,
+    SessionStillOpenError,
     SessionStore,
     SummaryEntry,
     ToolsEntry,
+    UnknownSessionError,
 )
 from ricky.llm.storage.jsonl import (
     CONVERSATIONS,
@@ -25,9 +27,11 @@ __all__ = [
     "SessionEntry",
     "SessionID",
     "SessionMetadata",
+    "SessionStillOpenError",
     "SessionStore",
     "SummaryEntry",
     "ToolsEntry",
+    "UnknownSessionError",
     "read_session_entries",
     "read_session_header",
 ]

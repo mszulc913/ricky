@@ -15,7 +15,13 @@ from ricky.dashboard.errors import DashboardError
 from ricky.logging import get_logger
 from ricky.paths import privacy_state_path
 from ricky.privacy_state import PrivacyMode, PrivacyStore
-from ricky.service import PRIVACY_SIGNAL, RICKY_SERVICE, SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.service import (
+    BACKUP_SIGNAL,
+    PRIVACY_SIGNAL,
+    RICKY_SERVICE,
+    SLEEP_SIGNAL,
+    WAKE_SIGNAL,
+)
 
 logger = get_logger()
 
@@ -125,6 +131,9 @@ class Machine:
 
     def wake_assistant(self) -> None:
         self._signal_assistant(WAKE_SIGNAL)
+
+    def back_up_now(self) -> None:
+        self._signal_assistant(BACKUP_SIGNAL)
 
     def set_assistant_privacy(self, mode: PrivacyMode) -> None:
         try:

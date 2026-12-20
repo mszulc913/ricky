@@ -61,13 +61,20 @@ class Topics:
                 raise EditRefusedError(
                     f"topic {topic} does not exist; leave text_to_replace empty to create it"
                 )
-            count = len(self.topics())
-            if count >= self._max_topics:
-                raise EditRefusedError(
-                    f"cannot create topic {topic}: {count} of {self._max_topics} topics are used; "
-                    "delete or merge a topic first"
-                )
+            self._check_room(topic)
         return document.edit(text_to_replace, new_text)
+
+    def create(self, topic: str, text: str) -> str:
+        document = self._open_document(topic)
+        if document.exists():
+            raise EditRefusedError(f"topic {topic} already exists")
+        if not text.strip():
+            raise EditRefusedError("text is empty")
+        self._check_room(topic)
+        return document.replace("", text)
+
+    def replace(self, topic: str, previous: str, text: str) -> str:
+        return self._open_existing_document(topic).replace(previous, text)
 
     def delete(self, topic: str) -> None:
         self._open_existing_document(topic).delete()
@@ -98,6 +105,14 @@ class Topics:
         if summary is None:
             return entry
         return f"{entry}\n  {summary}"
+
+    def _check_room(self, topic: str) -> None:
+        count = len(self.topics())
+        if count >= self._max_topics:
+            raise EditRefusedError(
+                f"cannot create topic {topic}: {count} of {self._max_topics} topics are used; "
+                "delete or merge a topic first"
+            )
 
     def _open_existing_document(self, topic: str) -> Document:
         document = self._open_document(topic)

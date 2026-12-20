@@ -8,7 +8,15 @@ import pytest
 from structlog.testing import capture_logs
 
 from ricky.llm.storage import SessionID
-from ricky.schedule import JobHistory, JobRun, RunKind, RunStatus, job_runs, latest_run
+from ricky.schedule import (
+    JobHistory,
+    JobRun,
+    RunKind,
+    RunStatus,
+    history_text,
+    job_runs,
+    latest_run,
+)
 from tests.helpers import read_only
 
 NOW = datetime(2026, 11, 28, 11, 0, tzinfo=UTC)
@@ -318,7 +326,7 @@ def test_a_run_that_cannot_be_saved_is_kept_in_memory(tmp_path: Path) -> None:
     ]
 
 
-async def test_the_text_lists_the_runs_newest_first_in_local_time(tmp_path: Path) -> None:
+def test_the_history_text_lists_the_runs_newest_first_in_local_time(tmp_path: Path) -> None:
     path = tmp_path / "job-history.jsonl"
     failed = job_run(NOW - timedelta(days=1), RunStatus.FAILED).model_copy(
         update={"error": "dropbox is down"}
@@ -333,9 +341,8 @@ async def test_the_text_lists_the_runs_newest_first_in_local_time(tmp_path: Path
         finished=NOW,
     )
     write_runs(path, failed, reminder)
-    history = JobHistory.open(path, Clock())
 
-    text = await history.text(ZoneInfo("Europe/Warsaw"))
+    text = history_text(job_runs(path), ZoneInfo("Europe/Warsaw"))
 
     assert text == (
         "2026-11-28 12:00 reminder 3, ok: Water the plants.\n"

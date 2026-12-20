@@ -100,6 +100,18 @@ class RecordingStore[R: Recording]:
         path = self._path(identifier, ".wav")
         return path if path.is_file() else None
 
+    def delete(self, identifier: str) -> bool:
+        if not _ID.fullmatch(identifier):
+            return False
+        found = [
+            path
+            for path in (self._path(identifier, suffix) for suffix in _SUFFIXES)
+            if path.is_file()
+        ]
+        for path in found:
+            path.unlink(missing_ok=True)
+        return bool(found)
+
     def ids_by_trace(self, trace_ids: Collection[str]) -> dict[str, str]:
         wanted = set(trace_ids)
         return {

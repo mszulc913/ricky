@@ -9,7 +9,7 @@ import pytest
 from pyrage import x25519
 
 from ricky.backup import BackupError, BackupJob, PartialBackupError, back_up, unpack_backup
-from ricky.backup.rclone import Rclone
+from ricky.backup.rclone import Rclone, StoredBackup
 from ricky.config.root import Config
 from ricky.config.sections import BackupConfig, StorageConfig
 from ricky.paths import settings_path
@@ -200,6 +200,21 @@ async def test_a_backup_deletes_the_oldest_backups_but_nothing_else(tmp_path: Pa
         "holiday.jpg",
         "ricky-20261127T110000Z.tar.gz.age",
         NAME,
+    ]
+
+
+async def test_rclone_lists_the_backups_with_their_sizes_oldest_first(tmp_path: Path) -> None:
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    (nas / "ricky-20261127T110000Z.tar.gz.age").write_bytes(b"newer")
+    (nas / "ricky-20261126T110000Z.tar.gz.age").write_bytes(b"old")
+    (nas / "holiday.jpg").write_bytes(b"JPEG")
+
+    backups = await Rclone(tmp_path / "rclone.conf").backups(str(nas))
+
+    assert backups == [
+        StoredBackup("ricky-20261126T110000Z.tar.gz.age", 3),
+        StoredBackup("ricky-20261127T110000Z.tar.gz.age", 5),
     ]
 
 
