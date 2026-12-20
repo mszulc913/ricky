@@ -1,5 +1,5 @@
 import { facts } from "./charts.js";
-import { esc, getJson, latestOnly, markBusy, on, pageRoot, startPage, updateView } from "./core.js";
+import { esc, getJson, latestOnly, markBusy, on, pageRoot, sendJson, startPage, updateView } from "./core.js";
 import { badge, duration, fromSeconds, moment, num } from "./format.js";
 
 const REFRESH_MS = 10000;
@@ -63,7 +63,10 @@ function recordingMarkup(recording, kind) {
   const audio = `/api/${kind}/${encodeURIComponent(recording.id)}/audio`;
   return `<div class="detail-head">
       <div class="detail-title"><h2>${esc(recording.transcript || "(no words)")}</h2></div>
-      <a class="action" href="${audio}" download="${esc(recording.id)}.wav" title="${esc(recording.trace_id ? `trace ${recording.trace_id}` : recording.id)}">Download</a>
+      <span class="actions">
+        <a class="action" href="${audio}" download="${esc(recording.id)}.wav" title="${esc(recording.trace_id ? `trace ${recording.trace_id}` : recording.id)}">Download</a>
+        <button type="button" class="action danger" data-delete-recording="${esc(recording.id)}">Delete</button>
+      </span>
     </div>
     ${facts([
       ["Started", moment(recording.started_at)],
@@ -103,6 +106,17 @@ on(pageRoot, "click", "#recording-kinds button[data-kind]", (_event, button) => 
   history.replaceState(null, "", location.pathname);
   updateView(detailRoot(), `<div class="empty">Select a recording.</div>`);
   markBusy(document.getElementById("recording-list"), refresh).catch(() => {});
+});
+
+on(pageRoot, "click", "[data-delete-recording]", (_event, button) => {
+  if (!window.confirm("Delete this recording? Its audio and transcript are gone for good.")) return;
+  const kind = state.kind;
+  markBusy(detailRoot(), async () => {
+    await sendJson("DELETE", `/api/${kind}/${encodeURIComponent(button.dataset.deleteRecording)}`);
+    state.selected = null;
+    history.replaceState(null, "", location.pathname);
+    await refresh();
+  }).catch((error) => window.alert(error.message));
 });
 
 startPage(refresh, { refreshMs: REFRESH_MS });

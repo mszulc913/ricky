@@ -217,6 +217,26 @@ async def test_the_conversation_stream_sends_an_appended_entry(
     ]
 
 
+async def test_the_conversation_stream_sends_a_deleted_conversation(
+    client: TestClient, clock: FakeClock, store: ConfigStore
+) -> None:
+    root = store.current.storage.root / "conversations"
+    conversation_id = write_session_header(root, "Weather", STARTED)
+    response = await client.get("/api/conversations/stream", headers=SIGNED_IN)
+    await next_event(response)
+    await client.get("/api/conversations", headers=SIGNED_IN)
+
+    deleted = await client.delete(
+        f"/api/conversations/{conversation_id}", headers={**SIGNED_IN, "X-Dashboard": "1"}
+    )
+    clock.advance(WATCH_SECONDS)
+    event = await next_event(response)
+    response.close()
+
+    assert deleted.status == 204
+    assert event == ("deleted", {"conversation_id": str(conversation_id)})
+
+
 async def test_the_conversation_stream_ends_once_the_token_is_rotated(
     client: TestClient, clock: FakeClock, store: ConfigStore
 ) -> None:

@@ -59,6 +59,16 @@ PAGES = (
         icon='<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
     ),
     Page(
+        name="files",
+        title="Files",
+        icon='<path d="M3 6h6l2 2h10v11H3z"/>',
+    ),
+    Page(
+        name="backups",
+        title="Backups",
+        icon='<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>',
+    ),
+    Page(
         name="system",
         title="System",
         icon='<path d="M4 7h16v10H4z"/><path d="M8 11h.01M12 11h.01M16 11h.01"/>',

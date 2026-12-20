@@ -6,7 +6,7 @@ from pydantic import Field
 from ricky.durable import READ_ERRORS
 from ricky.plugins.memory.memory import MEMORY, PinnedMemory, PinnedMemoryMount
 from ricky.plugins.memory.notes import Note, Notes, NotesFile
-from ricky.plugins.memory.topics import Topics, TopicsMount
+from ricky.plugins.memory.topics import TopicNotFoundError, Topics, TopicsMount
 from ricky.sdk import (
     EditRefusedError,
     Plugin,
@@ -24,6 +24,7 @@ __all__ = [
     "NotesFile",
     "PinnedMemory",
     "PinnedMemoryMount",
+    "TopicNotFoundError",
     "Topics",
     "TopicsMount",
     "plugin",

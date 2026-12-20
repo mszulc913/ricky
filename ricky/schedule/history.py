@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -61,6 +61,10 @@ def job_runs(path: Path) -> list[JobRun]:
     return sorted(runs.values(), key=lambda run: run.started)
 
 
+def history_text(runs: Sequence[JobRun], timezone: ZoneInfo) -> str:
+    return "\n".join(_entry(run, timezone) for run in reversed(runs))
+
+
 def latest_run(runs: Iterable[JobRun], kind: RunKind, job: str) -> JobRun | None:
     matching = [run for run in runs if run.kind == kind and run.job == job]
     return max(matching, key=lambda run: run.started) if matching else None
@@ -96,9 +100,6 @@ class JobHistory:
 
     def runs(self) -> list[JobRun]:
         return sorted(self._runs.values(), key=lambda run: run.started)
-
-    async def text(self, timezone: ZoneInfo) -> str:
-        return "\n".join(_entry(run, timezone) for run in reversed(self.runs()))
 
     def record_delivery(self, job: str, kind: RunKind, text: str) -> None:
         now = self._now()

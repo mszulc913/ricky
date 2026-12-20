@@ -10,8 +10,9 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from ricky.config.root import Config
-from ricky.dashboard import queries, voices
+from ricky.dashboard import data, queries, voices
 from ricky.dashboard.clock import Clock, SystemClock
+from ricky.dashboard.errors import DashboardError, NotFoundError
 from ricky.dashboard.messages import parts_json
 from ricky.dashboard.subscription import Subscription, Topic
 from ricky.dashboard.usage import add_usage, empty_usage, usage_report
@@ -25,16 +26,18 @@ from ricky.llm.storage import (
     SessionEntry,
     SessionID,
     SessionMetadata,
+    SessionStillOpenError,
     SummaryEntry,
+    UnknownSessionError,
     read_session_entries,
     read_session_header,
 )
+from ricky.llm.types import Image
 from ricky.logging import get_logger
 from ricky.paths import telemetry_path
 from ricky.schedule import reminder_job_id
 from ricky.span_store import RETENTION_DAYS
 from ricky.storage import Storage
-from ricky.voice.recordings import RECORDINGS, RecordingStore
 
 logger = get_logger()
 
@@ -68,7 +71,12 @@ class DraftEvent:
     draft: dict[str, object]
 
 
-type FeedEvent = RowEvent | EntriesEvent | TurnsEvent | DraftEvent
+@dataclass(frozen=True)
+class DeletedEvent:
+    conversation_id: str
+
+
+type FeedEvent = RowEvent | EntriesEvent | TurnsEvent | DraftEvent | DeletedEvent
 
 
 @dataclass(frozen=True)
@@ -248,8 +256,10 @@ class ConversationFeed:
             self._cache.clear()
             self._ready = False
         changed: list[tuple[_Cached, list[SessionEntry]]] = []
+        removed: list[_Cached] = []
         if root.is_dir():
-            for path in self._paths(root, full=full, names=names):
+            paths, removed = self._paths(root, full=full, names=names)
+            for path in paths:
                 try:
                     stat = path.stat()
                     found = self._update(path, (stat.st_mtime_ns, stat.st_size))
@@ -261,9 +271,11 @@ class ConversationFeed:
         span_changed = self._refresh_fallen()
         emit = self._ready
         self._ready = True
-        return _Changes(changed if emit else [], span_changed and emit)
+        return _Changes(changed if emit else [], span_changed and emit, removed if emit else [])
 
-    def _paths(self, root: Path, *, full: bool, names: tuple[str, ...]) -> list[Path]:
+    def _paths(
+        self, root: Path, *, full: bool, names: tuple[str, ...]
+    ) -> tuple[list[Path], list["_Cached"]]:
         directory_mtime_ns = root.stat().st_mtime_ns
         now = self._clock.monotonic()
         if (
@@ -276,11 +288,10 @@ class ConversationFeed:
             self._directory_mtime_ns = directory_mtime_ns
             self._full_scan_at = now
             paths = {path.name: path for path in root.glob("*.jsonl")}
-            for name in set(self._cache) - set(paths):
-                del self._cache[name]
-            return list(paths.values())
+            removed = [self._cache.pop(name) for name in set(self._cache) - set(paths)]
+            return list(paths.values()), removed
         live = [name for name, cached in self._cache.items() if self._is_live(cached)]
-        return [root / name for name in dict.fromkeys((*live, *names))]
+        return [root / name for name in dict.fromkeys((*live, *names))], []
 
     def _update(
         self, path: Path, signature: tuple[int, int]
@@ -330,7 +341,9 @@ class ConversationFeed:
             ]
             for cached, entries in changes.changed
         }
-        events: list[FeedEvent] = []
+        events: list[FeedEvent] = [
+            DeletedEvent(str(cached.metadata.id)) for cached in changes.removed
+        ]
         for conversation_id, cached in touched.items():
             events.append(RowEvent(self._row(cached)))
             if new_entries.get(conversation_id):
@@ -407,16 +420,28 @@ def conversation_file(config: Config, conversation_id: str) -> Path | None:
         identifier = UUID(conversation_id)
     except ValueError:
         return None
-    store = JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
-    path = store.session_path(SessionID(identifier))
+    path = _store(config).session_path(SessionID(identifier))
     return path if path.is_file() else None
+
+
+async def delete_conversation(config: Config, conversation_id: str) -> None:
+    path = conversation_file(config, conversation_id)
+    if path is None:
+        raise NotFoundError("conversation not found")
+    photos, recordings = await asyncio.to_thread(_linked_ids, config, path)
+    try:
+        await _store(config).delete_session(SessionID(UUID(conversation_id)))
+    except SessionStillOpenError:
+        raise DashboardError("the conversation is still going on") from None
+    except UnknownSessionError:
+        raise NotFoundError("conversation not found") from None
+    await asyncio.to_thread(_delete_linked, config, photos, recordings)
 
 
 def turn_details(config: Config, trace_ids: list[str]) -> TurnDetails:
     turns = queries.conversation_turns(trace_ids)
     inputs = turns.user_input_trace_ids
-    root = Storage(config.storage.root).directory(RECORDINGS)
-    recordings = RecordingStore.heard(config.stt.recordings, root).ids_by_trace(
+    recordings = data.recording_store(config, "heard").ids_by_trace(
         [trace_id for linked in inputs.values() for trace_id in linked]
     )
     return TurnDetails(
@@ -474,6 +499,7 @@ class _Cached:
 class _Changes:
     changed: list[tuple["_Cached", list[SessionEntry]]]
     span_changed: bool
+    removed: list["_Cached"]
 
 
 @dataclass(frozen=True)
@@ -493,6 +519,37 @@ class _DraftReceiver(asyncio.DatagramProtocol):
             logger.warning("dropped a malformed draft", error=str(error))
             return
         self._receive(snapshot)
+
+
+def _store(config: Config) -> JsonlSessionStore:
+    return JsonlSessionStore(Storage(config.storage.root).directory(CONVERSATIONS))
+
+
+def _linked_ids(config: Config, path: Path) -> tuple[list[str], list[str]]:
+    header = read_session_header(path)
+    if header is None:
+        return [], []
+    entries, _end = read_session_entries(path, header[1])
+    photos = [
+        block.id
+        for entry in entries
+        if isinstance(entry, MessageEntry)
+        for block in entry.message.content
+        if isinstance(block, Image)
+    ]
+    stats = ConversationStats()
+    stats.add(entries)
+    linked = turn_details(config, sorted(stats.turns)).recording_ids
+    return photos, [recording for recordings in linked.values() for recording in recordings]
+
+
+def _delete_linked(config: Config, photos: list[str], recordings: list[str]) -> None:
+    photo_store = data.photo_store(config)
+    for photo in photos:
+        photo_store.delete(photo)
+    recording_store = data.recording_store(config, "heard")
+    for recording in recordings:
+        recording_store.delete(recording)
 
 
 def _signature(path: Path) -> tuple[int, int] | None:

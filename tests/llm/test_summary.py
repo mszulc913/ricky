@@ -214,6 +214,26 @@ async def test_a_summary_rejected_twice_is_not_stored(
     ]
 
 
+async def test_the_summary_of_a_deleted_session_is_dropped(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    session = await closed_session(store)
+    await store.close_session(session.id)
+    await store.delete_session(session.id)
+    completion = FakeCompletion([[TextDelta(content=VALID_REPLY)]])
+
+    with capture_logs() as logs:
+        await summarizer(completion, store).summarize(session)
+
+    assert store.session_path(session.id).exists() is False
+    assert [log for log in logs if log["event"] != "completion text"] == [
+        {
+            "session_id": str(session.id),
+            "event": "session deleted before its summary",
+            "log_level": "info",
+        }
+    ]
+
+
 async def test_a_failed_completion_propagates_and_stores_nothing(tmp_path: Path) -> None:
     store = JsonlSessionStore(tmp_path)
     session = await closed_session(store)

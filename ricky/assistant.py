@@ -18,7 +18,7 @@ from ricky.conversation.render import (
     SpeechRenderer,
 )
 from ricky.failures import Failures
-from ricky.fs import TMP, FilesSection, FileSystem, FileView, Mount, TempMount
+from ricky.fs import TMP, FilesSection, FileSystem, TempMount
 from ricky.input import TextInput, VoiceInput
 from ricky.llm.agent import Agent
 from ricky.llm.completion import Completion
@@ -29,7 +29,7 @@ from ricky.llm.storage import CONVERSATIONS, JsonlSessionStore
 from ricky.llm.summary import SessionSummarizer
 from ricky.llm.system_prompt import StaticSystemPromptSection, SystemPromptSection
 from ricky.llm.tool import Tool
-from ricky.log_reader import LogsMount
+from ricky.model_files import model_mounts
 from ricky.paths import job_history_path
 from ricky.plugins import PLUGINS
 from ricky.privacy import Privacy
@@ -89,10 +89,15 @@ class Runnable(Protocol):
 
 class Assistant:
     def __init__(
-        self, conversation: Conversation, privacy: Privacy, runnables: Sequence[Runnable]
+        self,
+        conversation: Conversation,
+        privacy: Privacy,
+        system_scheduler: SystemScheduler,
+        runnables: Sequence[Runnable],
     ) -> None:
         self._conversation = conversation
         self._privacy = privacy
+        self._system_scheduler = system_scheduler
         self._runnables = runnables
 
     @property
@@ -115,6 +120,9 @@ class Assistant:
 
     async def sleep(self) -> None:
         await self._conversation.sleep()
+
+    def request_system_job(self, name: str) -> None:
+        self._system_scheduler.request(name)
 
 
 def build_assistant(
@@ -145,14 +153,7 @@ def build_assistant(
     jobs = Jobs(storage.directory(JOBS), config_store.timezone, now=now)
     history = JobHistory.open(job_history_path(), now)
     store = JsonlSessionStore(storage.directory(CONVERSATIONS))
-    core_mounts: dict[str, Mount] = {
-        "/jobs/history.md": FileView(
-            lambda: history.text(config_store.timezone.read()),
-            "The jobs that ran, newest first.",
-        ),
-        "/conversations": SessionsMount(store, config_store.timezone),
-        "/logs": LogsMount(),
-    }
+    sessions = SessionsMount(store, config_store.timezone)
     system_scheduler = SystemScheduler(
         system_jobs,
         history,
@@ -174,10 +175,7 @@ def build_assistant(
             plugin.load(config_store.plugins, config_store.timezone, storage, now)
             for plugin in plugins
         ]
-        mounts = {
-            **core_mounts,
-            **{point: mount for loaded in loaded_plugins for point, mount in loaded.mounts.items()},
-        }
+        mounts = model_mounts(sessions, config_store.timezone, loaded_plugins)
         temp = TempMount()
         filesystem = FileSystem({**mounts, str(TMP): temp})
         sections = [
@@ -269,6 +267,7 @@ def build_assistant(
     return Assistant(
         conversation,
         privacy,
+        system_scheduler,
         [
             *_build_inputs(conversation, privacy, motion, voice_io, lines, config_store, failures),
             Scheduler(jobs, conversation.notify, background, history, now),

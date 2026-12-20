@@ -1,4 +1,4 @@
-import { esc, getJson, latestOnly, markBusy, on, pageRoot, startPage, updateView } from "./core.js";
+import { esc, getJson, latestOnly, markBusy, on, pageRoot, sendJson, startPage, updateView } from "./core.js";
 import { badge, duration, moment, shorten } from "./format.js";
 import { icon } from "./icons.js";
 
@@ -41,7 +41,7 @@ async function refresh() {
           ? `<div class="empty">Jobs could not be read: ${esc(data.error)}</div>`
           : data.jobs
               .map(
-                (job) => `<article class="entry"><div class="entry-head"><span class="entry-topic plain">${esc(job.text)}</span>${job.kind === "reminder" ? "" : badge(job.kind, "info")}</div><div class="entry-foot"><span title="${esc(job.cron ? `cron ${job.cron}` : `at ${moment(job.at)}`)}">Next ${esc(job.next_run_at ? moment(job.next_run_at) : "never")}</span><span>${job.last_fired ? `Last ${esc(moment(job.last_fired))}` : "Never ran"}</span></div></article>`,
+                (job) => `<article class="entry"><div class="entry-head"><span class="entry-topic plain">${esc(job.text)}</span><span class="actions">${job.kind === "reminder" ? "" : badge(job.kind, "info")}<button type="button" class="action small danger" data-delete-job="${job.id}">Delete</button></span></div><div class="entry-foot"><span title="${esc(job.cron ? `cron ${job.cron}` : `at ${moment(job.at)}`)}">Next ${esc(job.next_run_at ? moment(job.next_run_at) : "never")}</span><span>${job.last_fired ? `Last ${esc(moment(job.last_fired))}` : "Never ran"}</span></div></article>`,
               )
               .join("") || '<div class="empty">No scheduled jobs.</div>'}
       </div>
@@ -79,6 +79,14 @@ function runRow(run) {
     <td class="num">${conversation}</td>
   </tr>`;
 }
+
+on(pageRoot, "click", "[data-delete-job]", (_event, button) => {
+  if (!window.confirm("Delete this job? Ricky will not run it.")) return;
+  markBusy(pageRoot, async () => {
+    await sendJson("DELETE", `/api/jobs/${button.dataset.deleteJob}`);
+    await refresh();
+  }).catch((error) => window.alert(error.message));
+});
 
 on(pageRoot, "change", "#job-filter", (event) => {
   state.job = event.target.value;

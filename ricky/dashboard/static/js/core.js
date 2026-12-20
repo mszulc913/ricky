@@ -35,8 +35,12 @@ export async function getJson(path) {
 }
 
 export async function postJson(path, body = null) {
+  await sendJson("POST", path, body);
+}
+
+export async function sendJson(method, path, body = null) {
   const response = await fetch(path, {
-    method: "POST",
+    method,
     headers: { "X-Dashboard": "1", ...(body === null ? {} : { "Content-Type": "application/json" }) },
     body: body === null ? null : JSON.stringify(body),
   });

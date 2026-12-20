@@ -11,6 +11,12 @@ SessionID = NewType("SessionID", UUID)
 EntryID = NewType("EntryID", UUID)
 
 
+class UnknownSessionError(ValueError): ...
+
+
+class SessionStillOpenError(Exception): ...
+
+
 @dataclass(frozen=True)
 class SessionMetadata:
     name: str
@@ -98,6 +104,9 @@ class SessionStore(abc.ABC):
 
     @abc.abstractmethod
     def is_open(self, session_id: SessionID) -> bool: ...
+
+    @abc.abstractmethod
+    async def delete_session(self, session_id: SessionID) -> None: ...
 
     @abc.abstractmethod
     async def sessions(self) -> list[SessionMetadata]: ...

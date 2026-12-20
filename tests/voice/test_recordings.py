@@ -217,3 +217,48 @@ def test_recording_ids_are_found_by_their_trace(tmp_path: Path) -> None:
     found = store.ids_by_trace([TRACE_ID, "c" * 32])
 
     assert found == {TRACE_ID: traced.id}
+
+
+def test_a_deleted_recording_loses_its_audio_and_transcript(tmp_path: Path) -> None:
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
+    deleted = build_recording(trace_id=TRACE_ID)
+    kept = build_recording(RECORDING_STARTED_AT + timedelta(seconds=1), trace_id=OTHER_TRACE_ID)
+    for recording in (deleted, kept):
+        store.save(recording, FRAMES)
+
+    found = store.delete(deleted.id)
+
+    assert found is True
+    assert sorted(path.name for path in tmp_path.iterdir()) == [f"{kept.id}.json", f"{kept.id}.wav"]
+
+
+@pytest.mark.parametrize("identifier", [build_recording().id, "../outside", "outside"])
+def test_a_delete_of_an_unknown_or_invalid_recording_finds_nothing(
+    identifier: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "recordings"
+    root.mkdir()
+    for directory in (tmp_path, root):
+        (directory / "outside.wav").write_bytes(b"RIFF")
+    store = RecordingStore(root, max_bytes=MAX_BYTES, schema=Recording)
+
+    found = store.delete(identifier)
+
+    assert found is False
+    assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*.wav")) == [
+        "outside.wav",
+        "recordings/outside.wav",
+    ]
+
+
+@pytest.mark.parametrize("suffix", [".json", ".wav"])
+def test_a_recording_with_one_of_its_files_is_still_deleted(tmp_path: Path, suffix: str) -> None:
+    store = RecordingStore(tmp_path, max_bytes=MAX_BYTES, schema=Recording)
+    recording = build_recording()
+    store.save(recording, FRAMES)
+    (tmp_path / f"{recording.id}{suffix}").unlink()
+
+    found = store.delete(recording.id)
+
+    assert found is True
+    assert list(tmp_path.iterdir()) == []

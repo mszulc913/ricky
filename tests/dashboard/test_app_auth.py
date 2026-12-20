@@ -43,7 +43,7 @@ def dashboard_routes() -> list[tuple[str, str]]:
         (route.method, route.resource.canonical)
         for route in app.router.routes()
         if route.resource is not None
-        and route.method in (hdrs.METH_GET, hdrs.METH_POST)
+        and route.method in (hdrs.METH_GET, hdrs.METH_POST, hdrs.METH_PUT, hdrs.METH_DELETE)
         and route.resource.canonical not in ("/", "/login", "/static")
     ]
 
@@ -99,7 +99,7 @@ async def test_an_api_route_without_a_session_is_unauthorized_and_runs_nothing(
     client: TestClient, shell: FakeShell, method: str, path: str
 ) -> None:
     response = await client.request(
-        method, PLACEHOLDER.sub("x", path), headers={"X-Dashboard": "1"}
+        method, PLACEHOLDER.sub("1", path), headers={"X-Dashboard": "1"}
     )
 
     assert (response.status, await response.json()) == (401, {"error": "login required"})
@@ -121,7 +121,7 @@ async def test_a_change_without_the_dashboard_header_is_forbidden_and_runs_nothi
     client: TestClient, shell: FakeShell, method: str, path: str
 ) -> None:
     response = await client.request(
-        method, PLACEHOLDER.sub("x", path), headers=signed_in(), json={}
+        method, PLACEHOLDER.sub("1", path), headers=signed_in(), json={}
     )
 
     assert (response.status, await response.json()) == (403, {"error": "missing request header"})

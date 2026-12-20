@@ -25,6 +25,7 @@ from ricky.voice.recordings import RECORDINGS
 logger = get_logger()
 
 PARTIAL_BACKUP_EXIT_CODE = 3
+BACKUP_JOB_NAME = "backup"
 
 
 class PartialBackupError(BackupError): ...
@@ -63,8 +64,15 @@ async def back_up(config: Config, now: datetime) -> None:
         raise BackupError("; ".join(failed))
 
 
+def backup_contents(config: Config) -> list[str]:
+    names = list(backup_sources(config))
+    if _keeps_profiles(config):
+        names.append(f"{DATA_DIRECTORY}/{SPEAKERS_DB}")
+    return sorted(names)
+
+
 class BackupJob:
-    name = "backup"
+    name = BACKUP_JOB_NAME
 
     def __init__(
         self,
@@ -97,12 +105,15 @@ def _has_data(config: Config) -> bool:
 
 def _write_archive(config: Config, backup: Path) -> None:
     sources = backup_sources(config)
-    profiles = Storage(config.storage.root).file(SPEAKERS_DB)
-    if config.backup.speakers and profiles.exists():
+    if _keeps_profiles(config):
         copy = backup.parent / SPEAKERS_DB
-        _copy_profiles(profiles, copy)
+        _copy_profiles(Storage(config.storage.root).file(SPEAKERS_DB), copy)
         sources[f"{DATA_DIRECTORY}/{SPEAKERS_DB}"] = copy
     write_backup(sources, config.backup.recipients, backup)
+
+
+def _keeps_profiles(config: Config) -> bool:
+    return config.backup.speakers and Storage(config.storage.root).file(SPEAKERS_DB).exists()
 
 
 async def _finish_in_thread[*Ts](function: Callable[[*Ts], None], *args: *Ts) -> None:
@@ -123,7 +134,7 @@ def _copy_profiles(source: Path, destination: Path) -> None:
 
 
 async def _prune(rclone: Rclone, destination: str, keep: int) -> None:
-    old = (await rclone.backup_names(destination))[:-keep]
+    old = [backup.name for backup in await rclone.backups(destination)][:-keep]
     for name in old:
         await rclone.delete(destination, name)
     if old:

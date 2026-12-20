@@ -10,6 +10,8 @@ ricky encrypts each backup to your public key. Only your private key can decrypt
 
 ricky keeps the backups in `~/.local/share/ricky/backups` on the robot. A backup on the robot is lost when its SD card fails, so add a destination off the robot. ricky keeps the 3 newest backups at each destination and deletes the older ones. ricky does not touch other files at a destination.
 
+The Backups tab of the [dashboard](dashboard.md) shows the last backup, the next one, and the backups at each destination. To make a backup at once, click **Back up now**.
+
 `ricky deploy` makes a backup on the robot before it installs. If no destination gets that backup, the deploy stops. To deploy anyway, add `--skip-backup`. A robot with a version of ricky that cannot make backups skips this step.
 
 ## Set up backups

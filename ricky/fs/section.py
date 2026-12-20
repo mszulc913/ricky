@@ -10,16 +10,16 @@ class FilesSection:
         self._mounts = mounts
 
     async def render(self) -> str:
-        entries = [
-            _entry(point, mount) for point, mount in self._mounts.items() if mount.description
-        ]
+        descriptions = {
+            point: mount_description(point, mount) for point, mount in self._mounts.items()
+        }
+        entries = [f"{point}: {text}" for point, text in descriptions.items() if text is not None]
         if not entries:
             return ""
         return "\n".join(["<files>", *entries, "</files>"])
 
 
-def _entry(point: str, mount: Mount) -> str:
-    entry = f"{point}: {mount.description}"
-    if mount.searched_from_above:
-        return entry
-    return f"{entry} A search of / leaves it out: give a path in {point}."
+def mount_description(point: str, mount: Mount) -> str | None:
+    if mount.description is None or mount.searched_from_above:
+        return mount.description
+    return f"{mount.description} A search of / leaves it out: give a path in {point}."

@@ -6,6 +6,7 @@ from ricky.fs.filesystem import (
     Hit,
     InvalidPatternError,
     Search,
+    parse_path,
 )
 from ricky.fs.mount import (
     HERE,
@@ -20,7 +21,7 @@ from ricky.fs.mount import (
     first_line,
     refuse_on,
 )
-from ricky.fs.section import FilesSection
+from ricky.fs.section import FilesSection, mount_description
 from ricky.fs.temp import TMP, TempMount
 
 __all__ = [
@@ -45,5 +46,7 @@ __all__ = [
     "TempMount",
     "apply_edit",
     "first_line",
+    "mount_description",
+    "parse_path",
     "refuse_on",
 ]

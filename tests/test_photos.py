@@ -86,3 +86,29 @@ def test_an_unknown_or_invalid_photo_is_not_found(tmp_path: Path, identifier: st
     (tmp_path / "photos" / "settings.jpg").write_bytes(b"JPEG")
 
     assert (photos.photo(identifier), photos.photo_file(identifier)) == (None, None)
+
+
+def test_a_deleted_photo_is_gone_and_the_others_stay(tmp_path: Path) -> None:
+    photos = photo_store(tmp_path / "photos")
+    deleted = photos.save(b"old")
+    kept = photos.save(b"new")
+
+    photos.delete(deleted)
+
+    assert (photos.photo(deleted), photos.photo(kept)) == (None, b"new")
+
+
+@pytest.mark.parametrize("identifier", [UNKNOWN_ID, "../settings", "settings"])
+def test_a_delete_of_an_unknown_or_invalid_photo_touches_nothing(
+    tmp_path: Path, identifier: str
+) -> None:
+    photos = photo_store(tmp_path / "photos")
+    kept = photos.save(b"JPEG")
+    (tmp_path / "settings.jpg").write_bytes(b"JPEG")
+    (tmp_path / "photos" / "settings.jpg").write_bytes(b"JPEG")
+
+    photos.delete(identifier)
+
+    assert sorted(path.name for path in tmp_path.rglob("*.jpg")) == sorted(
+        [f"{kept}.jpg", "settings.jpg", "settings.jpg"]
+    )

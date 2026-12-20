@@ -5,7 +5,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ricky.llm.completion import Completion, CompletionError, Request
 from ricky.llm.context import ClosedSession
 from ricky.llm.prompt import STRUCTURED_SUMMARY_PROMPT, SUMMARY_PROMPT
-from ricky.llm.storage import SessionStore, SummaryEntry
+from ricky.llm.storage import SessionStore, SummaryEntry, UnknownSessionError
 from ricky.llm.tool import Tool
 from ricky.llm.types import Message, Text, ToolCall, Usage
 from ricky.logging import get_logger
@@ -65,16 +65,21 @@ class SessionSummarizer:
         for request, parse in attempts:
             message, usage = await self._completion.complete(request)
             entry = parse(message, usage)
-            if entry is not None:
+            if entry is None:
+                logger.warning(
+                    "session summary rejected",
+                    session_id=str(session.id),
+                    structured=request.response_format is not None,
+                    content=message.text,
+                )
+                continue
+            try:
                 await self._store.append(session.id, entry)
-                logger.info("session summarized", session_id=str(session.id), title=entry.title)
+            except UnknownSessionError:
+                logger.info("session deleted before its summary", session_id=str(session.id))
                 return
-            logger.warning(
-                "session summary rejected",
-                session_id=str(session.id),
-                structured=request.response_format is not None,
-                content=message.text,
-            )
+            logger.info("session summarized", session_id=str(session.id), title=entry.title)
+            return
 
 
 class _StructuredSummary(BaseModel):

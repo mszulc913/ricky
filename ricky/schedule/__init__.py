@@ -4,6 +4,7 @@ from ricky.schedule.history import (
     JobRun,
     RunKind,
     RunStatus,
+    history_text,
     job_runs,
     latest_run,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "Scheduler",
     "SystemJob",
     "SystemScheduler",
+    "history_text",
     "job_runs",
     "latest_run",
     "next_fire",

@@ -89,7 +89,7 @@ uv run ricky remote setup
 
 ## Dashboard
 
-`ricky deploy` also installs a dashboard on the robot. See live conversations, how fast ricky answers, what it remembers, the voices it knows, and how the robot is doing. [Open it](docs/dashboard.md) from any device on your network.
+`ricky deploy` also installs a dashboard on the robot. See live conversations, how fast ricky answers, what it remembers, the voices it knows, its backups, and how the robot is doing. Edit its memory and settings, and delete what you do not want it to keep. [Open it](docs/dashboard.md) from any device on your network.
 
 ![The Vitals page of the ricky dashboard](docs/images/dashboard.png)
 

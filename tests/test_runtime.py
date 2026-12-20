@@ -17,7 +17,7 @@ from ricky.runtime import (
     _control_signals,
     serve,
 )
-from ricky.service import PRIVACY_SIGNAL, SLEEP_SIGNAL, WAKE_SIGNAL
+from ricky.service import BACKUP_SIGNAL, PRIVACY_SIGNAL, SLEEP_SIGNAL, WAKE_SIGNAL
 from ricky.storage import Storage
 from tests.fakes import (
     FakeAudioDevice,
@@ -56,6 +56,9 @@ class FakeAssistant:
     async def sleep(self) -> None:
         self.calls.append("sleep")
 
+    def request_system_job(self, name: str) -> None:
+        self.calls.append(f"run {name}")
+
 
 def speaker_voice_io() -> VoiceIO:
     return VoiceIO(
@@ -72,18 +75,21 @@ def speaker_files(root: Path) -> list[str]:
     return sorted(path.name for path in root.iterdir())
 
 
-async def test_control_signals_wake_sleep_and_reload_the_privacy_of_the_assistant() -> None:
+async def test_control_signals_wake_sleep_reload_the_privacy_and_back_up() -> None:
     assistant = FakeAssistant()
+    calls = ["wake", "sleep", "reload privacy", "run backup"]
 
     with _control_signals(cast("Assistant", assistant)):
         signal.raise_signal(WAKE_SIGNAL)
-        await until(lambda: assistant.calls == ["wake"])
+        await until(lambda: assistant.calls == calls[:1])
         signal.raise_signal(SLEEP_SIGNAL)
-        await until(lambda: assistant.calls == ["wake", "sleep"])
+        await until(lambda: assistant.calls == calls[:2])
         signal.raise_signal(PRIVACY_SIGNAL)
-        await until(lambda: assistant.calls == ["wake", "sleep", "reload privacy"])
+        await until(lambda: assistant.calls == calls[:3])
+        signal.raise_signal(BACKUP_SIGNAL)
+        await until(lambda: assistant.calls == calls)
 
-    assert assistant.calls == ["wake", "sleep", "reload privacy"]
+    assert assistant.calls == calls
 
 
 async def test_a_ricky_saved_off_releases_the_microphone_and_stays_silent() -> None:

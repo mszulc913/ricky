@@ -18,13 +18,22 @@ BACKUP_SUFFIX = ".tar.gz.age"
 BACKUP_GLOB = f"ricky-*{BACKUP_SUFFIX}"
 DATA_DIRECTORY = "data"
 SETTINGS_DIRECTORY = "settings"
+_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 
 
 class BackupError(Exception): ...
 
 
 def backup_name(now: datetime) -> str:
-    return f"ricky-{now.astimezone(UTC):%Y%m%dT%H%M%SZ}{BACKUP_SUFFIX}"
+    return f"ricky-{now.astimezone(UTC):{_TIME_FORMAT}}{BACKUP_SUFFIX}"
+
+
+def backup_time(name: str) -> datetime | None:
+    stamp = name.removeprefix("ricky-").removesuffix(BACKUP_SUFFIX)
+    try:
+        return datetime.strptime(stamp, _TIME_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def data_directories(config: Config) -> list[Path]:

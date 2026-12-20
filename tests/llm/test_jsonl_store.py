@@ -12,8 +12,10 @@ from ricky.llm.storage import (
     MessageEntry,
     Session,
     SessionID,
+    SessionStillOpenError,
     SummaryEntry,
     ToolsEntry,
+    UnknownSessionError,
     read_session_entries,
     read_session_header,
 )
@@ -138,12 +140,52 @@ async def test_a_created_session_is_open_until_it_is_closed(tmp_path: Path) -> N
     assert (while_open, after_close) == (True, False)
 
 
-async def test_a_session_from_an_earlier_run_is_not_open(tmp_path: Path) -> None:
-    metadata = await JsonlSessionStore(tmp_path).create_session("errands")
+async def test_another_store_sees_a_session_open_until_it_is_closed(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+    other = JsonlSessionStore(tmp_path)
 
-    is_open = JsonlSessionStore(tmp_path).is_open(metadata.id)
+    while_open = other.is_open(metadata.id)
+    await store.close_session(metadata.id)
+    after_close = other.is_open(metadata.id)
+
+    assert (while_open, after_close) == (True, False)
+
+
+async def test_a_session_from_an_earlier_run_is_not_open(tmp_path: Path) -> None:
+    session_id = write_session_header(tmp_path, "errands", TIMESTAMP)
+
+    is_open = JsonlSessionStore(tmp_path).is_open(session_id)
 
     assert is_open is False
+
+
+async def test_a_closed_session_can_be_deleted_by_another_store(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    kept = await store.create_session("errands")
+    deleted = await store.create_session("notes")
+    await store.close_session(deleted.id)
+
+    await JsonlSessionStore(tmp_path).delete_session(deleted.id)
+
+    assert (await store.sessions(), store.session_path(deleted.id).exists()) == ([kept], False)
+
+
+async def test_an_open_session_is_not_deleted(tmp_path: Path) -> None:
+    store = JsonlSessionStore(tmp_path)
+    metadata = await store.create_session("errands")
+
+    with pytest.raises(SessionStillOpenError):
+        await JsonlSessionStore(tmp_path).delete_session(metadata.id)
+
+    assert await store.sessions() == [metadata]
+
+
+async def test_deleting_an_unknown_session_is_refused(tmp_path: Path) -> None:
+    session_id = SessionID(uuid4())
+
+    with pytest.raises(UnknownSessionError, match=f"unknown session '{session_id}'"):
+        await JsonlSessionStore(tmp_path).delete_session(session_id)
 
 
 async def test_listing_sessions_reports_every_created_one(tmp_path: Path) -> None:

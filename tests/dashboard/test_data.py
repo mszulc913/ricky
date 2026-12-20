@@ -1,11 +1,7 @@
-import os
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
-
-import pytest
 
 from ricky.config.root import Config
 from ricky.config.store import ConfigStore
@@ -14,12 +10,6 @@ from ricky.paths import job_history_path
 from ricky.schedule import JobRun, RunKind, RunStatus
 
 RECIPIENT = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"
-PINNED_AT = datetime(2026, 11, 3, 9, 15, tzinfo=UTC)
-TOPIC_AT = datetime(2026, 11, 4, 18, 30, tzinfo=UTC)
-
-
-def set_modified_at(path: Path, at: datetime) -> None:
-    os.utime(path, (at.timestamp(), at.timestamp()))
 
 
 def job_run(
@@ -48,47 +38,6 @@ def write_runs(*runs: JobRun) -> None:
     job_history_path().write_text(
         "".join(run.model_dump_json() + "\n" for run in runs), encoding="utf-8"
     )
-
-
-def test_memory_reads_the_memory_file_the_notes_and_the_topics() -> None:
-    config = Config()
-    root = config.storage.root / "memory"
-    (root / "topics").mkdir(parents=True)
-    (root / "memory.md").write_text("Always be kind.", encoding="utf-8")
-    (root / "notes.json").write_text(
-        '{"next_id": 2, "notes": [{"id": 1, "text": "Ask about the vet.", '
-        '"created": "2026-11-03", "expires": "2099-01-01"}]}',
-        encoding="utf-8",
-    )
-    (root / "topics" / "pixel.md").write_text("The dog is Pixel.", encoding="utf-8")
-    set_modified_at(root / "memory.md", PINNED_AT)
-    set_modified_at(root / "topics" / "pixel.md", TOPIC_AT)
-
-    result = data.memory(config)
-
-    assert result == {
-        "pinned": "Always be kind.",
-        "pinned_modified_at": "2026-11-03T09:15:00+00:00",
-        "notes_path": str(root / "notes.json"),
-        "notes": [
-            {
-                "id": 1,
-                "text": "Ask about the vet.",
-                "created": "2026-11-03",
-                "due": None,
-                "expires": "2099-01-01",
-            }
-        ],
-        "error": None,
-        "topics_path": str(root / "topics"),
-        "topics": [
-            {
-                "topic": "pixel",
-                "content": "The dog is Pixel.",
-                "modified_at": "2026-11-04T18:30:00+00:00",
-            }
-        ],
-    }
 
 
 def test_jobs_lists_the_scheduled_jobs_with_their_next_run() -> None:
@@ -242,138 +191,3 @@ def test_an_unreadable_job_history_is_reported_and_the_system_jobs_are_still_lis
         "filters": [],
         "runs": [],
     }
-
-
-def test_expired_notes_are_not_shown() -> None:
-    config = Config()
-    root = config.storage.root / "memory"
-    root.mkdir(parents=True)
-    (root / "notes.json").write_text(
-        '{"next_id": 2, "notes": [{"id": 1, "text": "Old.", '
-        '"created": "1999-01-01", "expires": "1999-01-02"}]}',
-        encoding="utf-8",
-    )
-
-    result = data.memory(config)
-
-    assert result == {
-        "pinned": "",
-        "pinned_modified_at": None,
-        "notes_path": str(root / "notes.json"),
-        "notes": [],
-        "error": None,
-        "topics_path": str(root / "topics"),
-        "topics": [],
-    }
-
-
-@pytest.mark.parametrize(
-    ("make_unreadable", "error"),
-    [
-        pytest.param(Path.mkdir, "[Errno 21] Is a directory: '{path}'", id="directory"),
-        pytest.param(
-            lambda path: path.write_bytes(b"\xff\xfe"),
-            "1 validation error for NotesFile\n  Invalid JSON: expected value at line 1 column 1",
-            id="not-json",
-        ),
-    ],
-)
-def test_unreadable_notes_are_reported(
-    make_unreadable: Callable[[Path], object], error: str
-) -> None:
-    config = Config()
-    root = config.storage.root / "memory"
-    root.mkdir(parents=True)
-    make_unreadable(root / "notes.json")
-
-    result = data.memory(config)
-
-    assert result["notes"] == []
-    assert str(result["error"]).startswith(error.format(path=root / "notes.json"))
-
-
-def test_an_unreadable_topic_is_marked() -> None:
-    config = Config()
-    topics = config.storage.root / "memory" / "topics"
-    topics.mkdir(parents=True)
-    (topics / "binary.md").write_bytes(b"\xff\xfe")
-    set_modified_at(topics / "binary.md", TOPIC_AT)
-
-    result = data.memory(config)
-
-    assert result["topics"] == [
-        {
-            "topic": "binary",
-            "content": "<unreadable>",
-            "modified_at": "2026-11-04T18:30:00+00:00",
-        }
-    ]
-
-
-@pytest.mark.parametrize(
-    ("path", "settings", "shown"),
-    [
-        pytest.param(
-            "dashboard.token", {"dashboard": {"token": "secret-token"}}, "<set>", id="set"
-        ),
-        pytest.param("api.key", {}, "<empty>", id="empty"),
-    ],
-)
-def test_config_values_mask_secrets(path: str, settings: dict[str, object], shown: str) -> None:
-    config = Config.model_validate(settings)
-
-    options = {option["path"]: option for option in data.config_values(config)}
-
-    assert options[path]["value"] == shown
-
-
-@pytest.mark.parametrize(
-    ("path", "settings", "shown"),
-    [
-        pytest.param(
-            "log_level",
-            {"log_level": "debug"},
-            {"type": "choice", "value": "debug"},
-            id="choice",
-        ),
-        pytest.param(
-            "timezone",
-            {"timezone": "Europe/Warsaw"},
-            {"type": "timezone", "value": "Europe/Warsaw"},
-            id="timezone",
-        ),
-        pytest.param(
-            "wake.phrases",
-            {"wake": {"phrases": ["hey ricky"]}},
-            {"type": "list", "value": ["hey ricky"]},
-            id="list",
-        ),
-        pytest.param(
-            "dashboard.cert",
-            {"dashboard": {"cert": "/etc/ricky.crt", "key": "/etc/ricky.key"}},
-            {"type": "path?", "value": "/etc/ricky.crt"},
-            id="optional-path",
-        ),
-        pytest.param("dashboard.cert", {}, {"type": "path?", "value": None}, id="unset-path"),
-        pytest.param(
-            "dashboard.port",
-            {"dashboard": {"port": 9443}},
-            {"type": "int", "value": 9443},
-            id="int",
-        ),
-        pytest.param(
-            "dashboard.enabled",
-            {"dashboard": {"enabled": False}},
-            {"type": "bool", "value": False},
-            id="bool",
-        ),
-    ],
-)
-def test_config_values_label_types_and_show_json_values(
-    path: str, settings: dict[str, object], shown: dict[str, object]
-) -> None:
-    config = Config.model_validate(settings)
-
-    options = {option["path"]: option for option in data.config_values(config)}
-
-    assert {"type": options[path]["type"], "value": options[path]["value"]} == shown

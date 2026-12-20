@@ -1,6 +1,8 @@
 # Dashboard
 
-On the dashboard, you can see the wait to first sound, live conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, what the microphones hear right now, the voices that ricky knows, memory, scheduled jobs and their runs, machine health, and settings. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
+On the dashboard, you can see the wait to first sound, live conversations with the photos that ricky took, the steps that failed and the fallback models that answered, recordings, what the microphones hear right now, the voices that ricky knows, memory, scheduled jobs and their runs, [backups](backups.md), machine health, and settings. The Files tab shows the files that ricky reads with its file tools, as ricky sees them. Its search box finds lines the same way as ricky's search. The button in the header turns [privacy mode](../README.md#what-ricky-does) on and off.
+
+You can also edit ricky's memory and settings, and delete conversations, recordings and scheduled jobs. When you delete a conversation, the dashboard also deletes its photos and recordings. You cannot delete a conversation that is still going on. A changed setting applies after ricky restarts: click **Restart Ricky** on the Config tab. To change a secret or a dashboard setting, edit `settings.json` on the robot.
 
 ## Opening it
 

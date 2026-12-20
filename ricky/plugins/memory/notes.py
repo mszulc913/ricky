@@ -48,6 +48,11 @@ class NotesFile(BaseModel):
     def append(self, note: Note) -> Self:
         return self.model_copy(update={"next_id": note.id + 1, "notes": [*self.notes, note]})
 
+    def replace(self, note: Note) -> Self:
+        return self.model_copy(
+            update={"notes": [note if old.id == note.id else old for old in self.notes]}
+        )
+
     def remove(self, note_id: int) -> Self:
         return self.model_copy(
             update={"notes": [note for note in self.notes if note.id != note_id]}
@@ -80,21 +85,7 @@ class Notes:
 
     def add(self, text: str, *, due: date | None = None, expires: date | None = None) -> Note:
         today = self._today()
-        if not text.strip():
-            raise EditRefusedError("text is empty")
-        if "\n" in text or "\r" in text:
-            raise EditRefusedError("note must be one line")
-        found = [tag for tag in _WRAPPER_TAGS if tag in text]
-        if found:
-            raise EditRefusedError(f"note must not contain {', '.join(found)}")
-        if len(text) > self._max_length:
-            raise EditRefusedError(f"note would use {len(text)} of {self._max_length} characters")
-        if due is not None and due < today:
-            raise EditRefusedError(f"due {due.isoformat()} is in the past")
-        if expires is not None and expires < today:
-            raise EditRefusedError(f"expires {expires.isoformat()} is in the past")
-        if due is not None and expires is not None and due > expires:
-            raise EditRefusedError(f"due {due.isoformat()} is after expires {expires.isoformat()}")
+        self._check(text, due, expires, today)
         stored = self._current(today)
         if len(stored.notes) >= self._max_notes:
             raise EditRefusedError(
@@ -103,6 +94,19 @@ class Notes:
             )
         note = Note(id=stored.next_id, text=text, created=today, due=due, expires=expires)
         stored.append(note).save(self._path)
+        return note
+
+    def update(
+        self, note_id: int, text: str, *, due: date | None = None, expires: date | None = None
+    ) -> Note:
+        today = self._today()
+        stored = self._current(today)
+        existing = next((note for note in stored.notes if note.id == note_id), None)
+        if existing is None:
+            raise EditRefusedError(f"note {note_id} does not exist")
+        self._check(text, due, expires, today, existing)
+        note = existing.model_copy(update={"text": text, "due": due, "expires": expires})
+        stored.replace(note).save(self._path)
         return note
 
     def complete(self, note_id: int) -> None:
@@ -128,6 +132,32 @@ class Notes:
             "</notes>",
         ]
         return "\n".join(lines)
+
+    def _check(
+        self,
+        text: str,
+        due: date | None,
+        expires: date | None,
+        today: date,
+        existing: Note | None = None,
+    ) -> None:
+        if not text.strip():
+            raise EditRefusedError("text is empty")
+        if "\n" in text or "\r" in text:
+            raise EditRefusedError("note must be one line")
+        found = [tag for tag in _WRAPPER_TAGS if tag in text]
+        if found:
+            raise EditRefusedError(f"note must not contain {', '.join(found)}")
+        if len(text) > self._max_length:
+            raise EditRefusedError(f"note would use {len(text)} of {self._max_length} characters")
+        changed_due = existing is None or due != existing.due
+        changed_expires = existing is None or expires != existing.expires
+        if due is not None and due < today and changed_due:
+            raise EditRefusedError(f"due {due.isoformat()} is in the past")
+        if expires is not None and expires < today and changed_expires:
+            raise EditRefusedError(f"expires {expires.isoformat()} is in the past")
+        if due is not None and expires is not None and due > expires:
+            raise EditRefusedError(f"due {due.isoformat()} is after expires {expires.isoformat()}")
 
     def _today(self) -> date:
         return self._now().astimezone(self._timezone.read()).date()

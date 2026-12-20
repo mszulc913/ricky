@@ -2,11 +2,17 @@ import asyncio
 import sysconfig
 from asyncio.subprocess import PIPE
 from pathlib import Path
+from typing import NamedTuple
 
 from ricky.backup.archive import BACKUP_GLOB, BackupError
 from ricky.logging import get_logger
 
 logger = get_logger()
+
+
+class StoredBackup(NamedTuple):
+    name: str
+    size: int
 
 
 class Rclone:
@@ -22,9 +28,15 @@ class Rclone:
     async def download(self, remote: str, name: str, file: Path) -> None:
         await self._run("copyto", _join(remote, name), str(file))
 
-    async def backup_names(self, remote: str) -> list[str]:
-        listing = await self._run("lsf", "--files-only", "--include", BACKUP_GLOB, remote)
-        return sorted(listing.splitlines())
+    async def backups(self, remote: str) -> list[StoredBackup]:
+        listing = await self._run(
+            "lsf", "--files-only", "--format", "sp", "--include", BACKUP_GLOB, remote
+        )
+        backups = []
+        for line in listing.splitlines():
+            size, _, name = line.partition(";")
+            backups.append(StoredBackup(name, int(size)))
+        return sorted(backups)
 
     async def delete(self, remote: str, name: str) -> None:
         await self._run("deletefile", _join(remote, name))
