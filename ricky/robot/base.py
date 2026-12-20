@@ -127,6 +127,9 @@ class RotationInterruptedError(Exception): ...
 class DanceInterruptedError(Exception): ...
 
 
+class MotorsNotRespondingError(Exception): ...
+
+
 class ActivitySwitch:
     def __init__(self, device: "MotionDevice", activity: Activity) -> None:
         self._device = device

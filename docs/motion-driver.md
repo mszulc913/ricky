@@ -19,7 +19,7 @@ The worker waits for a command until the next tick. A tick happens 30 times a se
 
 Most commands only change state, and the next tick moves the robot. Wake and sleep are different: they run the SDK routines `wake_up` and `goto_sleep`, which take a few seconds. No tick runs during a routine. After it, the tick clock skips that time, so the animation does not jump.
 
-Each command is a span in the trace of the code that sent it. A failed command reports `MotionCommandFailed`. A failed tick reports `MotionAnimationFailed` one time, and the driver logs when the ticks recover.
+Each command is a span in the trace of the code that sent it. A failed command reports `MotionCommandFailed`. A failed tick reports `MotionAnimationFailed` one time, and the driver logs when the ticks recover. A failed tick also stops the dance, and fails a waiting rotation or dance with `MotorsNotRespondingError`.
 
 ## A tick
 

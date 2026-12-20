@@ -18,6 +18,7 @@ from ricky.privacy_state import PrivacyMode, PrivacySwitch
 from ricky.robot import (
     Activity,
     DanceInterruptedError,
+    MotorsNotRespondingError,
     RobotAsleepError,
     Rotation,
     RotationInterruptedError,
@@ -460,6 +461,49 @@ async def test_cancelling_a_dance_blends_it_out_and_drops_the_next_steps(
         assert all(has_no_move_offset(target) for target in after)
         assert mini.media.sounds == [str(NOD_SOUND)]
         assert failures.reported == []
+
+
+async def test_a_dance_stops_and_fails_when_the_motors_stop_responding() -> None:
+    mini = FakeMini()
+    failures = FakeFailures()
+    with reachy_motion(mini, failures, FakeDaemon(reachable=False)) as motion:
+        motion.wake()
+        dance = asyncio.ensure_future(motion.dance(LONG_DANCE))
+        await until(lambda: bool(mini.media.sounds))
+
+        mini.client.lost = True
+
+        with pytest.raises(MotorsNotRespondingError):
+            async with asyncio.timeout(MOTION_TIMEOUT):
+                await dance
+        mini.client.lost = False
+        reconnected = len(mini.targets)
+        await until(
+            lambda: len(mini.targets) > reconnected and has_no_move_offset(mini.targets[-1])
+        )
+        after = await collect_targets(mini, 3)
+
+        assert all(has_no_move_offset(target) for target in after)
+        assert mini.media.sounds == [str(NOD_SOUND)]
+        assert failures.reported == [MotionAnimationFailed()]
+
+
+async def test_a_rotation_fails_when_the_motors_stop_responding(otel: RecordedTelemetry) -> None:
+    mini = FakeMini()
+    failures = FakeFailures()
+    with reachy_motion(mini, failures, FakeDaemon(reachable=False)) as motion:
+        motion.wake()
+        rotation = asyncio.ensure_future(motion.rotate(90))
+        await wait_for_commands(otel, 2)
+
+        mini.client.lost = True
+
+        with pytest.raises(MotorsNotRespondingError):
+            async with asyncio.timeout(MOTION_TIMEOUT):
+                await rotation
+        mini.client.lost = False
+
+    assert failures.reported == [MotionAnimationFailed()]
 
 
 async def test_a_rotation_resolves_once_the_body_stands_at_the_direction() -> None:

@@ -4,17 +4,27 @@ from collections.abc import Sequence
 import pytest
 
 from ricky.llm.tool import ToolResult
-from ricky.robot import DanceInterruptedError, Rotation, RotationInterruptedError
+from ricky.robot import (
+    DanceInterruptedError,
+    MotorsNotRespondingError,
+    Rotation,
+    RotationInterruptedError,
+)
 from ricky.tools.motion import Dance, Rotate
 from tests.fakes import FakeMotionDevice
 
 
-class InterruptedMotionDevice(FakeMotionDevice):
+class FailingMotionDevice(FakeMotionDevice):
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.wake()
+        self._error = error
+
     async def rotate(self, direction: int) -> Rotation:  # noqa: ARG002
-        raise RotationInterruptedError
+        raise self._error
 
     async def dance(self, steps: Sequence[str]) -> None:  # noqa: ARG002
-        raise DanceInterruptedError
+        raise self._error
 
 
 def awake_motion() -> FakeMotionDevice:
@@ -42,12 +52,23 @@ def test_a_rotation_while_asleep_is_an_error() -> None:
     assert result == ToolResult.error("You are asleep, so you cannot rotate.")
 
 
-def test_an_interrupted_rotation_is_an_error() -> None:
-    result = asyncio.run(Rotate(InterruptedMotionDevice()).run({"to": 90}))
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            RotationInterruptedError(),
+            "Another rotation or going to sleep stopped you before you faced the direction.",
+        ),
+        (
+            MotorsNotRespondingError(),
+            "Your motors do not respond, so you did not finish the rotation.",
+        ),
+    ],
+)
+def test_a_rotation_that_does_not_finish_is_an_error(error: Exception, message: str) -> None:
+    result = asyncio.run(Rotate(FailingMotionDevice(error)).run({"to": 90}))
 
-    assert result == ToolResult.error(
-        "Another rotation or going to sleep stopped you before you faced the direction."
-    )
+    assert result == ToolResult.error(message)
 
 
 @pytest.mark.parametrize("degrees", [0, 45, 90, 135, 180, -135, -90, -45])
@@ -159,10 +180,20 @@ def test_a_dance_while_asleep_is_an_error() -> None:
     assert result == ToolResult.error("You are asleep, so you cannot dance.")
 
 
-def test_an_interrupted_dance_is_an_error() -> None:
-    motion = InterruptedMotionDevice()
-    motion.wake()
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            DanceInterruptedError(),
+            "Another dance or going to sleep stopped your dance.",
+        ),
+        (
+            MotorsNotRespondingError(),
+            "Your motors do not respond, so your dance stopped.",
+        ),
+    ],
+)
+def test_a_dance_that_does_not_finish_is_an_error(error: Exception, message: str) -> None:
+    result = asyncio.run(Dance(FailingMotionDevice(error)).run({"move": "simple_nod"}))
 
-    result = asyncio.run(Dance(motion).run({"move": "simple_nod"}))
-
-    assert result == ToolResult.error("Another dance or going to sleep stopped your dance.")
+    assert result == ToolResult.error(message)

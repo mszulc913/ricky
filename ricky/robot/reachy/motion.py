@@ -20,6 +20,7 @@ from ricky.robot import (
     Activity,
     DanceInterruptedError,
     MotionDevice,
+    MotorsNotRespondingError,
     RobotAsleepError,
     Rotation,
     RotationInterruptedError,
@@ -276,6 +277,8 @@ class ReachyMotionDevice(MotionDevice):
         try:
             self._tick(elapsed)
         except Exception:
+            self._fail_rotation(MotorsNotRespondingError())
+            self._fail_dance(MotorsNotRespondingError())
             if not self._animation_failing:
                 self._animation_failing = True
                 logger.exception("motion animation failed")
@@ -342,8 +345,7 @@ class ReachyMotionDevice(MotionDevice):
             case _Dance(moves=moves, done=done):
                 self._start_dance(moves, done)
             case _StopDance():
-                self._animation.stop_dance()
-                self._interrupt_dance()
+                self._fail_dance(DanceInterruptedError())
             case _:
                 logger.debug("motion command ignored while asleep", command=command)
 
@@ -374,7 +376,7 @@ class ReachyMotionDevice(MotionDevice):
         if not self._awake:
             done.set_exception(RobotAsleepError())
             return
-        self._interrupt_rotation()
+        self._fail_rotation(RotationInterruptedError())
         self._rotation = _PendingRotation(Rotation(start=self._facing, end=direction), done)
         self._facing = direction
         self._animation.rotate(body_yaw(direction))
@@ -386,24 +388,25 @@ class ReachyMotionDevice(MotionDevice):
         if not self._awake:
             done.set_exception(RobotAsleepError())
             return
-        self._interrupt_dance()
+        self._fail_dance(DanceInterruptedError())
         self._pending_dance = done
         self._animation.dance(moves)
 
     def _reset_pose(self) -> None:
-        self._interrupt_rotation()
-        self._interrupt_dance()
+        self._fail_rotation(RotationInterruptedError())
+        self._fail_dance(DanceInterruptedError())
         self._animation.reset_pose()
         self._facing = 0
 
-    def _interrupt_rotation(self) -> None:
+    def _fail_rotation(self, error: Exception) -> None:
         if self._rotation is not None:
-            self._rotation.done.set_exception(RotationInterruptedError())
+            self._rotation.done.set_exception(error)
             self._rotation = None
 
-    def _interrupt_dance(self) -> None:
+    def _fail_dance(self, error: Exception) -> None:
         if self._pending_dance is not None:
-            self._pending_dance.set_exception(DanceInterruptedError())
+            self._animation.stop_dance()
+            self._pending_dance.set_exception(error)
             self._pending_dance = None
 
     def _set_privacy(self, mode: PrivacyMode) -> None:

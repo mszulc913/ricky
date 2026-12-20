@@ -7,6 +7,7 @@ from ricky.robot import (
     BODY_YAW_MAX_DEGREES,
     DanceInterruptedError,
     MotionDevice,
+    MotorsNotRespondingError,
     RobotAsleepError,
     RotationInterruptedError,
 )
@@ -45,6 +46,10 @@ class Rotate(Tool[RotateArgs]):
             return ToolResult.error(
                 "Another rotation or going to sleep stopped you before you faced the direction."
             )
+        except MotorsNotRespondingError:
+            return ToolResult.error(
+                "Your motors do not respond, so you did not finish the rotation."
+            )
         return ToolResult(f"Rotated from {rotation.start}° to {rotation.end}°.")
 
 
@@ -81,6 +86,8 @@ class Dance(Tool[DanceArgs]):
             return ToolResult.error("You are asleep, so you cannot dance.")
         except DanceInterruptedError:
             return ToolResult.error("Another dance or going to sleep stopped your dance.")
+        except MotorsNotRespondingError:
+            return ToolResult.error("Your motors do not respond, so your dance stopped.")
         report = (
             f"Danced {args.move} {repeat} {'time' if repeat == 1 else 'times'} "
             f"in {seconds * repeat:.1f} s."
