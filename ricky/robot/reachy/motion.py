@@ -1,7 +1,7 @@
 import asyncio
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from queue import Empty, Queue
@@ -18,6 +18,7 @@ from ricky.logging import get_logger
 from ricky.privacy_state import PrivacyMode, PrivacySwitch
 from ricky.robot import (
     Activity,
+    DanceInterruptedError,
     MotionDevice,
     RobotAsleepError,
     Rotation,
@@ -39,6 +40,14 @@ tracer = trace.get_tracer(__name__)
 
 _EMOTIONS_DATASET = "pollen-robotics/reachy-mini-emotions-library"
 _DANCES_DATASET = "pollen-robotics/reachy-mini-dances-library"
+# fmt: off
+_EMOTION_STEPS = (
+    "dance1", "dance2", "dance3",
+    "enthusiastic1", "success2", "proud3",
+    "laughing1", "laughing2",
+    "welcoming1", "welcoming2",
+)
+# fmt: on
 
 _JOIN_TIMEOUT = 5.0
 _TICK_SECONDS = 1 / 30
@@ -46,7 +55,9 @@ _TICK_SECONDS = 1 / 30
 _SWITCH_SECONDS = 1.0
 
 
-type _Command = _Wake | _Sleep | _SetPrivacy | _Start | _Stop | _Play | _Rotate | _ReleaseFacing
+type _Command = (
+    _Wake | _Sleep | _SetPrivacy | _Start | _Stop | _Rotate | _ReleaseFacing | _Dance | _StopDance
+)
 
 
 @dataclass(frozen=True)
@@ -101,16 +112,6 @@ class _Stop:
 
 
 @dataclass(frozen=True)
-class _Play:
-    span_name: ClassVar[str] = "motion play"
-    move: str
-
-    @property
-    def action(self) -> str:
-        return f"playing the {self.move} move"
-
-
-@dataclass(frozen=True)
 class _Rotate:
     span_name: ClassVar[str] = "motion rotate"
     action: ClassVar[str] = "rotating"
@@ -122,6 +123,20 @@ class _Rotate:
 class _ReleaseFacing:
     span_name: ClassVar[str] = "motion release facing"
     action: ClassVar[str] = "releasing the facing"
+
+
+@dataclass(frozen=True)
+class _Dance:
+    span_name: ClassVar[str] = "motion dance"
+    action: ClassVar[str] = "dancing"
+    moves: tuple[Move, ...]
+    done: Future[None]
+
+
+@dataclass(frozen=True)
+class _StopDance:
+    span_name: ClassVar[str] = "motion stop dance"
+    action: ClassVar[str] = "stopping the dance"
 
 
 @dataclass(frozen=True)
@@ -142,7 +157,7 @@ class ReachyMotionDevice(MotionDevice):
         self,
         mini: ReachyMini,
         connection: RobotConnection,
-        libraries: Sequence[RecordedMoves],
+        moves: Mapping[str, Move],
         failures: Failures,
         privacy_switch: PrivacySwitch,
     ) -> None:
@@ -151,8 +166,9 @@ class ReachyMotionDevice(MotionDevice):
         self._connection = connection
         self._failures = failures
         self._privacy_switch = privacy_switch
-        self._libraries = {move: library for library in libraries for move in library.list_moves()}
-        logger.info("registered moves", moves=len(self._libraries))
+        self._moves = moves
+        self._step_seconds = {name: move.duration for name, move in moves.items()}
+        logger.info("registered moves", moves=len(moves))
 
         self._commands_queue: Queue[_QueuedCommand] = Queue()
         self._stopped = threading.Event()
@@ -161,6 +177,7 @@ class ReachyMotionDevice(MotionDevice):
         self._animation = Animation(on_move_start=self._play_move_sound)
         self._animation_failing = False
         self._rotation: _PendingRotation | None = None
+        self._pending_dance: Future[None] | None = None
         self._facing = 0
         self._voice: int | None = None
 
@@ -170,17 +187,21 @@ class ReachyMotionDevice(MotionDevice):
 
     @classmethod
     def for_robot(cls, mini: ReachyMini, failures: Failures, privacy_switch: PrivacySwitch) -> Self:
-        return cls(
-            mini,
-            RobotConnection(mini),
-            [RecordedMoves(_EMOTIONS_DATASET), RecordedMoves(_DANCES_DATASET)],
-            failures,
-            privacy_switch,
-        )
+        dances = RecordedMoves(_DANCES_DATASET)
+        emotions = RecordedMoves(_EMOTIONS_DATASET)
+        recorded_emotions = set(emotions.list_moves())
+        missing = [name for name in _EMOTION_STEPS if name not in recorded_emotions]
+        if missing:
+            logger.warning("emotion steps missing from the dataset", steps=missing)
+        moves = {
+            **{name: dances.get(name) for name in dances.list_moves()},
+            **{name: emotions.get(name) for name in _EMOTION_STEPS if name in recorded_emotions},
+        }
+        return cls(mini, RobotConnection(mini), moves, failures, privacy_switch)
 
     @property
-    def moves(self) -> Sequence[str]:
-        return tuple(self._libraries)
+    def step_seconds(self) -> Mapping[str, float]:
+        return self._step_seconds
 
     @property
     def facing(self) -> int:
@@ -195,13 +216,19 @@ class ReachyMotionDevice(MotionDevice):
     def set_privacy(self, mode: PrivacyMode) -> None:
         self._enqueue(_SetPrivacy(mode))
 
-    def play(self, move: str) -> None:
-        self._enqueue(_Play(move=move))
-
     async def rotate(self, direction: int) -> Rotation:
         done = Future[Rotation]()
         self._enqueue(_Rotate(direction=direction, done=done))
         return await asyncio.wrap_future(done)
+
+    async def dance(self, steps: Sequence[str]) -> None:
+        done = Future[None]()
+        self._enqueue(_Dance(moves=tuple(self._moves[step] for step in steps), done=done))
+        try:
+            await asyncio.wrap_future(done)
+        except asyncio.CancelledError:
+            self._enqueue(_StopDance())
+            raise
 
     def follow_voice(self, direction: int) -> None:
         self._voice = direction
@@ -308,12 +335,15 @@ class ReachyMotionDevice(MotionDevice):
             case _Stop(activity=activity):
                 logger.info("stopped activity", activity=activity.name)
                 self._animation.stop(activity)
-            case _Play(move=move) if self._awake:
-                self._play(move)
             case _Rotate(direction=direction, done=done):
                 self._rotate(direction, done)
             case _ReleaseFacing():
                 self._animation.release_facing()
+            case _Dance(moves=moves, done=done):
+                self._start_dance(moves, done)
+            case _StopDance():
+                self._animation.stop_dance()
+                self._interrupt_dance()
             case _:
                 logger.debug("motion command ignored while asleep", command=command)
 
@@ -333,6 +363,9 @@ class ReachyMotionDevice(MotionDevice):
         if self._rotation is not None and not self._animation.is_turning:
             self._rotation.done.set_result(self._rotation.rotation)
             self._rotation = None
+        if self._pending_dance is not None and not self._animation.is_dancing:
+            self._pending_dance.set_result(None)
+            self._pending_dance = None
 
     def _rotate(self, direction: int, done: Future[Rotation]) -> None:
         if not done.set_running_or_notify_cancel():
@@ -346,8 +379,20 @@ class ReachyMotionDevice(MotionDevice):
         self._facing = direction
         self._animation.rotate(body_yaw(direction))
 
+    def _start_dance(self, moves: tuple[Move, ...], done: Future[None]) -> None:
+        if not done.set_running_or_notify_cancel():
+            logger.debug("dance cancelled before it started")
+            return
+        if not self._awake:
+            done.set_exception(RobotAsleepError())
+            return
+        self._interrupt_dance()
+        self._pending_dance = done
+        self._animation.dance(moves)
+
     def _reset_pose(self) -> None:
         self._interrupt_rotation()
+        self._interrupt_dance()
         self._animation.reset_pose()
         self._facing = 0
 
@@ -355,6 +400,11 @@ class ReachyMotionDevice(MotionDevice):
         if self._rotation is not None:
             self._rotation.done.set_exception(RotationInterruptedError())
             self._rotation = None
+
+    def _interrupt_dance(self) -> None:
+        if self._pending_dance is not None:
+            self._pending_dance.set_exception(DanceInterruptedError())
+            self._pending_dance = None
 
     def _set_privacy(self, mode: PrivacyMode) -> None:
         logger.info("privacy switch set", mode=mode.value)
@@ -390,14 +440,6 @@ class ReachyMotionDevice(MotionDevice):
             logger.info("privacy switch flipped", mode=flipped.value)
             self._privacy_switch.flip(flipped)
 
-    def _play(self, move: str) -> None:
-        library = self._libraries.get(move)
-        if library is None:
-            logger.warning("unknown move", move=move)
-            return
-        logger.info("playing move", move=move)
-        self._animation.play(library.get(move))
-
     def _play_move_sound(self, move: Move) -> None:
         if move.sound_path is not None:
             self._mini.media.play_sound(str(move.sound_path))
@@ -407,3 +449,5 @@ def _abandon(command: _Command) -> None:
     match command:
         case _Rotate(done=done) if done.set_running_or_notify_cancel():
             done.set_exception(RotationInterruptedError())
+        case _Dance(done=done) if done.set_running_or_notify_cancel():
+            done.set_exception(DanceInterruptedError())

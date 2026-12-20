@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from ricky.logging import get_logger
 from ricky.privacy_state import PrivacyMode
@@ -6,19 +6,18 @@ from ricky.robot import Activity, MotionDevice, RobotAsleepError, Rotation
 
 logger = get_logger()
 
-MOVES = ("nod", "shake", "wiggle", "dance", "curious", "happy", "sad", "surprised")
+STEP_SECONDS = {"simple_nod": 1.8, "groovy_sway_and_roll": 1.8, "side_peekaboo": 5.0, "dance1": 3.2}
 
 
 class ConsoleMotionDevice(MotionDevice):
-    def __init__(self, moves: Sequence[str] = MOVES) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._moves = tuple(moves)
         self._awake = False
         self._facing = 0
 
     @property
-    def moves(self) -> Sequence[str]:
-        return self._moves
+    def step_seconds(self) -> Mapping[str, float]:
+        return STEP_SECONDS
 
     @property
     def facing(self) -> int:
@@ -37,12 +36,6 @@ class ConsoleMotionDevice(MotionDevice):
     def set_privacy(self, mode: PrivacyMode) -> None:
         logger.info("motion", action="privacy", mode=mode.value)
 
-    def play(self, move: str) -> None:
-        if move not in self._moves:
-            logger.warning("unknown move", move=move)
-            return
-        logger.info("motion", action="play", move=move)
-
     async def rotate(self, direction: int) -> Rotation:
         if not self._awake:
             raise RobotAsleepError
@@ -50,6 +43,11 @@ class ConsoleMotionDevice(MotionDevice):
         self._facing = direction
         logger.info("motion", action="rotate", direction=direction)
         return rotation
+
+    async def dance(self, steps: Sequence[str]) -> None:
+        if not self._awake:
+            raise RobotAsleepError
+        logger.info("motion", action="dance", steps=list(steps))
 
     def follow_voice(self, direction: int) -> None:
         if self._awake:

@@ -3,21 +3,12 @@ import asyncio
 import pytest
 
 from ricky.conversation.render import MotionRenderer, TurnOutput
-from ricky.llm.types import EndSession, PerformMove, TextDelta, ThinkingDelta, ToolCall
+from ricky.llm.types import EndSession, TextDelta, ThinkingDelta, ToolCall
 from ricky.robot import Activity
 from tests.fakes import FakeMotionDevice
-from tests.helpers import gated_stream, ignore_delivery, stream, until
+from tests.helpers import gated_stream, ignore_delivery, until
 
 TOOL_CALL = ToolCall(name="web_search", id="1", arguments="{}")
-
-
-async def test_moves_arrive_in_order() -> None:
-    motion = FakeMotionDevice()
-    events = [PerformMove(move="nod"), TextDelta(content="sure"), PerformMove(move="dance")]
-
-    await MotionRenderer(motion).render(TurnOutput(stream(events), ignore_delivery))
-
-    assert motion.played == ["nod", "dance"]
 
 
 @pytest.mark.parametrize(

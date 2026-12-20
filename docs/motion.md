@@ -2,6 +2,8 @@
 
 ricky turns its body on its base. It turns toward the person who speaks, and it turns where you ask it to look.
 
+Ask ricky to dance, and it dances for at most 25 s. It can also dance to celebrate big news, such as a birthday. It answers after the dance. Speak to stop the dance.
+
 ## Directions
 
 ricky knows 8 directions, in degrees from the front of its base: 0, ±45, ±90, ±135 and 180. Positive is left. The body turns at most 160° to each side, so 180 turns it as far as it can.
@@ -16,7 +18,7 @@ The model sees the directions in each spoken message. `you_face` is where ricky 
 
 After 0.5 s of your speech, ricky turns toward your voice while you still talk. It also turns toward the voice that says the wake word. The body turns 45° each second.
 
-ricky does not turn while it speaks, because its microphones hear its own voice. Any voice in a conversation can turn ricky, also a TV.
+ricky does not turn while it speaks or dances, because then its microphones hear its own voice and motors. Any voice in a conversation can turn ricky, also a TV.
 
 ## Turning on request
 

@@ -18,6 +18,7 @@ Say "hey ricky". It wakes, turns toward your voice, and listens.
 - Remembers facts and recent chats.
 - Schedules reminders for you.
 - Searches the web.
+- Dances when you ask it to.
 - Sees through camera.
 - Changes its own settings: say "speak Polish", and it does.
 - Reads its own logs when you ask how it's doing.
@@ -106,7 +107,7 @@ Your file replaces the default persona in [`ricky/RICKY.md`](ricky/RICKY.md), so
 - [Text to speech](docs/text-to-speech.md): choose the voices.
 - [Telemetry](docs/telemetry.md): send traces, metrics and logs to your own backend.
 - [Speakers](docs/speakers.md): how ricky learns who speaks, and what it keeps about voices.
-- [Motion](docs/motion.md): how ricky turns toward voices, and where you ask it to look.
+- [Motion](docs/motion.md): how ricky turns toward voices, looks where you ask, and dances.
 - [Backups](docs/backups.md): back up ricky's memory and conversations, encrypted, and restore them.
 - [Plugins](docs/plugins.md): give the model a new tool, with its own settings.
 - [Security](docs/security.md): who can reach the robot, and what the deploy fixes.

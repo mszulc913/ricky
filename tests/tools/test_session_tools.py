@@ -1,57 +1,10 @@
 import asyncio
-import json
 
 import pytest
 
 from ricky.llm.tool import ToolResult
-from ricky.llm.types import EndSession, PerformMove, StayQuiet
-from ricky.tools.session import Move, Sleep, Wait
-
-
-class NodOnly(Move):
-    pass
-
-
-def test_run_returns_the_move_and_asks_the_renderers_to_perform_it() -> None:
-    result = asyncio.run(Move(["nod", "shake"]).run({"move": "nod"}))
-
-    assert result == ToolResult(json.dumps({"move": "nod"}), effects=(PerformMove(move="nod"),))
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        {},
-        {"move": 123},
-        {"movement": "nod"},
-    ],
-)
-def test_run_reports_validation_errors(args: dict) -> None:
-    result = asyncio.run(Move(["nod"]).run(args))
-
-    assert result.is_error
-    assert result.effects == ()
-    assert json.loads(result.result)["error"].startswith("Invalid arguments:")
-
-
-@pytest.mark.parametrize(
-    ("moves", "requested"),
-    [
-        (["nod", "shake"], "dance"),
-        (["nod"], "Nod"),
-        ([], "nod"),
-    ],
-)
-def test_run_rejects_moves_the_device_does_not_have(moves: list[str], requested: str) -> None:
-    result = asyncio.run(Move(moves).run({"move": requested}))
-
-    assert result == ToolResult(json.dumps({"error": f"'{requested}' not found"}), is_error=True)
-
-
-def test_run_resolves_args_type_through_subclass() -> None:
-    result = asyncio.run(NodOnly(["nod"]).run({"move": "nod"}))
-
-    assert json.loads(result.result) == {"move": "nod"}
+from ricky.llm.types import EndSession, StayQuiet
+from ricky.tools.session import Sleep, Wait
 
 
 @pytest.mark.parametrize("goodbye", ["See you at dinner.", ""])

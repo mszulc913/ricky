@@ -28,7 +28,6 @@ from ricky.llm.types import (
     Image,
     IncomingMessage,
     Message,
-    PerformMove,
     StayQuiet,
     Text,
     TextDelta,
@@ -40,8 +39,8 @@ from ricky.llm.types import (
 from ricky.photos import PhotoStore
 from ricky.tools.camera import TakePhoto
 from ricky.tools.files import spill
-from ricky.tools.session import Move, Sleep, Wait
-from tests.fakes import FakeCamera, FakeCompletion, FakeFailures
+from ricky.tools.session import Sleep, Wait
+from tests.fakes import Echo, FakeCamera, FakeCompletion, FakeFailures
 from tests.helpers import (
     LLM_MODELS,
     RecordedTelemetry,
@@ -142,7 +141,7 @@ def build(
     storage: SessionStore | None = None,
 ) -> Harness:
     completion = FakeCompletion(turns, error=error)
-    tools = tools or [Move(["nod"]), Sleep()]
+    tools = tools or [Echo(), Sleep()]
     temp = TempMount()
     context = AgentContext(
         sections=(),
@@ -197,7 +196,7 @@ async def test_turn_streams_deltas_and_records_the_answer() -> None:
 
 
 async def test_every_answer_is_stored_with_the_usage_it_cost(tmp_path: Path) -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     final_usage = Usage(
         prompt_tokens=200,
         cache_write_tokens=0,
@@ -219,7 +218,7 @@ async def test_every_answer_is_stored_with_the_usage_it_cost(tmp_path: Path) -> 
         (USER_MESSAGE, None),
         (Message(role="assistant", content=[tool_call]), replace(USAGE, model="fake/model")),
         (
-            Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
+            Message(role="tool", content=[Text(content="nod")], tool_call_id="call-1"),
             None,
         ),
         (
@@ -268,17 +267,17 @@ async def test_an_interrupted_answer_is_stored_with_its_model(tmp_path: Path) ->
     ]
 
 
-async def test_turn_calls_the_tool_and_streams_its_effects() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+async def test_turn_calls_the_tool_and_answers_after_its_result() -> None:
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     harness = build([[tool_call], [TextDelta(content="done")]])
 
     events = await run_turn(harness)
 
-    assert events == [tool_call, PerformMove(move="nod"), TextDelta(content="done")]
+    assert events == [tool_call, TextDelta(content="done")]
 
 
 async def test_each_request_carries_the_turn_so_far() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     harness = build([[tool_call], [TextDelta(content="done")]])
 
     _events = await run_turn(harness)
@@ -288,7 +287,7 @@ async def test_each_request_carries_the_turn_so_far() -> None:
         (
             USER_MESSAGE,
             Message(role="assistant", content=[tool_call]),
-            Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
+            Message(role="tool", content=[Text(content="nod")], tool_call_id="call-1"),
         ),
     ]
 
@@ -297,16 +296,16 @@ async def test_each_request_carries_the_turn_so_far() -> None:
     ("tool_call", "tools", "attributes", "status"),
     [
         pytest.param(
-            ToolCall(name="move", id="call-1", arguments='{"move": "nod"}'),
-            [Move(["nod"])],
+            ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}'),
+            [Echo()],
             {
                 "gen_ai.operation.name": "execute_tool",
-                "gen_ai.tool.name": "move",
+                "gen_ai.tool.name": "echo",
                 "gen_ai.tool.type": "function",
                 "gen_ai.tool.call.id": "call-1",
-                "gen_ai.tool.call.arguments": '{"move": "nod"}',
-                "gen_ai.tool.description": Move(["nod"]).description,
-                "gen_ai.tool.call.result": '{"move": "nod"}',
+                "gen_ai.tool.call.arguments": '{"text": "nod"}',
+                "gen_ai.tool.description": Echo().description,
+                "gen_ai.tool.call.result": "nod",
             },
             StatusCode.UNSET,
             id="success",
@@ -327,31 +326,31 @@ async def test_each_request_carries_the_turn_so_far() -> None:
             id="raising",
         ),
         pytest.param(
-            ToolCall(name="dance", id="call-3", arguments="{}"),
-            [Move(["nod"])],
+            ToolCall(name="moonwalk", id="call-3", arguments="{}"),
+            [Echo()],
             {
                 "gen_ai.operation.name": "execute_tool",
-                "gen_ai.tool.name": "dance",
+                "gen_ai.tool.name": "moonwalk",
                 "gen_ai.tool.type": "function",
                 "gen_ai.tool.call.id": "call-3",
                 "gen_ai.tool.call.arguments": "{}",
-                "gen_ai.tool.call.result": json.dumps({"error": "Unknown tool 'dance'"}),
+                "gen_ai.tool.call.result": json.dumps({"error": "Unknown tool 'moonwalk'"}),
             },
             StatusCode.ERROR,
             id="unknown-tool",
         ),
         pytest.param(
-            ToolCall(name="move", id="call-4", arguments="{not json"),
-            [Move(["nod"])],
+            ToolCall(name="echo", id="call-4", arguments="{not json"),
+            [Echo()],
             {
                 "gen_ai.operation.name": "execute_tool",
-                "gen_ai.tool.name": "move",
+                "gen_ai.tool.name": "echo",
                 "gen_ai.tool.type": "function",
                 "gen_ai.tool.call.id": "call-4",
                 "gen_ai.tool.call.arguments": "{not json",
-                "gen_ai.tool.description": Move(["nod"]).description,
+                "gen_ai.tool.description": Echo().description,
                 "gen_ai.tool.call.result": json.dumps(
-                    {"error": "Arguments for 'move' are not valid JSON"}
+                    {"error": "Arguments for 'echo' are not valid JSON"}
                 ),
             },
             StatusCode.ERROR,
@@ -436,7 +435,7 @@ async def test_request_offers_every_tool() -> None:
 
     request_tools = [tool.name for tool in harness.completion.requests[0].tools]
 
-    assert request_tools == ["move", "sleep"]
+    assert request_tools == ["echo", "sleep"]
 
 
 async def test_tool_taking_no_arguments_is_called_with_an_empty_object() -> None:
@@ -487,42 +486,36 @@ async def test_staying_quiet_ends_the_turn_without_another_answer() -> None:
 
 
 async def test_staying_quiet_beside_another_tool_still_answers_its_result() -> None:
-    move = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    echo = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     wait = ToolCall(name="wait", id="call-2", arguments='{"seconds": 300}')
-    harness = build([[move, wait], [TextDelta(content="Nodded.")]], tools=[Move(["nod"]), Wait()])
+    harness = build([[echo, wait], [TextDelta(content="Echoed.")]], tools=[Echo(), Wait()])
 
     events = await run_turn(harness)
 
-    assert events == [
-        move,
-        wait,
-        PerformMove(move="nod"),
-        StayQuiet(300),
-        TextDelta(content="Nodded."),
-    ]
+    assert events == [echo, wait, StayQuiet(300), TextDelta(content="Echoed.")]
     assert len(harness.completion.requests) == 2
 
 
-@pytest.mark.parametrize("arguments", ["{not json", "{'move': 'nod'}", "nod"])
+@pytest.mark.parametrize("arguments", ["{not json", "{'text': 'nod'}", "nod"])
 async def test_unparsable_arguments_are_reported_to_the_model(arguments: str) -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments=arguments)
+    tool_call = ToolCall(name="echo", id="call-1", arguments=arguments)
     harness = build([[tool_call], [TextDelta(content="sorry")]])
 
     events = await run_turn(harness)
 
     assert events == [tool_call, TextDelta(content="sorry")]
     assert tool_results(harness.context) == [
-        json.dumps({"error": "Arguments for 'move' are not valid JSON"})
+        json.dumps({"error": "Arguments for 'echo' are not valid JSON"})
     ]
 
 
 async def test_unknown_tool_is_reported_to_the_model() -> None:
-    tool_call = ToolCall(name="dance", id="call-1", arguments="{}")
+    tool_call = ToolCall(name="moonwalk", id="call-1", arguments="{}")
     harness = build([[tool_call], [TextDelta(content="sorry")]])
 
     _events = await run_turn(harness)
 
-    assert tool_results(harness.context) == [json.dumps({"error": "Unknown tool 'dance'"})]
+    assert tool_results(harness.context) == [json.dumps({"error": "Unknown tool 'moonwalk'"})]
 
 
 async def test_tool_raising_is_reported_to_the_model() -> None:
@@ -557,7 +550,7 @@ async def test_a_failing_stream_leaves_what_it_streamed_in_the_draft() -> None:
 
 
 async def test_a_tool_call_a_failing_stream_could_not_run_is_answered() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     harness = build([[tool_call]], error=CompletionError("down"))
     draft = await begin_turn(harness.context)
 
@@ -588,19 +581,19 @@ async def test_closing_the_turn_mid_answer_records_what_was_already_said() -> No
 
 
 async def test_closing_the_turn_mid_tool_calls_answers_the_calls_already_made() -> None:
-    nod = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    echo = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     sleep = ToolCall(name="sleep", id="call-2", arguments="{}")
-    harness = build([[nod, sleep]])
+    harness = build([[echo, sleep]])
     draft = await begin_turn(harness.context)
     events = harness.agent.turn(draft)
 
-    assert await anext(events) == nod
+    assert await anext(events) == echo
     await events.aclose()
     await draft.finish()
 
     assert harness.context.messages() == (
         USER_MESSAGE,
-        Message(role="assistant", content=[nod]),
+        Message(role="assistant", content=[echo]),
         Message(role="tool", content=[Text(content="Interrupted.")], tool_call_id="call-1"),
     )
 
@@ -699,7 +692,7 @@ async def test_cancelling_a_running_tool_still_answers_its_call() -> None:
 
 
 async def test_requests_offer_the_tools_of_the_context() -> None:
-    tools = [Move(["nod"]), Wait()]
+    tools = [Echo(), Wait()]
     harness = build([[TextDelta(content="hi")]], tools=tools)
 
     _events = await run_turn(harness)
@@ -708,25 +701,25 @@ async def test_requests_offer_the_tools_of_the_context() -> None:
 
 
 async def test_after_the_last_tool_round_the_model_is_told_to_answer_without_tools() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     answer = TextDelta(content="I stopped looking.")
     harness = build([[tool_call], [answer]], max_iterations=1)
 
     events = await run_turn(harness)
 
-    assert events == [tool_call, PerformMove(move="nod"), answer]
+    assert events == [tool_call, answer]
     assert [request.tool_choice for request in harness.completion.requests] == ["auto", "none"]
     assert harness.context.messages() == (
         USER_MESSAGE,
         Message(role="assistant", content=[tool_call]),
-        Message(role="tool", content=[Text(content='{"move": "nod"}')], tool_call_id="call-1"),
+        Message(role="tool", content=[Text(content="nod")], tool_call_id="call-1"),
         Message(role="user", content=[Text(content=TOOL_LIMIT_NOTE)]),
         Message(role="assistant", content=[Text(content="I stopped looking.")]),
     )
 
 
 async def test_a_tool_call_after_the_last_round_ends_the_turn() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     harness = build([[tool_call], [tool_call]], max_iterations=1)
 
     _events = await run_turn(harness)
@@ -735,11 +728,9 @@ async def test_a_tool_call_after_the_last_round_ends_the_turn() -> None:
 
 
 async def test_requests_carry_the_configured_reasoning_effort() -> None:
-    tool_call = ToolCall(name="move", id="call-1", arguments='{"move": "nod"}')
+    tool_call = ToolCall(name="echo", id="call-1", arguments='{"text": "nod"}')
     completion = FakeCompletion([[tool_call], [TextDelta(content="done")]])
-    context = AgentContext(
-        sections=(), tools=[Move(["nod"])], temp=TempMount(), failures=FakeFailures()
-    )
+    context = AgentContext(sections=(), tools=[Echo()], temp=TempMount(), failures=FakeFailures())
     agent = Agent(completion, llm_config(reasoning_effort="xhigh"))
 
     _events = await collect(agent.turn(await begin_turn(context)))

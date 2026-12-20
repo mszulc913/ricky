@@ -27,7 +27,7 @@ from ricky.llm.types import (
     Usage,
 )
 from ricky.photos import PhotoStore
-from ricky.tools.session import Move
+from tests.fakes import Echo
 from tests.helpers import RecordedTelemetry, spans_named
 
 
@@ -376,7 +376,7 @@ async def test_tool_message_without_call_id_is_rejected(harness: Harness) -> Non
 
 
 async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -> None:
-    request = Request([USER_MESSAGE], [Move(["nod"])], tool_choice="auto")
+    request = Request([USER_MESSAGE], [Echo()], tool_choice="auto")
 
     await harness.collect(request)
 
@@ -389,11 +389,11 @@ async def test_request_carries_model_messages_tools_and_auth(harness: Harness) -
             {
                 "type": "function",
                 "function": {
-                    "name": "move",
-                    "description": "Perform one of the available movements: nod",
+                    "name": "echo",
+                    "description": "Returns the text.",
                     "parameters": {
-                        "properties": {"move": {"type": "string"}},
-                        "required": ["move"],
+                        "properties": {"text": {"type": "string"}},
+                        "required": ["text"],
                         "type": "object",
                     },
                 },

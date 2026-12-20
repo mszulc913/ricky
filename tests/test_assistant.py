@@ -452,13 +452,13 @@ async def test_serve_refuses_an_unconfigured_setup_before_opening_a_device() -> 
         )
 
 
-async def test_startup_makes_no_requests_and_plays_no_moves() -> None:
+async def test_startup_makes_no_requests_and_does_not_dance() -> None:
     harness = build()
 
     await run_until(harness.assistant, lambda: harness.audio.served >= STARTUP_FRAMES)
 
     assert harness.completion.requests == []
-    assert harness.motion.played == []
+    assert harness.motion.dances == []
 
 
 async def test_a_spoken_wake_phrase_reaches_the_model_with_the_system_prompt() -> None:
@@ -560,6 +560,7 @@ async def test_a_robot_with_a_camera_offers_the_photo_tool(tmp_path: Path) -> No
         "web_fetch",
         "take_photo",
         "rotate",
+        "dance",
         "sleep",
         "wait",
     ]
@@ -633,6 +634,7 @@ async def test_a_disabled_memory_leaves_its_guide_sections_files_and_tools_out()
         "web_search",
         "web_fetch",
         "rotate",
+        "dance",
         "sleep",
         "wait",
     ]

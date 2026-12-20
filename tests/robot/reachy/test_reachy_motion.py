@@ -15,7 +15,13 @@ from structlog.testing import capture_logs
 
 from ricky.failures import MotionAnimationFailed, MotionCommandFailed
 from ricky.privacy_state import PrivacyMode, PrivacySwitch
-from ricky.robot import Activity, RobotAsleepError, Rotation, RotationInterruptedError
+from ricky.robot import (
+    Activity,
+    DanceInterruptedError,
+    RobotAsleepError,
+    Rotation,
+    RotationInterruptedError,
+)
 from ricky.robot.reachy import ReachyMotionDevice
 from ricky.robot.reachy.antenna_switch import LOWERED_ANTENNAS, PRIVATE_ANTENNAS
 from ricky.robot.reachy.connection import RobotConnection
@@ -25,11 +31,16 @@ from tests.helpers import RecordedTelemetry, spans_named, until
 
 if TYPE_CHECKING:
     from reachy_mini import ReachyMini
-    from reachy_mini.motion.recorded_move import RecordedMoves
 
-MOVES = ("nod", "shake")
-MOVE_SOUND = Path("nod.wav")
-ROTATION_TIMEOUT = 5.0
+STEP_SECONDS = 2 * BLEND_IN_SECONDS
+NOD_SOUND = Path("nod.wav")
+SHAKE_SOUND = Path("shake.wav")
+MOVES = {
+    "nod": FakeMove(duration=STEP_SECONDS, sound_path=NOD_SOUND),
+    "shake": FakeMove(duration=STEP_SECONDS, sound_path=SHAKE_SOUND),
+}
+LONG_DANCE = ["nod"] * 20
+MOTION_TIMEOUT = 5.0
 
 
 @dataclass(frozen=True)
@@ -129,14 +140,6 @@ class FakeMini:
             self.sent.append(command)
 
 
-class FakeMoves:
-    def list_moves(self) -> list[str]:
-        return list(MOVES)
-
-    def get(self, move: str) -> FakeMove:  # noqa: ARG002
-        return FakeMove(duration=2 * BLEND_IN_SECONDS, sound_path=MOVE_SOUND)
-
-
 class RecordingSwitch(PrivacySwitch):
     def __init__(self) -> None:
         super().__init__()
@@ -151,7 +154,7 @@ LEFT_RAISED_IN_PRIVACY = [PRIVATE_ANTENNAS[0], 0.0]
 SWITCH_WATCH_SECONDS = 0.2
 
 
-# ReachyMini connects to a running robot daemon, RecordedMoves downloads a dataset.
+# ReachyMini connects to a running robot daemon.
 @contextmanager
 def reachy_motion(
     mini: FakeMini,
@@ -163,7 +166,7 @@ def reachy_motion(
     motion = ReachyMotionDevice(
         robot,
         RobotConnection(robot, FakeDaemon() if daemon is None else daemon),
-        [cast("RecordedMoves", FakeMoves())],
+        MOVES,
         FakeFailures() if failures is None else failures,
         PrivacySwitch() if switch is None else switch,
     )
@@ -181,6 +184,10 @@ def finished_motion_spans(otel: RecordedTelemetry) -> list[ReadableSpan]:
 
 async def wait_for_commands(otel: RecordedTelemetry, commands: int) -> None:
     await until(lambda: len(finished_motion_spans(otel)) == commands)
+
+
+def has_no_move_offset(target: SetTargetCall) -> bool:
+    return target.head is not None and target.head[0, 3] == 0.0
 
 
 async def collect_targets(mini: FakeMini, count: int) -> list[SetTargetCall]:
@@ -207,14 +214,14 @@ async def test_commands_are_traced_in_the_context_that_sent_them(
         with trace.get_tracer(__name__).start_as_current_span("turn") as turn:
             motion.wake()
             with motion.switch(Activity.THINKING, on=True):
-                motion.play("nod")
+                motion.set_privacy(PrivacyMode.OFF)
         await wait_for_commands(otel, 4)
 
     context = turn.get_span_context()
     assert motion_span_summaries(otel) == [
         ("motion wake", {}, context),
         ("motion start thinking", {}, context),
-        ("motion play", {}, context),
+        ("motion privacy off", {}, context),
         ("motion stop thinking", {}, context),
         ("motion sleep", {}, None),
     ]
@@ -290,15 +297,16 @@ async def test_a_robot_call_on_a_lost_connection_runs_again_on_a_new_one(
     assert failures.reported == []
 
 
-async def test_a_failed_sleep_leaves_the_robot_asleep(otel: RecordedTelemetry) -> None:
+async def test_a_failed_sleep_leaves_the_robot_asleep() -> None:
     mini = FakeMini(fails_on="goto_sleep")
     failures = FakeFailures()
 
     with reachy_motion(mini, failures) as motion:
         motion.wake()
         motion.sleep()
-        motion.play("nod")
-        await wait_for_commands(otel, 3)
+        with pytest.raises(RobotAsleepError):
+            async with asyncio.timeout(MOTION_TIMEOUT):
+                await motion.dance(["nod"])
 
     assert mini.sent == [
         "enable_motors",
@@ -365,28 +373,93 @@ async def test_speaking_outlasts_sleep(otel: RecordedTelemetry) -> None:
     assert [(target.head, target.body_yaw) for target in after] == [(None, None)] * 3
 
 
-async def test_a_move_plays_through_the_animation_with_its_sound(
-    otel: RecordedTelemetry,
-) -> None:
+async def test_the_step_seconds_are_the_durations_of_the_moves() -> None:
+    with reachy_motion(FakeMini()) as motion:
+        step_seconds = motion.step_seconds
+
+    assert step_seconds == {"nod": STEP_SECONDS, "shake": STEP_SECONDS}
+
+
+async def test_a_dance_resolves_once_its_steps_have_played_with_their_sounds() -> None:
     mini = FakeMini()
     with reachy_motion(mini) as motion:
         motion.wake()
-        motion.play("nod")
-        await wait_for_commands(otel, 2)
-        await until(lambda: any(target.antennas == list(MOVE_ANTENNAS) for target in mini.targets))
 
-    assert mini.media.sounds == [str(MOVE_SOUND)]
+        async with asyncio.timeout(MOTION_TIMEOUT):
+            await motion.dance(["nod", "shake", "shake"])
+
+        assert any(target.antennas == list(MOVE_ANTENNAS) for target in mini.targets)
+        assert has_no_move_offset(mini.targets[-1])
+        assert mini.media.sounds == [str(NOD_SOUND), str(SHAKE_SOUND), str(SHAKE_SOUND)]
 
 
-async def test_an_unknown_move_plays_nothing(otel: RecordedTelemetry) -> None:
-    mini = FakeMini()
-    with capture_logs() as logs, reachy_motion(mini) as motion:
+async def test_a_dance_while_asleep_fails() -> None:
+    with reachy_motion(FakeMini()) as motion, pytest.raises(RobotAsleepError):
+        async with asyncio.timeout(MOTION_TIMEOUT):
+            await motion.dance(["nod"])
+
+
+async def test_a_dance_after_close_is_interrupted() -> None:
+    with reachy_motion(FakeMini()) as motion:
         motion.wake()
-        motion.play("moonwalk")
+        motion.close()
+
+        with pytest.raises(DanceInterruptedError):
+            async with asyncio.timeout(MOTION_TIMEOUT):
+                await motion.dance(["nod"])
+
+
+@pytest.mark.parametrize("stop", [ReachyMotionDevice.sleep, ReachyMotionDevice.close])
+async def test_a_dance_in_progress_is_interrupted_when_the_robot_stops(
+    otel: RecordedTelemetry, stop: Callable[[ReachyMotionDevice], None]
+) -> None:
+    with reachy_motion(FakeMini()) as motion:
+        motion.wake()
+        dance = asyncio.ensure_future(motion.dance(LONG_DANCE))
         await wait_for_commands(otel, 2)
 
-    assert {"event": "unknown move", "move": "moonwalk", "log_level": "warning"} in logs
-    assert mini.media.sounds == []
+        stop(motion)
+
+        with pytest.raises(DanceInterruptedError):
+            async with asyncio.timeout(MOTION_TIMEOUT):
+                await dance
+
+
+async def test_a_new_dance_replaces_the_one_in_progress() -> None:
+    mini = FakeMini()
+    with reachy_motion(mini) as motion:
+        motion.wake()
+        first = asyncio.ensure_future(motion.dance(LONG_DANCE))
+        await until(lambda: bool(mini.media.sounds))
+
+        async with asyncio.timeout(MOTION_TIMEOUT):
+            await motion.dance(["shake"])
+
+        with pytest.raises(DanceInterruptedError):
+            await first
+        assert mini.media.sounds == [str(NOD_SOUND), str(SHAKE_SOUND)]
+
+
+async def test_cancelling_a_dance_blends_it_out_and_drops_the_next_steps(
+    otel: RecordedTelemetry,
+) -> None:
+    mini = FakeMini()
+    failures = FakeFailures()
+    with reachy_motion(mini, failures) as motion:
+        motion.wake()
+        dance = asyncio.ensure_future(motion.dance(LONG_DANCE))
+        await until(lambda: bool(mini.media.sounds))
+
+        dance.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await dance
+        await until(lambda: bool(spans_named(otel, "motion stop dance")))
+        await until(lambda: has_no_move_offset(mini.targets[-1]))
+        after = await collect_targets(mini, 3)
+
+        assert all(has_no_move_offset(target) for target in after)
+        assert mini.media.sounds == [str(NOD_SOUND)]
+        assert failures.reported == []
 
 
 async def test_a_rotation_resolves_once_the_body_stands_at_the_direction() -> None:
@@ -394,7 +467,7 @@ async def test_a_rotation_resolves_once_the_body_stands_at_the_direction() -> No
     with reachy_motion(mini) as motion:
         motion.wake()
 
-        async with asyncio.timeout(ROTATION_TIMEOUT):
+        async with asyncio.timeout(MOTION_TIMEOUT):
             rotation = await motion.rotate(45)
 
         assert rotation == Rotation(start=0, end=45)
@@ -404,7 +477,7 @@ async def test_a_rotation_resolves_once_the_body_stands_at_the_direction() -> No
 
 async def test_a_rotation_while_asleep_fails() -> None:
     with reachy_motion(FakeMini()) as motion, pytest.raises(RobotAsleepError):
-        async with asyncio.timeout(ROTATION_TIMEOUT):
+        async with asyncio.timeout(MOTION_TIMEOUT):
             await motion.rotate(45)
 
 
@@ -414,7 +487,7 @@ async def test_a_rotation_after_close_is_interrupted() -> None:
         motion.close()
 
         with pytest.raises(RotationInterruptedError):
-            async with asyncio.timeout(ROTATION_TIMEOUT):
+            async with asyncio.timeout(MOTION_TIMEOUT):
                 await motion.rotate(45)
 
 
@@ -430,7 +503,7 @@ async def test_a_rotation_in_progress_is_interrupted_when_the_robot_stops(
         stop(motion)
 
         with pytest.raises(RotationInterruptedError):
-            async with asyncio.timeout(ROTATION_TIMEOUT):
+            async with asyncio.timeout(MOTION_TIMEOUT):
                 await rotation
 
 
@@ -440,7 +513,7 @@ async def test_a_new_rotation_interrupts_the_one_in_progress(otel: RecordedTelem
         first = asyncio.ensure_future(motion.rotate(90))
         await wait_for_commands(otel, 2)
 
-        async with asyncio.timeout(ROTATION_TIMEOUT):
+        async with asyncio.timeout(MOTION_TIMEOUT):
             second = await motion.rotate(-45)
 
         with pytest.raises(RotationInterruptedError):
@@ -464,7 +537,7 @@ async def test_a_held_facing_ignores_voices_until_the_hold_ends(otel: RecordedTe
     with reachy_motion(mini) as motion:
         motion.wake()
         with motion.facing_hold():
-            async with asyncio.timeout(ROTATION_TIMEOUT):
+            async with asyncio.timeout(MOTION_TIMEOUT):
                 await motion.rotate(45)
             motion.follow_voice(-45)
             await collect_targets(mini, 3)

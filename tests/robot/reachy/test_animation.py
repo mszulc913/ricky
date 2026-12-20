@@ -28,7 +28,7 @@ from ricky.robot.reachy.animation import (
     Sway,
     Target,
 )
-from ricky.robot.reachy.moves import BLEND_IN_SECONDS
+from ricky.robot.reachy.moves import BLEND_IN_SECONDS, BLEND_OUT_SECONDS
 from tests.fakes import MOVE_ANTENNAS, MOVE_BODY_YAW, FakeMove
 
 if TYPE_CHECKING:
@@ -175,7 +175,7 @@ def test_a_voice_is_ignored_while_the_robot_speaks() -> None:
 
 def test_a_voice_is_ignored_while_a_move_plays() -> None:
     animation = Animation()
-    animation.play(FakeMove())
+    animation.dance([FakeMove()])
     animation.tick(0.0)
 
     followed = animation.follow(LEFT)
@@ -241,7 +241,7 @@ def test_a_move_turns_along_with_the_body() -> None:
     animation.rotate(LEFT)
     tick_for(animation, 2.5 * SECONDS_PER_EIGHTH)
 
-    animation.play(FakeMove())
+    animation.dance([FakeMove()])
     animation.tick(0.0)
     target = animation.tick(BLEND_IN_SECONDS)
 
@@ -255,7 +255,7 @@ def test_a_move_never_turns_the_body_past_its_limit() -> None:
     animation.rotate(BODY_YAW_MAX)
     tick_for(animation, 5 * SECONDS_PER_EIGHTH)
 
-    animation.play(FakeMove())
+    animation.dance([FakeMove()])
     animation.tick(0.0)
     target = animation.tick(BLEND_IN_SECONDS)
 
@@ -266,7 +266,7 @@ def test_a_move_plays_over_speech() -> None:
     animation = Animation()
     animation.start(Activity.SPEAKING)
 
-    animation.play(FakeMove())
+    animation.dance([FakeMove()])
     animation.tick(0.0)
     target = animation.tick(BLEND_IN_SECONDS)
 
@@ -279,15 +279,41 @@ def test_a_move_starts_with_its_callback() -> None:
     animation = Animation(on_move_start=started.append)
     move = FakeMove()
 
-    animation.play(move)
+    animation.dance([move])
     animation.tick(TICK_SECONDS)
 
     assert started == [move]
 
 
+def test_a_dance_lasts_until_its_last_step_has_blended_out() -> None:
+    animation = Animation()
+    animation.dance([FakeMove(duration=1.0), FakeMove(duration=1.0)])
+
+    animation.tick(0.0)
+    animation.tick(1.0)
+    animation.tick(1.0 + BLEND_OUT_SECONDS / 2)
+    blending_out = animation.is_dancing
+    animation.tick(BLEND_OUT_SECONDS / 2)
+
+    assert (blending_out, animation.is_dancing) == (True, False)
+
+
+def test_a_stopped_dance_blends_out_and_then_lets_a_voice_turn_the_body() -> None:
+    animation = Animation()
+    animation.dance([FakeMove(), FakeMove()])
+    animation.tick(0.0)
+
+    animation.stop_dance()
+    blending = animation.is_dancing
+    animation.tick(BLEND_OUT_SECONDS)
+    followed = animation.follow(LEFT)
+
+    assert (blending, animation.is_dancing, followed) == (True, False, True)
+
+
 def test_a_reset_drops_the_moves() -> None:
     animation = Animation()
-    animation.play(FakeMove())
+    animation.dance([FakeMove()])
     animation.tick(0.0)
 
     animation.reset_pose()

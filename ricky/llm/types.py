@@ -79,11 +79,6 @@ class IncomingMessage:
 
 
 @dataclass(frozen=True)
-class PerformMove:
-    move: str
-
-
-@dataclass(frozen=True)
 class EndSession:
     goodbye: str = ""
 
@@ -93,7 +88,7 @@ class StayQuiet:
     seconds: float | None
 
 
-Effect = PerformMove | EndSession | StayQuiet
+Effect = EndSession | StayQuiet
 
 
 @dataclass(frozen=True)
