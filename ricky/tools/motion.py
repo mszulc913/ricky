@@ -49,10 +49,8 @@ class Rotate(Tool[RotateArgs]):
 
 
 class DanceArgs(ToolArgs):
-    steps: list[str] = Field(
-        min_length=1,
-        description="The steps to dance, in order. A step can come more than once.",
-    )
+    move: str
+    repeat: int = Field(default=1, ge=1, description="How many times to play the move.")
 
 
 class Dance(Tool[DanceArgs]):
@@ -63,36 +61,34 @@ class Dance(Tool[DanceArgs]):
 
     @property
     def description(self) -> str:
-        step_seconds = self._step_seconds().items()
-        steps = ", ".join(f"{name} ({seconds:.1f})" for name, seconds in step_seconds)
+        move_seconds = self._move_seconds().items()
+        moves = ", ".join(f"{name} ({seconds:.1f} s)" for name, seconds in move_seconds)
         return (
-            "Play the dance steps in order, and wait until the last one ends. Dance only when the "
-            "human asks you to dance or to show a move, or to celebrate big news such as a "
-            "birthday or a win. Never dance to show a feeling, to greet, or to laugh in a normal "
-            f"conversation. A dance takes at most {MAX_DANCE_SECONDS} seconds.\n\n"
-            f"Steps, with their seconds: {steps}"
+            "Dance, for example to celebrate, and wait until the dance ends. "
+            f"A dance takes at most {MAX_DANCE_SECONDS} s.\n\n"
+            f"Moves: {moves}"
         )
 
     async def _run(self, args: DanceArgs) -> ToolResult:
-        step_seconds = self._step_seconds()
-        unknown = [step for step in args.steps if step not in step_seconds]
-        if unknown:
-            return ToolResult.error(f"Unknown steps: {', '.join(unknown)}.")
-        seconds = round(sum(step_seconds[step] for step in args.steps), 1)
-        if seconds > MAX_DANCE_SECONDS:
-            return ToolResult.error(
-                f"The dance takes {seconds:.1f} seconds, "
-                f"but a dance takes at most {MAX_DANCE_SECONDS}."
-            )
+        move_seconds = self._move_seconds()
+        if args.move not in move_seconds:
+            return ToolResult.error(f"Unknown move: {args.move}.")
+        seconds = move_seconds[args.move]
+        repeat = min(args.repeat, int(MAX_DANCE_SECONDS // seconds))
         try:
-            await self._motion.dance(args.steps)
+            await self._motion.dance([args.move] * repeat)
         except RobotAsleepError:
             return ToolResult.error("You are asleep, so you cannot dance.")
         except DanceInterruptedError:
             return ToolResult.error("Another dance or going to sleep stopped your dance.")
-        count = len(args.steps)
-        return ToolResult(f"Danced {count} {'step' if count == 1 else 'steps'} in {seconds:.1f} s.")
+        report = (
+            f"Danced {args.move} {repeat} {'time' if repeat == 1 else 'times'} "
+            f"in {seconds * repeat:.1f} s."
+        )
+        if repeat < args.repeat:
+            report += f" {args.repeat} times take more than {MAX_DANCE_SECONDS} s."
+        return ToolResult(report)
 
-    def _step_seconds(self) -> dict[str, float]:
+    def _move_seconds(self) -> dict[str, float]:
         # The model plans with the seconds that it sees, so the limit counts the same seconds.
         return {name: round(seconds, 1) for name, seconds in self._motion.step_seconds.items()}

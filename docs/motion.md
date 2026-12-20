@@ -2,7 +2,7 @@
 
 ricky turns its body on its base. It turns toward the person who speaks, and it turns where you ask it to look.
 
-Ask ricky to dance, and it dances for at most 25 s. It can also dance to celebrate big news, such as a birthday. It answers after the dance. Speak to stop the dance.
+Ask ricky to dance, and it dances for at most 25 s. It can also dance to celebrate. It answers after the dance. Speak to stop the dance.
 
 ## Directions
 
