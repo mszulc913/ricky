@@ -19,6 +19,7 @@ from ricky.dashboard.system import DiskUsage, Shell
 from ricky.failures import Failure
 from ricky.fs import File, Mount, PathNotFoundError
 from ricky.llm.completion import CompletionProvider, Request
+from ricky.llm.tool import Tool, ToolArgs, ToolResult
 from ricky.llm.types import Event
 from ricky.plugins import web
 from ricky.plugins.web.fetch import Page, PageFetcher
@@ -116,15 +117,17 @@ class FakeAudioDevice(AudioDevice):
         await asyncio.sleep(0)
 
 
+STEP_SECONDS = {"simple_nod": 1.84, "side_peekaboo": 5.04, "dance2": 17.34}
+
+
 class FakeMotionDevice(MotionDevice):
-    def __init__(self, moves: Sequence[str] = ("nod", "shake", "dance")) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self._moves = tuple(moves)
         self.awake = False
         self.activities: set[Activity] = set()
         self.activity_changes: list[tuple[str, Activity]] = []
         self.closed = False
-        self.played: list[str] = []
+        self.dances: list[list[str]] = []
         self.sleeps: list[SpanContext] = []
         self.facing_direction = 0
         self.rotations: list[int] = []
@@ -133,8 +136,8 @@ class FakeMotionDevice(MotionDevice):
         self.privacy_modes: list[PrivacyMode] = []
 
     @property
-    def moves(self) -> Sequence[str]:
-        return self._moves
+    def step_seconds(self) -> Mapping[str, float]:
+        return STEP_SECONDS
 
     @property
     def facing(self) -> int:
@@ -150,9 +153,6 @@ class FakeMotionDevice(MotionDevice):
     def set_privacy(self, mode: PrivacyMode) -> None:
         self.privacy_modes.append(mode)
 
-    def play(self, move: str) -> None:
-        self.played.append(move)
-
     async def rotate(self, direction: int) -> Rotation:
         if not self.awake:
             raise RobotAsleepError
@@ -160,6 +160,11 @@ class FakeMotionDevice(MotionDevice):
         self.rotations.append(direction)
         self.facing_direction = direction
         return rotation
+
+    async def dance(self, steps: Sequence[str]) -> None:
+        if not self.awake:
+            raise RobotAsleepError
+        self.dances.append(list(steps))
 
     def follow_voice(self, direction: int) -> None:
         self.followed_voices.append(direction)
@@ -441,6 +446,21 @@ def fake_web_plugin(
         lambda ricky: web.setup(ricky, engine or FakeSearchEngine(), fetcher or FakePageFetcher()),
         web.Settings,
     )
+
+
+class EchoArgs(ToolArgs):
+    text: str
+
+
+class Echo(Tool[EchoArgs]):
+    name = "echo"
+
+    @property
+    def description(self) -> str:
+        return "Returns the text."
+
+    async def _run(self, args: EchoArgs) -> ToolResult:
+        return ToolResult(args.text)
 
 
 class FakeCompletion(CompletionProvider):

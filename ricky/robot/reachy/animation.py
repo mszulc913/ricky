@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -64,14 +64,21 @@ class Animation:
     def is_turning(self) -> bool:
         return bool(self._body_yaw != self._body_yaw_target)
 
+    @property
+    def is_dancing(self) -> bool:
+        return self._moves.is_playing
+
     def start(self, activity: Activity) -> None:
         self._active.add(activity)
 
     def stop(self, activity: Activity) -> None:
         self._active.discard(activity)
 
-    def play(self, move: Move) -> None:
-        self._moves.queue(move)
+    def dance(self, moves: Sequence[Move]) -> None:
+        self._moves.play(moves)
+
+    def stop_dance(self) -> None:
+        self._moves.stop()
 
     def rotate(self, yaw: float) -> None:
         self._facing_held = True
@@ -80,7 +87,7 @@ class Animation:
 
     def follow(self, yaw: float) -> bool:
         # Ricky's own voice and the motors of a move drown out the speaker.
-        if self._facing_held or self._is_active(Activity.SPEAKING) or self._moves.is_playing:
+        if self._facing_held or self._is_active(Activity.SPEAKING) or self.is_dancing:
             return False
         self._body_yaw_target = yaw
         logger.info("body yaw towards the voice", target_degrees=float(np.degrees(yaw)))

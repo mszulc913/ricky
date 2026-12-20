@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -124,6 +124,12 @@ class RobotAsleepError(Exception): ...
 class RotationInterruptedError(Exception): ...
 
 
+class DanceInterruptedError(Exception): ...
+
+
+class MotorsNotRespondingError(Exception): ...
+
+
 class ActivitySwitch:
     def __init__(self, device: "MotionDevice", activity: Activity) -> None:
         self._device = device
@@ -162,7 +168,7 @@ class MotionDevice(ABC):
 
     @property
     @abstractmethod
-    def moves(self) -> Sequence[str]: ...
+    def step_seconds(self) -> Mapping[str, float]: ...
 
     @property
     @abstractmethod
@@ -184,7 +190,9 @@ class MotionDevice(ABC):
         return switch
 
     @abstractmethod
-    def play(self, move: str) -> None: ...
+    async def dance(self, steps: Sequence[str]) -> None:
+        # Resolves once the last step has blended out. Cancelling the await stops the dance.
+        ...
 
     @abstractmethod
     async def rotate(self, direction: int) -> Rotation:

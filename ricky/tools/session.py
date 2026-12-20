@@ -1,29 +1,7 @@
-import json
-
 from pydantic import Field
 
 from ricky.llm.tool import Tool, ToolArgs, ToolResult
-from ricky.llm.types import EndSession, PerformMove, StayQuiet
-
-
-class MoveArgs(ToolArgs):
-    move: str
-
-
-class Move(Tool[MoveArgs]):
-    name = "move"
-
-    def __init__(self, moves: list[str]) -> None:
-        self._moves = moves
-
-    @property
-    def description(self) -> str:
-        return f"Perform one of the available movements: {', '.join(self._moves)}"
-
-    async def _run(self, args: MoveArgs) -> ToolResult:
-        if args.move not in self._moves:
-            return ToolResult.error(f"'{args.move}' not found")
-        return ToolResult(json.dumps({"move": args.move}), effects=(PerformMove(move=args.move),))
+from ricky.llm.types import EndSession, StayQuiet
 
 
 class SleepArgs(ToolArgs):
